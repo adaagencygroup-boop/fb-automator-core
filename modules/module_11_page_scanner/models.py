@@ -237,6 +237,15 @@ DDL_STATEMENTS = [
         updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
     );
     """,
+    # Nhớ kết quả kiểm tra tác giả (Page / trang cá nhân) giữa các phiên quét hashtag — xem verify_cache.py
+    """
+    CREATE TABLE IF NOT EXISTS page_scanner_verify_cache (
+        cache_key VARCHAR(255) PRIMARY KEY,
+        kind VARCHAR(20) NOT NULL,
+        result TEXT NOT NULL,
+        checked_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+    """,
     # Chỉ lưu page_key — thông tin page luôn đọc mới nhất từ scanned_pages
     """
     CREATE TABLE IF NOT EXISTS page_list_category_pages (
@@ -246,6 +255,27 @@ DDL_STATEMENTS = [
         page_key VARCHAR(255) NOT NULL,
         added_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
         CONSTRAINT uq_page_list_category_pages UNIQUE (category_id, page_key)
+    );
+    """,
+    # Danh mục follower do người dùng lưu — gắn theo từng dòng follower (xoá follower → tự gỡ khỏi danh mục)
+    """
+    CREATE TABLE IF NOT EXISTS follower_list_categories (
+        id SERIAL PRIMARY KEY,
+        owner_key VARCHAR(100),
+        name VARCHAR(255) NOT NULL,
+        color VARCHAR(7),
+        created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS follower_list_category_items (
+        id SERIAL PRIMARY KEY,
+        category_id INT NOT NULL REFERENCES follower_list_categories(id) ON DELETE CASCADE,
+        owner_key VARCHAR(100),
+        follower_id INT NOT NULL REFERENCES scanned_page_followers(id) ON DELETE CASCADE,
+        added_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        CONSTRAINT uq_follower_list_category_items UNIQUE (category_id, follower_id)
     );
     """,
 ]
@@ -272,6 +302,8 @@ INDEX_STATEMENTS = [
     "CREATE INDEX IF NOT EXISTS idx_page_key_aliases_canon ON page_key_aliases (owner_key, canonical_key);",
     "CREATE UNIQUE INDEX IF NOT EXISTS uq_page_list_categories_owner_name ON page_list_categories (owner_key, LOWER(name));",
     "CREATE INDEX IF NOT EXISTS idx_page_list_category_pages_page ON page_list_category_pages (owner_key, page_key);",
+    "CREATE UNIQUE INDEX IF NOT EXISTS uq_follower_list_categories_owner_name ON follower_list_categories (owner_key, LOWER(name));",
+    "CREATE INDEX IF NOT EXISTS idx_follower_list_category_items_follower ON follower_list_category_items (follower_id);",
 ]
 
 MIGRATION_STATEMENTS = [
@@ -285,6 +317,8 @@ MIGRATION_STATEMENTS = [
     "ALTER TABLE page_scan_sessions ADD COLUMN IF NOT EXISTS total_pages_relevant INT DEFAULT 0;",
     "ALTER TABLE page_scan_sessions ADD COLUMN IF NOT EXISTS total_pages_review INT DEFAULT 0;",
     "ALTER TABLE page_scan_sessions ADD COLUMN IF NOT EXISTS total_pages_excluded INT DEFAULT 0;",
+    # Số Page gặp được nhưng đã có sẵn trong kho (bỏ qua, không tính vào mục tiêu) — hiện ở chi tiết phiên
+    "ALTER TABLE page_scan_sessions ADD COLUMN IF NOT EXISTS total_skipped_existing INT DEFAULT 0;",
     # 3. Bổ sung job_type và mở rộng keyword cho page_scan_sessions (GĐ 4 + GĐ 1)
     "ALTER TABLE page_scan_sessions ADD COLUMN IF NOT EXISTS job_type VARCHAR(20) DEFAULT 'DISCOVERY';",
     "ALTER TABLE page_scan_sessions ALTER COLUMN keyword TYPE TEXT;",

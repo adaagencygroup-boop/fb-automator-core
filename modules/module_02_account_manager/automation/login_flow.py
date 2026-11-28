@@ -842,17 +842,29 @@ def ensure_logged_in(
     result = {"success": False, "error": "", "reloaded": False, "checkpoint": False}
 
     def _sync_fresh_cookie():
+        """
+        Lưu cookie mới vào DB sau khi xác nhận / đăng nhập lại.
+        Ghi thẳng theo UID (không lọc theo người dùng đang đăng nhập web): hàm này chạy cả trong luồng nền
+        (quét page / đăng bài…) nơi không có owner_context → trước đây không cập nhật được dòng nào, lần mở
+        Chrome sau lại nạp cookie cũ đã chết → "mất cookie" lặp lại, phải đăng nhập bằng mật khẩu mỗi lần.
+        """
         try:
             from ..automation.browser_manager import extract_cookies_as_string
             fresh_c = extract_cookies_as_string(driver)
-            if fresh_c and "c_user" in fresh_c:
-                from ..database.connection import SessionLocal
-                from ..database.repository import AccountRepository as AccountRepo
-                with SessionLocal() as _db:
-                    AccountRepo.update_cookies(_db, uid, fresh_c)
-                    AccountRepo.update_login_status(_db, uid, "logged_in")
-        except Exception:
-            pass
+            if not (fresh_c and "c_user" in fresh_c):
+                return
+            from core.database.connection import db as core_db
+
+            core_db.execute(
+                """
+                UPDATE accounts
+                SET cookie = %s, login_status = 'LOGGED_IN', last_login_at = NOW()
+                WHERE uid = %s
+                """,
+                (fresh_c.strip(), str(uid)),
+            )
+        except Exception as exc:
+            logger.warning(f"[{uid}] Không lưu được cookie mới sau khi đăng nhập: {exc}")
 
     try:
         current_url = (driver.current_url or "").lower()

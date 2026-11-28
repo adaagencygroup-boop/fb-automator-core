@@ -39,7 +39,8 @@ import {
 import { ScanActionButtons } from "../shared/ScanActionButtons";
 import { clearScanState, fetchSavedSessions, loadScanState, saveScanState } from "../shared/scanStateStorage";
 import { useActionLock } from "../shared/useActionLock";
-import { pickSelectedPagesForSave, saveCsvContent } from "../shared/saveFile.mjs";
+import { pickSelectedPagesForSave } from "../shared/saveFile.mjs";
+import ExportFileModal from "../shared/ExportFileModal";
 import {
   searchPages,
   searchPagesByHashtag,
@@ -47,7 +48,6 @@ import {
   uploadPageFile,
   createDetailSession,
   downloadPageTemplate,
-  emergencyStopAll,
   stopScanSession,
   pauseScanSession,
   resumeScanSession,
@@ -66,8 +66,8 @@ import {
   normalizeHashtag,
   newCampaignId,
 } from "./campaignUtils";
-import { filterScanResults, toCsv } from "../utils.mjs";
-import { LiveLogConsole, Pager, notifyExportResult } from "../_shared";
+import { filterScanResults } from "../utils.mjs";
+import { LiveLogConsole, Pager } from "../_shared";
 
 /* ─── Figma tokens (khớp scan-info / node 2889-27377) ─── */
 const FIGMA = {
@@ -77,18 +77,22 @@ const FIGMA = {
     "h-[26px] rounded-md border border-[#E2E8F0] bg-white px-2 text-center text-xs font-semibold text-[#1E293B] [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none outline-none focus:border-[#2563EB] disabled:bg-slate-100",
 };
 
-function SectionCard({ number, title, children }) {
+/** locked: đang có phiên (chạy / đã xong) → vẫn hiện thiết lập để xem nhưng khóa thao tác; bấm "Quét mới" mới sửa được */
+function SectionCard({ number, title, children, locked = false, lockText = "" }) {
   return (
-    <section className={FIGMA.card}>
-      <div className="mb-5 flex items-center gap-2.5 border-b border-[#F1F5F9] pb-2">
+    <section inert={locked} aria-disabled={locked || undefined} className={`${FIGMA.card} ${locked ? "select-none" : ""}`}>
+      <div className="mb-5 flex flex-wrap items-center gap-2.5 border-b border-[#F1F5F9] pb-2">
         {number ? (
           <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-[#2563EB] text-xs font-bold text-white">
             {number}
           </span>
         ) : null}
         <h2 className="font-heading text-base font-semibold text-[#0F172A]">{title}</h2>
+        {locked && lockText ? (
+          <span className="ml-auto rounded-md bg-[#F1F5F9] px-2.5 py-1 text-[11px] font-semibold text-[#64748B]">{lockText}</span>
+        ) : null}
       </div>
-      {children}
+      <div className={locked ? "opacity-60" : ""}>{children}</div>
     </section>
   );
 }
@@ -198,6 +202,16 @@ function phaseFromSession(session) {
   if (target > 0 && count < target) return "partial";
   return "done";
 }
+/* 3 tab (Theo hashtag / Nhập link / Tải tệp) là 3 LUỒNG ĐỘC LẬP (giống tab Status / Reels / Story của Module 3):
+ * mỗi tab có phiên đang chạy, kết quả, cấu hình, nháp ô nhập, tài khoản đã chọn riêng;
+ * đổi tab = mount lại luồng của tab đó, luồng tab kia vẫn chạy nền. Quét bằng tab nào thì xem / quét lại ở tab đó. */
+const FLOW_STATE_KEY = { keyword: "search", paste: "search-link", upload: "search-file" };
+const TAB_PARAM = { keyword: "hashtag", paste: "link", upload: "file" };
+const MODE_FROM_PARAM = { hashtag: "keyword", link: "paste", file: "upload" };
+const IDLE_CAMPAIGN = { paused: false, abort: false, active: false, queue: [], accIndex: 0, sessionIds: [] };
+/** Tab mở gần nhất (bộ nhớ app) — rời trang rồi quay lại vẫn đúng tab */
+let lastFlowMode = "keyword";
+
 /* Đợt nhiều hashtag chạy tiếp khi rời trang → để ngoài component, vào lại trang vẫn dừng / theo dõi được */
 const campaignRef = {
   current: { paused: false, abort: false, active: false, queue: [], accIndex: 0, sessionIds: [] },
@@ -247,6 +261,47 @@ function previewRowsFromLineItems(lineItems) {
    MAIN — Quét thông tin page (layout theo ảnh + tab Hashtag)
    ════════════════════════════════════════════════════════════ */
 export default function PageScannerSearch() {
+  const [mode, setMode] = useState(lastFlowMode);
+  // ?tab=hashtag|link|file (Lịch sử "Chạy tiếp", thẻ tiến độ) → mở đúng tab
+  useEffect(() => {
+    try {
+      const fromUrl = MODE_FROM_PARAM[new URLSearchParams(window.location.search).get("tab") || ""];
+      if (fromUrl) {
+        lastFlowMode = fromUrl;
+        setMode(fromUrl);
+      }
+    } catch {
+      /* ignore */
+    }
+  }, []);
+  const changeMode = useCallback((next) => {
+    if (!FLOW_STATE_KEY[next]) return;
+    lastFlowMode = next;
+    setMode(next);
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.set("tab", TAB_PARAM[next]);
+      window.history.replaceState(window.history.state, "", url.toString());
+    } catch {
+      /* ignore */
+    }
+  }, []);
+  return <PageScannerSearchFlow key={mode} mode={mode} onModeChange={changeMode} />;
+}
+
+function PageScannerSearchFlow({ mode, onModeChange }) {
+  const lockMode = FLOW_STATE_KEY[mode] ? mode : "keyword";
+  const isDetailLocked = lockMode === "paste" || lockMode === "upload";
+  const scanStateKey = FLOW_STATE_KEY[lockMode];
+  /** Phiên có thuộc luồng của tab này không */
+  const sessionMatchesMode = (sess) => {
+    if (!sess) return false;
+    if (lockMode === "keyword") return sess.job_type !== "DETAIL";
+    return sess.job_type === "DETAIL" && (sess.source_type === "UPLOAD") === (lockMode === "upload");
+  };
+  const sessionUserId = getSessionUserId();
+  /** Nháp ô nhập tách theo tab */
+  const draftOwner = sessionUserId == null ? null : `${sessionUserId}::${lockMode}`;
   /* Accounts — multi-select */
   const [accounts, setAccounts] = useState([]);
   const [accountsLoading, setAccountsLoading] = useState(true);
@@ -255,12 +310,12 @@ export default function PageScannerSearch() {
   const [modalUids, setModalUids] = useState([]);
 
   /* Nháp ô nhập (tab / link đã dán / file đã kiểm tra) — chuyển màn rồi quay lại vẫn còn */
-  const [draft] = useState(() => loadInputDraft(getSessionUserId()) || {});
+  const [draft] = useState(() => loadInputDraft(draftOwner) || {});
   // Có nháp = mới hơn bản lưu theo phiên → khôi phục phiên không được ghi đè tab / link / file
   const hasInputDraft = !!draft.sourceMode;
 
   /* Source */
-  const [sourceMode, setSourceMode] = useState(draft.sourceMode || "keyword");
+  const [sourceMode] = useState(lockMode);
   /** Chip hỗn hợp: từ khóa thường + #hashtag (mức 3) */
   const [keywords, setKeywords] = useState([]);
   const [searchMode] = useState("NGACH"); // chỉ tìm theo hashtag
@@ -282,7 +337,7 @@ export default function PageScannerSearch() {
       draftMountedRef.current = true;
       return;
     }
-    saveInputDraft(getSessionUserId(), {
+    saveInputDraft(draftOwner, {
       sourceMode,
       pasteContent,
       uploadFile,
@@ -317,6 +372,7 @@ export default function PageScannerSearch() {
   const [minFollowersEnabled, setMinFollowersEnabled] = useState(true);
   const [minFollowers, setMinFollowers] = useState(1000);
   const [skipSaveBelowThreshold, setSkipSaveBelowThreshold] = useState(false);
+  /** Tab hashtag: bỏ qua Page đã có trong Danh sách page (không mở tab, không tính vào mục tiêu) — mặc định bật */
   const [minPosts, setMinPosts] = useState(2);
   const [maxPostsPerHashtag, setMaxPostsPerHashtag] = useState(100);
 
@@ -359,7 +415,6 @@ export default function PageScannerSearch() {
   const [isStarting, guardStart] = useActionLock();
   const [isPausing, guardPause] = useActionLock();
   const [isStopping, guardStop, isStoppingApi] = useActionLock();
-  const [isExporting, guardExport] = useActionLock();
   const [isSavingList, guardSaveList] = useActionLock();
 
   /** Đặt phiên của đợt đang xem — cập nhật ref ngay để loadResults không đọc phiên của đợt trước. */
@@ -368,11 +423,24 @@ export default function PageScannerSearch() {
     setSessionIds(ids);
   }, []);
 
+  /** Đã bấm Tạm dừng nhưng luồng chưa dừng hẳn / chưa lưu checkpoint → khoá "Tiếp tục" (giống Reels Module 3) */
+  const [pauseSettling, setPauseSettling] = useState(false);
+  /** Mốc bấm Tạm dừng / Tiếp tục: bỏ qua kết quả poll cũ (gửi trước khi bấm) kẻo nút nhảy ngược trạng thái */
+  const pauseToggleRef = useRef({ at: 0, to: null });
+
+  // Hết tạm dừng (tiếp tục / dừng / xong phiên) → bỏ khoá chờ checkpoint
+  useEffect(() => {
+    if (runPhase !== "paused") setPauseSettling(false);
+  }, [runPhase]);
+
   const showResults = runPhase !== "idle";
   const isRunning = runPhase === "running";
   const isPaused = runPhase === "paused";
   const isBusy = isRunning || isPaused;
   const isInputLocked = isBusy || isStarting;
+  // Đang có phiên (chạy hoặc đã xong) → khóa toàn bộ thiết lập, chỉ xem; "Quét mới" mới mở lại
+  const setupLocked = showResults;
+  const setupLockText = isBusy ? "Đang quét — không thể chỉnh sửa" : "Phiên đã kết thúc — bấm “Quét mới” để thiết lập lại";
 
   const handleCheckAndDedupe = () => {
     const uniqueLines = [];
@@ -464,7 +532,7 @@ export default function PageScannerSearch() {
           normalizeAccount(a, i),
         );
         setAccounts(normalized);
-        const saved = loadSavedAccountUids("search");
+        const saved = loadSavedAccountUids(scanStateKey);
         if (saved && saved.length) {
           const usable = resolveUsableSavedUids(saved, normalized);
           setSelectedUids(usable);
@@ -619,8 +687,23 @@ export default function PageScannerSearch() {
           const session = await getScanSessionDetail(sid);
           if (finished) return;
           const count = session.pages_count || session.total_unique || 0;
-          if (session.status === "PAUSED") setRunPhase("paused");
-          else if (session.status === "RUNNING") setRunPhase((p) => (p === "paused" ? "running" : p));
+          const toggle = pauseToggleRef.current;
+          const sinceToggle = Date.now() - toggle.at;
+          // Poll gửi trước lúc bấm có thể còn trạng thái cũ → không lật nút ngược trong vài giây đầu
+          const staleStatus =
+            sinceToggle < 4000 &&
+            ((toggle.to === "paused" && session.status === "RUNNING") ||
+              (toggle.to === "running" && session.status === "PAUSED"));
+          if (!staleStatus) {
+            if (session.status === "PAUSED") setRunPhase("paused");
+            else if (session.status === "RUNNING") setRunPhase((p) => (p === "paused" ? "running" : p));
+          }
+          if (session.status === "PAUSED") {
+            // Mở "Tiếp tục" khi luồng đã treo hẳn tại điểm an toàn; quá 2 phút vẫn chưa báo thì mở luôn (không kẹt nút)
+            setPauseSettling(!session.pause_settled && !(toggle.to === "paused" && sinceToggle > 120000));
+          } else if (!staleStatus) {
+            setPauseSettling(false);
+          }
 
           setKeywordProgress((prev) =>
             prev.map((row) =>
@@ -735,16 +818,18 @@ export default function PageScannerSearch() {
     const stale = () => seq !== restoreSeqRef.current;
     setSyncing(true);
     try {
-      const saved = loadScanState("search");
-      const camp = campaignRef.current;
-      let data = await getActiveCampaign("DISCOVERY").catch(() => null);
-      // Không có đợt hashtag → thử phiên quét thông tin theo link / tệp (DETAIL)
-      if (!data?.active && !camp.active) data = await getActiveCampaign("DETAIL").catch(() => null);
+      const saved = loadScanState(scanStateKey);
+      // Đợt hashtag (campaignRef) chỉ thuộc tab hashtag; tab link / tệp chỉ xem phiên DETAIL đúng nguồn
+      const camp = isDetailLocked ? IDLE_CAMPAIGN : campaignRef.current;
+      const data = await getActiveCampaign(isDetailLocked ? "DETAIL" : "DISCOVERY").catch(() => null);
       if (stale()) return;
-      const sessions =
-        data?.active && data.sessions?.length
-          ? data.sessions
-          : await fetchSavedSessions("search", camp.active ? camp.sessionIds : saved?.sessionIds);
+      let sessions =
+        data?.active && data.sessions?.length ? data.sessions.filter(sessionMatchesMode) : [];
+      if (!sessions.length) {
+        sessions = (
+          await fetchSavedSessions(scanStateKey, camp.active ? camp.sessionIds : saved?.sessionIds)
+        ).filter(sessionMatchesMode);
+      }
       if (stale() || (!sessions.length && !camp.active)) return;
       const ids = sessions.map((s) => s.id);
       const top = sessions.find((s) => s.id === data?.primary_session_id) || sessions[sessions.length - 1] || null;
@@ -752,7 +837,6 @@ export default function PageScannerSearch() {
       const isSaved =
         !!saved && ((campId && saved.campaignId === campId) || (top && (saved.sessionIds || []).includes(top.id)));
       const topDone = !top || DONE_STATUSES.includes(top.status);
-      if (!hasInputDraft && top?.job_type === "DETAIL") setSourceMode(top.source_type === "UPLOAD" ? "upload" : "paste");
       setCampaignId(campId);
       setSessionId(top?.id ?? null);
       setActiveSessionIds(ids);
@@ -790,7 +874,6 @@ export default function PageScannerSearch() {
 
       if (isSaved) {
         const cfg = saved.config || {};
-        if (!hasInputDraft && cfg.sourceMode !== undefined) setSourceMode(cfg.sourceMode);
         if (cfg.keywords !== undefined) setKeywords(cfg.keywords);
         if (cfg.maxFollowers !== undefined) setMaxFollowers(cfg.maxFollowers);
         if (cfg.topN !== undefined) setTopN(cfg.topN);
@@ -859,7 +942,7 @@ export default function PageScannerSearch() {
       if (top) {
         pushLog(`Đang theo dõi lại phiên quét (${statusLabelVi(top.status)}).`, "info");
       }
-      if (!camp.active && ids.length) saveScanState("search", { sessionIds: ids, campaignId: campId });
+      if (!camp.active && ids.length) saveScanState(scanStateKey, { sessionIds: ids, campaignId: campId });
       lastLoadedRef.current = 0;
       await loadResults(top?.id, 1, ids);
       if (stale()) return;
@@ -912,7 +995,7 @@ export default function PageScannerSearch() {
     maxPostsPerHashtag,
   });
   useEffect(() => {
-    if (runPhase !== "idle") saveScanState("search", { config: JSON.parse(configJson) });
+    if (runPhase !== "idle") saveScanState(scanStateKey, { config: JSON.parse(configJson) });
   }, [runPhase, configJson]);
 
   /** "Quét mới": bỏ phiên đang xem (dữ liệu trong kho không bị xóa). */
@@ -921,8 +1004,8 @@ export default function PageScannerSearch() {
     setSyncing(false); // huỷ lần khôi phục đang dở → nó không tự mở khoá được nữa
     loadSeqRef.current += 1;
     stopPolling();
-    clearScanState("search");
-    saveInputDraft(getSessionUserId(), null);
+    clearScanState(scanStateKey);
+    saveInputDraft(draftOwner, null);
     setRunPhase("idle");
     setSessionId(null);
     setCampaignId(null);
@@ -1023,7 +1106,7 @@ export default function PageScannerSearch() {
     };
     campaignRef.current = camp;
     ownsCampaignRef.current = true;
-    saveScanState("search", { sessionIds: [], campaignId: campId, upload: null });
+    saveScanState(scanStateKey, { sessionIds: [], campaignId: campId, upload: null });
     sessionMetaRef.current = {};
     mergedRef.current = [];
     setActiveSessionIds([]);
@@ -1126,6 +1209,7 @@ export default function PageScannerSearch() {
             delay_max_seconds: delayMax,
             rotate_every: selectedUids.length > 1 ? rotateEvery : 0,
             pages_on_acc_start: accState.pagesOnAcc || 0,
+            skip_existing: true, // luôn bỏ qua Page đã có trong Danh sách page (mặc định, không cần tuỳ chọn)
           });
           sid = res.session_id;
         }
@@ -1140,7 +1224,7 @@ export default function PageScannerSearch() {
         collectedIds.push(sid);
         // Lưu thẳng (không qua effect) để phiên mở sau khi rời trang cũng được ghi nhớ
         camp.sessionIds = [...collectedIds];
-        if (campaignRef.current === camp) saveScanState("search", { sessionIds: camp.sessionIds, campaignId: campId });
+        if (campaignRef.current === camp) saveScanState(scanStateKey, { sessionIds: camp.sessionIds, campaignId: campId });
         setActiveSessionIds([...collectedIds]);
         const session = await waitForSession(sid);
         stopPolling();
@@ -1308,7 +1392,7 @@ export default function PageScannerSearch() {
     const fileName = uploadFile?.name || uploadFileMeta?.name || "";
     const label = isUpload ? `File ${fileName}`.trim() : "Nhập link";
     setRunPhase("running");
-    campaignRef.current = { paused: false, abort: false, queue: [], accIndex: 0, active: false, sessionIds: [] };
+    // Không đụng đợt hashtag (campaignRef) đang chạy ở tab Theo hashtag
     ownsCampaignRef.current = false;
     pushLog("Đang kiểm tra danh sách Page đầu vào…", "info");
     try {
@@ -1354,7 +1438,7 @@ export default function PageScannerSearch() {
       });
       const sid = res.session_id;
       sessionMetaRef.current[sid] = { channel: isUpload ? "FILE" : "LINK", label, kind: "detail" };
-      saveScanState("search", {
+      saveScanState(scanStateKey, {
         sessionIds: [sid],
         campaignId: null,
         upload: isUpload
@@ -1386,7 +1470,10 @@ export default function PageScannerSearch() {
   /* TẠM DỪNG / TIẾP TỤC — pause API riêng stop (chỉ dẫn 1.1) */
   const handlePauseResume = async () => {
     if (isPaused) {
-      campaignRef.current.paused = false;
+      if (pauseSettling) return; // luồng chưa lưu xong checkpoint
+      pauseToggleRef.current = { at: Date.now(), to: "running" };
+      setPauseSettling(false);
+      if (!isDetailLocked) campaignRef.current.paused = false;
       setRunPhase("running");
       if (sessionId) {
         try {
@@ -1399,11 +1486,15 @@ export default function PageScannerSearch() {
       toast.info("Đã tiếp tục.", { key: "m11-search-pause" });
       return;
     }
-    campaignRef.current.paused = true;
+    pauseToggleRef.current = { at: Date.now(), to: "paused" };
+    if (!isDetailLocked) campaignRef.current.paused = true;
     setRunPhase("paused");
     if (sessionId) {
       try {
-        await pauseScanSession(sessionId);
+        const res = await pauseScanSession(sessionId);
+        const d = res?.data ?? res;
+        // Có luồng đang chạy nhận tín hiệu → chờ nó dừng hẳn mới cho Tiếp tục (poll sẽ mở lại nút)
+        if (d?.worker_signaled) setPauseSettling(true);
       } catch (err) {
         pushLog(`Không thể tạm dừng phiên: ${err.message}`, "error");
       }
@@ -1417,16 +1508,17 @@ export default function PageScannerSearch() {
   };
 
   const handleConfirmEmergencyStop = async () => {
-    campaignRef.current.abort = true;
-    campaignRef.current.paused = false;
+    if (!isDetailLocked) {
+      campaignRef.current.abort = true;
+      campaignRef.current.paused = false;
+    }
     stopPolling();
     try {
-      if (sessionId) {
-        await stopScanSession(sessionId).catch(() => {});
-        pushLog("Đã gửi yêu cầu dừng khẩn cấp phiên hiện tại.", "error");
-      }
-      await emergencyStopAll().catch(() => {});
-      pushLog("Đã đóng trình duyệt và giải phóng tài khoản.", "warn");
+      // Chỉ dừng phiên của tab đang xem (đóng Chrome + nhả tài khoản của các phiên đó) — tab khác vẫn chạy
+      const ids = [...new Set([...(sessionIdsRef.current || []), sessionId].filter(Boolean))];
+      await Promise.all(ids.map((id) => stopScanSession(id).catch(() => {})));
+      if (ids.length) pushLog("Đã gửi yêu cầu dừng khẩn cấp phiên hiện tại.", "error");
+      pushLog("Đã đóng trình duyệt và giải phóng tài khoản của phiên này.", "warn");
     } catch (err) {
       pushLog(`Lỗi khi dừng phiên: ${err.message}`, "error");
     } finally {
@@ -1476,41 +1568,42 @@ export default function PageScannerSearch() {
     }
   };
 
-  /* "Xuất toàn bộ file" = TOÀN BỘ kết quả đang lọc của đợt (mọi phiên, mọi trang), không chỉ trang đang xem.
-     Dùng showSaveFilePicker (giống Tải file mẫu): chỉ báo thành công sau khi người dùng chọn nơi lưu và bấm Lưu. */
-  const handleExportCSV = async () => {
-    const rowsSrc = filteredAllRef.current;
-    if (!rowsSrc.length) {
+  /* "Xuất toàn bộ file" → hộp thoại chọn định dạng (Excel / CSV / TXT) + phạm vi.
+     "Toàn bộ" = mọi kết quả đang lọc của đợt (mọi phiên, mọi trang), không chỉ trang đang xem. */
+  const [exportOpen, setExportOpen] = useState(false);
+  const handleExportCSV = () => {
+    if (!filteredAllRef.current.length) {
       toast.warning("Chưa có page để xuất.", { key: "m11-search-export" });
       return;
     }
-    const headers = [
-      "STT", "Từ khóa", "Tên Page", "Link Page", "Followers", "SĐT", "Email", "Website", "Vị trí / Địa chỉ",
-    ];
-    const rows = rowsSrc.map((p, i) => [
+    setExportOpen(true);
+  };
+  const exportScopes = exportOpen
+    ? (() => {
+        const all = filteredAllRef.current;
+        const picked = new Set(selectedPageKeys);
+        return [
+          { id: "selected", label: "Các page đã chọn", count: all.filter((p) => picked.has(p.page_key)).length, fileName: "quet_page_da_chon", getRows: () => all.filter((p) => picked.has(p.page_key)) },
+          { id: "all", label: "Toàn bộ page đang lọc (mọi trang)", count: all.length, fileName: "quet_page", getRows: () => all },
+        ];
+      })()
+    : [];
+  const pageTable = (rows) => ({
+    headers: ["STT", "Từ khóa", "Tên Page", "ID Page", "Link Page", "Followers", "SĐT", "Email", "Website", "Vị trí / Địa chỉ"],
+    rows: rows.map((p, i) => [
       i + 1,
       pageKeywordLabel(p) === "—" ? (filterKeyword !== "ALL" ? filterKeyword : "") : pageKeywordLabel(p),
       p.page_name || "",
+      String(p.page_key || "").replace(/^id:|^user:/, ""),
       p.page_url || "",
       p.follower_count ?? "",
       p.phone || "",
       p.email || "",
       p.website || "",
       p.address || "",
-    ]);
-    try {
-      const res = await saveCsvContent(
-        toCsv(headers, rows),
-        `quet_page_${new Date().toISOString().slice(0, 10)}.csv`,
-      );
-      notifyExportResult(res, {
-        successMessage: `Đã xuất ${rowsSrc.length.toLocaleString("vi-VN")} page ra file "${res.fileName}".`,
-        key: "m11-search-export",
-      });
-    } catch (err) {
-      toast.error(`Lỗi xuất file: ${err?.message || "Không lưu được file."}`, { key: "m11-search-export" });
-    }
-  };
+    ]),
+    widths: [6, 20, 32, 20, 42, 12, 16, 28, 30, 40],
+  });
 
   /* "Lưu danh sách": BẮT BUỘC phải tick chọn ít nhất 1 page trong bảng kết quả — không tự lấy toàn bộ.
      Mở modal chọn / tạo danh mục (lưu DB). */
@@ -1531,7 +1624,7 @@ export default function PageScannerSearch() {
   const handleListSaved = (res) => {
     const name = res?.category?.name || "";
     pushLog(
-      `Lưu danh sách: ${res?.added ?? 0} page → «${name}»` +
+      `Lưu danh sách: ${res?.added ?? 0} page → "${name}"` +
         (res?.skipped_existing ? ` · ${res.skipped_existing} page đã có` : "") +
         (res?.not_found ? ` · ${res.not_found} page chưa có trong kho` : ""),
       "success",
@@ -1575,7 +1668,7 @@ export default function PageScannerSearch() {
 
       <div className="grid items-stretch gap-6 xl:grid-cols-2">
         {/* ═══ Card 1 — Figma 2889-27377 ═══ */}
-        <SectionCard number="1" title="Chọn tài khoản & Thiết lập phiên quét">
+        <SectionCard number="1" title="Chọn tài khoản & Thiết lập phiên quét" locked={setupLocked} lockText={setupLockText}>
           {/* Row: + Chọn tài khoản + badge xanh */}
           <div className="mb-5 flex flex-wrap items-center gap-3">
             <button
@@ -1615,8 +1708,7 @@ export default function PageScannerSearch() {
                   <button
                     key={id}
                     type="button"
-                    disabled={isBusy}
-                    onClick={() => setSourceMode(id)}
+                    onClick={() => onModeChange(id)}
                     className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition disabled:opacity-60 ${active
                       ? "bg-[#2563EB] text-white shadow-sm"
                       : "text-[#475569] hover:text-[#0F172A]"
@@ -1996,7 +2088,7 @@ export default function PageScannerSearch() {
         </SectionCard>
 
         {/* ═══ Card 2 ═══ */}
-        <SectionCard number="2" title="Thiết lập cấu hình quét mục tiêu">
+        <SectionCard number="2" title="Thiết lập cấu hình quét mục tiêu" locked={setupLocked}>
           {sourceMode === "keyword" && (
             <div className="space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2158,6 +2250,7 @@ export default function PageScannerSearch() {
         startDisabled={isStarting || syncing}
         controlDisabled={isPausing || isStopping}
         syncing={syncing}
+        pauseSettling={pauseSettling}
         onStart={() => guardStart(handleStart)}
         onPauseResume={() => guardPause(handlePauseResume)}
         onStop={handleEmergencyStop}
@@ -2201,8 +2294,8 @@ export default function PageScannerSearch() {
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
-                  disabled={!pages.length || isExporting}
-                  onClick={() => guardExport(handleExportCSV)}
+                  disabled={!pages.length}
+                  onClick={handleExportCSV}
                   className="inline-flex h-[34px] items-center gap-2 rounded-lg border border-[#A7F3D0] bg-[#ECFDF5] px-3.5 text-xs font-semibold text-[#047857] hover:bg-emerald-100 disabled:opacity-40"
                 >
                   <Download className="size-4" />
@@ -2407,7 +2500,7 @@ export default function PageScannerSearch() {
         selectedUids={selectedUids}
         onConfirm={(uids) => {
           setSelectedUids(uids);
-          saveSelectedAccountUids("search", uids);
+          saveSelectedAccountUids(scanStateKey, uids);
         }}
       />
 
@@ -2417,6 +2510,20 @@ export default function PageScannerSearch() {
         onClose={() => setShowEmergencyModal(false)}
         onConfirm={() => guardStop(handleConfirmEmergencyStop)}
         isStopping={isStoppingApi}
+      />
+
+      <ExportFileModal
+        open={exportOpen}
+        onClose={() => setExportOpen(false)}
+        title="Xuất danh sách page"
+        scopes={exportScopes}
+        defaultScope={selectedPageKeys.length ? "selected" : "all"}
+        toTable={pageTable}
+        lineOf={(p) => String(p.page_key || "").replace(/^id:|^user:/, "")}
+        txtLabel="Danh sách ID Page (.txt)"
+        baseName="quet_page"
+        sheetName="Page"
+        noun="page"
       />
 
       <SavePageListModal

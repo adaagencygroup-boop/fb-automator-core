@@ -395,6 +395,7 @@ export default function GroupScanMemberListPage() {
         categoryName={newCategoryName}
         onCategoryNameChange={setNewCategoryName}
         onSubmit={handleCreateCategory}
+        takenNames={categories.map((c) => c.name)}
       />
     </div>
   );

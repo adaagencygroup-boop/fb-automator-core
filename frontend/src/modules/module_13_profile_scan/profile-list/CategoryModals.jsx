@@ -99,7 +99,7 @@ const fmt = (n) => Number(n || 0).toLocaleString("vi-VN");
  * conflict: { others: [{ id, name, color, count }], inTarget, names, total }
  * onConfirm(exclusive): false = thêm vào đích, giữ danh mục cũ · true = chuyển hẳn, bỏ khỏi danh mục cũ
  */
-export function MoveConflictModal({ conflict, target, count, onConfirm, onClose }) {
+export function MoveConflictModal({ conflict, target, count, onConfirm, onClose, noun = "profile" }) {
   const [busy, setBusy] = useState(null);
   const run = async (exclusive) => {
     setBusy(exclusive ? "move" : "add");
@@ -119,13 +119,13 @@ export function MoveConflictModal({ conflict, target, count, onConfirm, onClose 
   const { others, inTarget, names, total } = conflict;
   return createPortal(
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onMouseDown={(e) => e.target === e.currentTarget && !busy && onClose()}>
-      <div role="alertdialog" aria-modal="true" aria-label="Profile đã có danh mục" className="w-full max-w-[480px] rounded-xl bg-white p-6 shadow-2xl">
+      <div role="alertdialog" aria-modal="true" aria-label={`${noun} đã có danh mục`} className="w-full max-w-[480px] rounded-xl bg-white p-6 shadow-2xl">
         <div className="flex items-start gap-3">
           <span className="flex size-10 shrink-0 items-center justify-center rounded-full bg-[#FEF3C7] text-[#D97706]"><AlertTriangle className="size-5" /></span>
           <div className="min-w-0">
-            <h4 className="text-base font-bold text-[#0F172A]">{fmt(total)} profile đã có danh mục</h4>
+            <h4 className="text-base font-bold text-[#0F172A]">{fmt(total)} {noun} đã có danh mục</h4>
             <p className="mt-1 text-[13px] leading-5 text-[#475569]">
-              Trong {fmt(count)} profile đang chuyển sang <b className="text-[#0F172A]">"{target}"</b>, có profile đã nằm trong danh mục khác:
+              Trong {fmt(count)} {noun} đang chuyển sang <b className="text-[#0F172A]">"{target}"</b>, có {noun} đã nằm trong danh mục khác:
             </p>
           </div>
         </div>
@@ -146,11 +146,15 @@ export function MoveConflictModal({ conflict, target, count, onConfirm, onClose 
             </li>
           ))}
         </ul>
-        <p className="mt-2 truncate text-[11px] text-[#94A3B8]" title={names.join(", ")}>
-          {names.slice(0, 4).join(", ")}{names.length > 4 ? ` và ${fmt(names.length - 4)} profile khác` : ""}
-        </p>
+        {names.length > 0 && (
+          <p className="mt-2 truncate text-[11px] text-[#94A3B8]" title={names.join(", ")}>
+            {names.slice(0, 4).join(", ")}{names.length > 4 ? ` và ${fmt(names.length - 4)} ${noun} khác` : ""}
+          </p>
+        )}
         <p className="mt-3 text-[13px] leading-5 text-[#475569]">
-          <b>Chuyển hẳn</b>: bỏ các profile này khỏi danh mục cũ, chỉ còn trong "{target}". <b>Vẫn thêm</b>: giữ ở danh mục cũ và thêm vào "{target}" (profile thuộc nhiều danh mục).
+          <b>Chuyển hẳn</b>: bỏ các {noun} này khỏi danh mục cũ, chỉ còn trong "{target}". 
+          <br />
+          <b>Vẫn thêm</b>: giữ ở danh mục cũ và thêm vào "{target}" ({noun} thuộc nhiều danh mục).
         </p>
         <div className="mt-5 flex flex-wrap justify-end gap-2.5">
           <button type="button" disabled={!!busy} onClick={onClose} className="h-9 rounded-lg border border-[#E2E8F0] px-4 text-[13px] text-[#334155] hover:bg-slate-50">Quay lại</button>

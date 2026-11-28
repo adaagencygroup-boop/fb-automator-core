@@ -32,8 +32,9 @@ function lastLogLine(session) {
 
 // Module 11: mỗi loại job có trang giám sát riêng
 const PAGE_SCANNER_JOBS = [
-  { jobType: "DISCOVERY", label: "Quét thông tin page", path: "/scanner/search" },
-  { jobType: "DETAIL", label: "Quét chi tiết page", path: "/scanner/search" },
+  { jobType: "DISCOVERY", label: "Quét thông tin page", path: "/scanner/search", tab: "hashtag" },
+  // DETAIL: mở tab Nhập link / Tải tệp theo source_type của phiên (mỗi tab là 1 luồng riêng)
+  { jobType: "DETAIL", label: "Quét chi tiết page", path: "/scanner/search", tab: "link" },
   { jobType: "FOLLOW", label: "Quét followers", path: "/scanner/followers" },
   { jobType: "POST_SCAN", label: "Quét bài viết", path: "/scanner/posts" },
 ];
@@ -97,6 +98,7 @@ const SOURCES = [
           const running = sessions.filter((s) => s.status === "RUNNING" || s.status === "PAUSED").length;
           const top = sessions.find((s) => s.id === data.primary_session_id) || sessions[sessions.length - 1];
           const unit = job.jobType === "FOLLOW" ? "UID" : job.jobType === "POST_SCAN" ? "bài" : "page";
+          const tab = job.jobType === "DETAIL" && top?.source_type === "UPLOAD" ? "file" : job.tab;
           return {
             key: `page-scanner:${job.jobType}:${data.primary_session_id}`,
             title: `${paused ? "Tạm dừng" : "Đang"} ${job.label.charAt(0).toLowerCase()}${job.label.slice(1)}`,
@@ -109,7 +111,7 @@ const SOURCES = [
               sessions.length > 1
                 ? `${running}/${sessions.length} phiên đang chạy · ${done} ${unit}`
                 : lastLogLine(top) || `Phiên #${top?.id ?? ""} đang quét...`,
-            path: job.path,
+            path: tab ? `${job.path}?tab=${tab}` : job.path,
             hidden: (pathname) => isPath(pathname, job.path),
           };
         });

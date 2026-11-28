@@ -8,10 +8,12 @@ import { toast } from "@/lib/toast";
 import { askConfirm } from "@/modules/module_11_page_scanner/shared/askConfirm";
 import * as service from "../service";
 import { SCALE_UNITS, SOURCE_TYPES, UNCATEGORIZED, fmtNum, shortFbUrl } from "../utils.mjs";
-import { exportMessage, exportProfiles, jobText } from "../shared/exportProfiles";
+import { jobText, profileTable } from "../shared/exportProfiles";
+import ExportFileModal from "@/modules/module_11_page_scanner/shared/ExportFileModal";
 import ProfileTable, { rowId } from "../scan-info/ProfileTable";
 import { CategoryFormModal, MoveConflictModal, MoveProfilesModal } from "./CategoryModals";
 import { SelectionBar } from "@/modules/module_11_page_scanner/_listLayout";
+import { CategoryMenuPopup } from "@/modules/module_11_page_scanner/shared/CategoryMenu";
 import { createDemoStore } from "./demoStore";
 
 const CARD = "rounded-xl border border-[#E2E8F0] bg-white shadow-[0_1px_2px_rgba(0,0,0,0.05)]";
@@ -56,8 +58,9 @@ const FOLLOWER_OPTIONS = [
 // Thanh tìm kiếm + bộ lọc danh sách profile: cùng chiều cao, bo góc, cỡ chữ; các ô lọc rộng bằng nhau
 const FILTER_SELECT = "!h-[34px] !w-full !rounded-lg !border-[#E2E8F0] !bg-white !px-3 !text-xs !shadow-none";
 
-function CollectionCard({ item, active, menuOpen, onSelect, onMenu, onEdit, onDelete }) {
+function CollectionCard({ item, active, menuOpen, onSelect, onMenu, onCloseMenu, onEdit, onDelete }) {
   const isCategory = item.type === "category";
+  const menuBtnRef = useRef(null);
   return (
     <div className={`relative rounded-xl border text-xs ${active ? "border-2 border-[#1877F2] bg-[#F8FAFF]" : "border-[#E2E8F0] hover:border-[#93C5FD]"}`}>
       <button type="button" aria-pressed={active} onClick={onSelect} className={`w-full p-3 text-left ${isCategory ? "pr-14" : ""}`}>
@@ -80,26 +83,23 @@ function CollectionCard({ item, active, menuOpen, onSelect, onMenu, onEdit, onDe
           <span className="size-2 rounded-full" style={{ backgroundColor: item.color || "#94A3B8" }} />
           {item.key !== UNCATEGORIZED && (
             <button
+              ref={menuBtnRef}
               type="button"
               aria-label={`Tùy chọn ${item.name}`}
+              aria-haspopup="menu"
               aria-expanded={menuOpen}
               onClick={(e) => {
                 e.stopPropagation();
                 onMenu();
               }}
-              className="rounded p-1 text-[#94A3B8] hover:bg-slate-100 hover:text-[#334155]"
+              className={`rounded p-1 hover:bg-slate-100 hover:text-[#334155] ${menuOpen ? "bg-slate-100 text-[#334155]" : "text-[#94A3B8]"}`}
             >
               <MoreVertical className="size-4" />
             </button>
           )}
         </span>
       )}
-      {menuOpen && (
-        <div className="border-t border-[#E2E8F0] p-1">
-          <button type="button" onClick={onEdit} className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-[#334155] hover:bg-slate-100"><Pencil className="size-3.5" /> Sửa danh mục</button>
-          <button type="button" onClick={onDelete} className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-[#DC2626] hover:bg-red-50"><Trash2 className="size-3.5" /> Xóa danh mục</button>
-        </div>
-      )}
+      {menuOpen && <CategoryMenuPopup anchorRef={menuBtnRef} onClose={onCloseMenu} onEdit={onEdit} onDelete={onDelete} />}
     </div>
   );
 }
@@ -129,7 +129,7 @@ function CollectionHeader({ item, onExport }) {
             </p>
           )}
         </div>
-        <button type="button" onClick={onExport} className="inline-flex h-[26px] items-center gap-2 rounded-md bg-[#F1F5F9] px-3 text-xs font-semibold text-[#1E293B] hover:bg-slate-200"><FileSpreadsheet className="size-3.5 text-[#059669]" /> Xuất Excel</button>
+        <button type="button" onClick={onExport} className="inline-flex h-[26px] items-center gap-2 rounded-md bg-[#F1F5F9] px-3 text-xs font-semibold text-[#1E293B] hover:bg-slate-200"><FileSpreadsheet className="size-3.5 text-[#059669]" /> Xuất file</button>
       </div>
       {item.type === "group" && <div className="mt-3 text-center"><Stat label="Số thành viên đã quét" value={fmtNum(item.profile_count)} /></div>}
       {item.type === "page" && <div className="mt-3"><Stat label="Tổng người theo dõi quét" value={fmtNum(item.profile_count)} unit="lượt" /></div>}
@@ -161,10 +161,10 @@ export default function ProfileList() {
   const [friends, setFriends] = useState("ALL");
   const [followers, setFollowers] = useState("ALL");
   const [menuKey, setMenuKey] = useState(null);
+  const closeMenu = useCallback(() => setMenuKey(null), []);
   const [form, setForm] = useState(null); // { category } — null khi đóng
   const [moving, setMoving] = useState(false);
   const [moveConflict, setMoveConflict] = useState(null); // { toKey, uids, conflict } — chờ người dùng xác nhận
-  const [exporting, setExporting] = useState(false);
 
   /* Phần đầu cột phải đang dính? — chỉ khi đó mới phủ khe p-6 phía trên (lúc chưa cuộn sẽ che tiêu đề trang) */
   const stickyHeadRef = useRef(null);
@@ -334,25 +334,27 @@ export default function ProfileList() {
     }
   };
 
-  // Hộp thoại chọn nơi lưu mở ngay khi bấm; dữ liệu (getRows) tải sau khi đã chọn
-  const runExport = async (getRows, fileName) => {
-    setExporting(true);
-    try {
-      const names = new Map(collections.map((c) => [c.key, c.name]));
-      const msg = exportMessage(await exportProfiles(getRows, fileName, (r) => names.get(r.sourceKey) || ""));
-      toast[msg.type](msg.text);
-    } catch (err) {
-      toast.error(`Không xuất được: ${err.message}`);
-    } finally {
-      setExporting(false);
-    }
-  };
-  const exportAll = () => runExport(async () => (await Promise.all(collections.map((c) => api.getCollectionProfiles(c.key)))).flat(), "danh_sach_profile");
+  // Xuất file: hộp thoại chọn Excel / CSV / TXT + phạm vi (mở hộp thoại lưu ngay khi bấm Tải xuống)
+  const [exportScope, setExportScope] = useState(null); // != null → mở hộp thoại, giá trị = phạm vi mặc định
+  const collectionName = useMemo(() => new Map(collections.map((c) => [c.key, c.name])), [collections]);
+  const exportScopes = [
+    { id: "selected", label: "Các profile đã chọn", count: picked.length, fileName: "profile_da_chon", getRows: () => picked },
+    current
+      ? { id: "view", label: `Profile của "${current.name}" (theo bộ lọc)`, count: filtered.length, fileName: `profile_${current.name}`, getRows: () => filtered }
+      : null,
+    {
+      id: "all",
+      label: `Toàn bộ profile của ${fmtNum(collections.length)} nguồn / danh mục`,
+      fileName: "danh_sach_profile",
+      getRows: async () => (await Promise.all(collections.map((c) => api.getCollectionProfiles(c.key)))).flat(),
+    },
+  ].filter(Boolean);
+  const exportAll = () => setExportScope("all");
   const exportCurrent = () => {
     if (!picked.length && !filtered.length) return toast.warning("Chưa có profile để xuất.");
-    return runExport(async () => (picked.length ? picked : filtered), "profile_theo_danh_muc");
+    return setExportScope(picked.length ? "selected" : "view");
   };
-  const exportPicked = () => runExport(async () => picked, "profile_da_chon");
+  const exportPicked = () => setExportScope("selected");
 
   return (
     <div className="-m-6 min-h-full space-y-5 bg-[#F8FAFC] p-6">
@@ -362,7 +364,7 @@ export default function ProfileList() {
           <p className="mt-1 text-xs text-[#64748B]">Quản lý các thông tin về tên, hồ sơ, UID, link facebook, số bạn bè của những profile nhập từ page, nhóm, bài viết hoặc nhập thủ công</p>
           {demo && <p className="mt-2 inline-block rounded-md bg-[#FEF3C7] px-2.5 py-1 text-xs font-semibold text-[#92400E]">Đang xem dữ liệu mẫu — thay đổi sẽ mất khi tải lại trang</p>}
         </div>
-        <button type="button" disabled={exporting || !collections.length} onClick={exportAll} className="inline-flex h-8 shrink-0 items-center gap-2 rounded-lg border border-[#CBD5E1] bg-white px-4 text-xs font-semibold text-[#1E293B] hover:bg-slate-50 disabled:opacity-50"><Download className="size-3.5" /> Xuất toàn bộ file</button>
+        <button type="button" disabled={!collections.length} onClick={exportAll} className="inline-flex h-8 shrink-0 items-center gap-2 rounded-lg border border-[#CBD5E1] bg-white px-4 text-xs font-semibold text-[#1E293B] hover:bg-slate-50 disabled:opacity-50"><Download className="size-3.5" /> Xuất toàn bộ file</button>
       </div>
 
       <div className="grid items-start gap-5 lg:grid-cols-[300px_minmax(0,1fr)]">
@@ -393,6 +395,7 @@ export default function ProfileList() {
                     menuOpen={menuKey === c.key}
                     onSelect={() => choose(c.key)}
                     onMenu={() => setMenuKey((k) => (k === c.key ? null : c.key))}
+                    onCloseMenu={closeMenu}
                     onEdit={() => {
                       setMenuKey(null);
                       setForm({ category: c });
@@ -427,7 +430,7 @@ export default function ProfileList() {
                   <CustomSelect className="w-full" buttonClassName={FILTER_SELECT} value={friends} onChange={setFriends} options={FRIEND_OPTIONS} />
                   <CustomSelect className="w-full" buttonClassName={FILTER_SELECT} value={followers} onChange={setFollowers} options={FOLLOWER_OPTIONS} />
                 </div>
-                <SelectionBar count={picked.length} onMoveCategory={() => setMoving(true)} onExport={exportPicked} onDelete={removeProfiles} exportDisabled={exporting} />
+                <SelectionBar count={picked.length} onMoveCategory={() => setMoving(true)} onExport={exportPicked} onDelete={removeProfiles} />
                 </div>
                 {rowsLoading ? (
                   <div className={`${CARD} py-16`}><Loader2 className="mx-auto size-5 animate-spin text-[#1877F2]" /></div>
@@ -443,6 +446,18 @@ export default function ProfileList() {
       </div>
 
       {form && <CategoryFormModal category={form.category} takenNames={categories.map((c) => c.name)} onSave={saveCategory} onClose={() => setForm(null)} />}
+      <ExportFileModal
+        open={exportScope !== null}
+        onClose={() => setExportScope(null)}
+        title="Xuất danh sách profile"
+        scopes={exportScopes}
+        defaultScope={exportScope}
+        toTable={(rows) => profileTable(rows, (r) => collectionName.get(r.sourceKey) || current?.name || "")}
+        lineOf={(r) => String(r.uid || "")}
+        baseName="danh_sach_profile"
+        sheetName="Profile"
+        noun="profile"
+      />
       {moveConflict && (
         <MoveConflictModal
           conflict={moveConflict.conflict}

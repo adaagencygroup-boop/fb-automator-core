@@ -7,7 +7,8 @@ import {
   Upload,
   RefreshCw,
   Copy,
-  Trash2,
+  Plus,
+  Layers,
 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -16,8 +17,8 @@ import { Input } from "@/components/ui/input";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { toast } from "@/lib/toast";
 import { useActionLock } from "../shared/useActionLock";
-import { saveCsvContent } from "../shared/saveFile.mjs";
-import { runDelete, notifyExportResult } from "../_shared";
+import ExportFileModal from "../shared/ExportFileModal";
+import { runDelete } from "../_shared";
 import useDragRowSelect from "../shared/useDragRowSelect";
 import { initialsOf } from "@/modules/module_07_group_spam/shared/components";
 import { AVATAR_COLORS } from "@/modules/module_07_group_spam/shared/constants";
@@ -27,11 +28,24 @@ import {
   getPagesWithFollowers,
   importFollowers,
   deletePageFollowers,
+  getFollowerListsWithCount,
+  createFollowerList,
+  deleteFollowerList,
+  updateFollowerList,
+  saveFollowersToList,
+  FOLLOWER_LISTS_EVENT,
 } from "../service";
+import SavePageListModal from "../shared/SavePageListModal";
+import { askConfirm } from "../shared/askConfirm";
+import { pageListColor } from "../shared/pageListColor";
+import { CategoryMenuButton } from "../shared/CategoryMenu";
+import CreateCategoryModal, { CATEGORY_COLORS } from "@/modules/module_10_group_scan/member-list/_components/CreateCategoryModal";
 import {
   ListPageHeader,
   ListSidePanel,
-  SideListItem,
+  SideNavItem,
+  SideSection,
+  SideDivider,
   SelectionBar,
   ListPagination,
   TableLoading,
@@ -41,10 +55,13 @@ import {
 } from "../_listLayout";
 
 const ALL_ID = "__all__";
+const NO_LIST_ID = "__nolist__";
+const LIST_PREFIX = "__list__:"; // mục sidebar là danh mục follower đã lưu
+const SIDE_PREVIEW = 5; // số page hiện trước khi bấm "Xem thêm"
+const isListId = (id) => String(id).startsWith(LIST_PREFIX);
 
 export default function PageScannerListFollowers() {
   // Khoá nút xuất file / sao chép trong lúc xử lý (bấm liên tục chỉ chạy / báo 1 lần)
-  const [isExporting, guardExport] = useActionLock();
   const [isCopyingUid, guardCopyUid] = useActionLock();
   const [pages, setPages] = useState([]);
   const [sideSearch, setSideSearch] = useState("");
@@ -58,8 +75,31 @@ export default function PageScannerListFollowers() {
   const [loading, setLoading] = useState(true);
   const [selectedIds, setSelectedIds] = useState([]);
 
+  /* Danh mục follower đã lưu (DB) + số follower chưa có danh mục */
+  const [lists, setLists] = useState([]);
+  const [createOpen, setCreateOpen] = useState(false);
+  const [newListName, setNewListName] = useState("");
+  const [newListColor, setNewListColor] = useState(CATEGORY_COLORS[0]);
+  const [creating, setCreating] = useState(false);
+  const [moveIds, setMoveIds] = useState(null); // != null → mở modal chuyển / lưu danh mục
+
+  const loadLists = useCallback(async () => {
+    try {
+      const res = await getFollowerListsWithCount();
+      setLists(res.items);
+    } catch (err) {
+      console.error("[PageScanner] tải danh mục follower lỗi:", err);
+    }
+  }, []);
+
   useEffect(() => {
-    (async () => {
+    loadLists();
+    window.addEventListener(FOLLOWER_LISTS_EVENT, loadLists);
+    return () => window.removeEventListener(FOLLOWER_LISTS_EVENT, loadLists);
+  }, [loadLists]);
+
+  const loadPages = useCallback(() => {
+    return (async () => {
       try {
         const byFl = await getPagesWithFollowers().catch(() => null);
         if (byFl?.items?.length) {
@@ -79,6 +119,10 @@ export default function PageScannerListFollowers() {
     })();
   }, []);
 
+  useEffect(() => {
+    loadPages();
+  }, [loadPages]);
+
   const filteredPages = useMemo(() => {
     const q = sideSearch.trim().toLowerCase();
     if (!q) return pages;
@@ -89,9 +133,57 @@ export default function PageScannerListFollowers() {
     );
   }, [pages, sideSearch]);
 
+  const filteredLists = useMemo(() => {
+    const q = sideSearch.trim().toLowerCase();
+    if (!q) return lists;
+    return lists.filter((l) => `${l.name || ""}`.toLowerCase().includes(q));
+  }, [lists, sideSearch]);
+
+  /* Cột trái: nhóm thu gọn được (nhớ theo máy) + "Xem thêm" khi nhiều page */
+  const [sideOpen, setSideOpen] = useState({ lists: true, pages: true });
+  useEffect(() => {
+    // Đọc sau khi mount (tránh lệch HTML khi render phía server)
+    try {
+      const saved = JSON.parse(localStorage.getItem("m11.listFollowers.sideOpen") || "{}");
+      if (saved && typeof saved === "object") setSideOpen((prev) => ({ ...prev, ...saved }));
+    } catch {
+      /* bỏ qua */
+    }
+  }, []);
+  const toggleSide = (k) =>
+    setSideOpen((prev) => {
+      const next = { ...prev, [k]: !prev[k] };
+      try {
+        localStorage.setItem("m11.listFollowers.sideOpen", JSON.stringify(next));
+      } catch {
+        /* bỏ qua */
+      }
+      return next;
+    });
+  const [showAllPages, setShowAllPages] = useState(false);
+  const shownPages = useMemo(() => {
+    if (sideSearch || showAllPages || filteredPages.length <= SIDE_PREVIEW) return filteredPages;
+    const head = filteredPages.slice(0, SIDE_PREVIEW);
+    // Page đang chọn nằm ngoài 5 mục đầu vẫn được hiện
+    const act = filteredPages.find((p) => p.page_key === activePageKey);
+    return act && !head.includes(act) ? [...head, act] : head;
+  }, [filteredPages, sideSearch, showAllPages, activePageKey]);
+  const hiddenPageCount = filteredPages.length - shownPages.length;
+  const allUidCount = useMemo(
+    () => pages.reduce((sum, p) => sum + (Number(p.scanned_uid_count) || 0), 0),
+    [pages],
+  );
+
+  const activeList = useMemo(
+    () =>
+      isListId(activePageKey)
+        ? lists.find((l) => `${LIST_PREFIX}${l.id}` === activePageKey) || null
+        : null,
+    [lists, activePageKey],
+  );
   const activePage = useMemo(
     () =>
-      activePageKey === ALL_ID
+      activePageKey === ALL_ID || activePageKey === NO_LIST_ID || isListId(activePageKey)
         ? null
         : pages.find((p) => p.page_key === activePageKey),
     [pages, activePageKey],
@@ -99,11 +191,15 @@ export default function PageScannerListFollowers() {
 
   const load = useCallback(
     (p = 1) => {
+      const id = activePageKey;
+      const inList = isListId(id);
       return getPageFollowers({
         page: p,
         page_size: pageSize,
         keyword: keyword.trim() || undefined,
-        page_key: activePageKey !== ALL_ID ? activePageKey : undefined,
+        page_key: id !== ALL_ID && id !== NO_LIST_ID && !inList ? id : undefined,
+        list_id: inList ? id.slice(LIST_PREFIX.length) : undefined,
+        no_list: id === NO_LIST_ID ? true : undefined,
       })
         .then((data) => {
           setItems(data.items || []);
@@ -169,27 +265,69 @@ export default function PageScannerListFollowers() {
 
   const rowId = (r) => String(r.id || `${r.page_key}-${r.follower_key}`);
 
-  const handleExport = async () => {
-    const rowsSrc = selectedIds.length
-      ? items.filter((r) => selectedIds.includes(rowId(r)))
-      : items;
-    if (!rowsSrc.length) {
-      toast.warning("Không có dữ liệu để xuất.", { key: "m11-list-followers-export" });
-      return;
+  /* Toàn bộ follower của danh sách đang xem (mọi trang, cùng bộ lọc) — tải theo lô 1000 */
+  const loadAllFollowers = async () => {
+    const id = activePageKey;
+    const inList = isListId(id);
+    const base = {
+      page_size: 1000,
+      keyword: keyword.trim() || undefined,
+      page_key: id !== ALL_ID && id !== NO_LIST_ID && !inList ? id : undefined,
+      list_id: inList ? id.slice(LIST_PREFIX.length) : undefined,
+      no_list: id === NO_LIST_ID ? true : undefined,
+    };
+    const out = [];
+    for (let p = 1; p <= 50; p += 1) {
+      const data = await getPageFollowers({ ...base, page: p });
+      const chunk = data.items || [];
+      out.push(...chunk);
+      if (chunk.length < 1000 || out.length >= (Number(data.total) || 0)) break;
     }
-    const headers = [
-      "STT",
-      "Họ và Tên",
-      "UID Facebook",
-      "Profile Link",
-      "Avatar",
-      "Page nguồn",
-    ];
-    const rows = rowsSrc.map((r, i) => {
-      const uid = String(r.follower_key || r.user_uid || "").replace(
-        /^id:|^user:/,
-        "",
-      );
+    return out;
+  };
+
+  /* Xuất file: hộp thoại chọn Excel / CSV / TXT + phạm vi */
+  const [exportScope, setExportScope] = useState(null); // != null → mở hộp thoại, giá trị = phạm vi mặc định
+  const handleExport = () => setExportScope(selectedIds.length ? "selected" : "view");
+  /* Toàn bộ followers trong kho (mọi page, không theo cột trái / tìm kiếm) — tải theo lô 1000 */
+  const loadAllStoreFollowers = async () => {
+    const out = [];
+    for (let p = 1; p <= 200; p += 1) {
+      const data = await getPageFollowers({ page: p, page_size: 1000 });
+      const chunk = data.items || [];
+      out.push(...chunk);
+      if (chunk.length < 1000 || out.length >= (Number(data.total) || 0)) break;
+    }
+    return out;
+  };
+  const uidOf = (r) => String(r.follower_key || r.user_uid || "").replace(/^id:|^user:/, "");
+  const buildExportScopes = (detailTitle) => [
+    {
+      id: "selected",
+      label: "Các follower đã chọn",
+      count: selectedIds.length,
+      fileName: "followers_da_chon",
+      getRows: () => items.filter((r) => selectedIds.includes(rowId(r))),
+    },
+    {
+      id: "view",
+      label: `Danh sách đang xem "${detailTitle}" (mọi trang)`,
+      count: total,
+      fileName: `followers_${detailTitle}`,
+      getRows: loadAllFollowers,
+    },
+    {
+      id: "all",
+      label: "Toàn bộ followers trong kho (mọi page)",
+      count: allUidCount || null,
+      fileName: "followers_toan_bo",
+      getRows: loadAllStoreFollowers,
+    },
+  ];
+  const followerTable = (rows) => ({
+    headers: ["STT", "Họ và Tên", "UID Facebook", "Profile Link", "Avatar", "Page nguồn"],
+    rows: rows.map((r, i) => {
+      const uid = uidOf(r);
       return [
         i + 1,
         r.follower_name || r.user_name || "",
@@ -198,24 +336,9 @@ export default function PageScannerListFollowers() {
         r.avatar_url || "",
         r.page_name || r.page_key || "",
       ];
-    });
-    const csv = [headers, ...rows]
-      .map((row) =>
-        row.map((v) => `"${String(v).replace(/"/g, '""')}"`).join(","),
-      )
-      .join("\n");
-    try {
-      const res = await saveCsvContent(csv, `followers_${new Date().toISOString().slice(0, 10)}.csv`);
-      notifyExportResult(res, {
-        successMessage: `Đã xuất ${rowsSrc.length.toLocaleString("vi-VN")} followers ra file "${res.fileName}".`,
-        key: "m11-list-followers-export",
-      });
-    } catch (err) {
-      toast.error(`Lỗi xuất file: ${err?.message || "Không lưu được file."}`, {
-        key: "m11-list-followers-export",
-      });
-    }
-  };
+    }),
+    widths: [6, 28, 20, 42, 40, 28],
+  });
 
   const handleDeleteSelected = async () => {
     const numericIds = items
@@ -228,7 +351,124 @@ export default function PageScannerListFollowers() {
     });
     if (n == null) return;
     setSelectedIds([]);
+    loadLists(); // xoá follower → tự gỡ khỏi danh mục, cập nhật số đếm
     reload(page);
+  };
+
+  const selectedNumericIds = () =>
+    items.filter((r) => selectedIds.includes(rowId(r)) && r.id != null).map((r) => Number(r.id));
+
+  const [editList, setEditList] = useState(null); // != null → modal đang sửa danh mục này
+
+  const openEditList = (l) => {
+    setEditList(l);
+    setNewListName(l.name || "");
+    setNewListColor(pageListColor(l));
+    setCreateOpen(true);
+  };
+
+  const openCreateList = () => {
+    setEditList(null);
+    setNewListName("");
+    setNewListColor(CATEGORY_COLORS[lists.length % CATEGORY_COLORS.length]);
+    setCreateOpen(true);
+  };
+
+  /* Tạo danh mục; đang tick follower thì lưu luôn các follower đó vào danh mục mới */
+  const handleCreateList = async (e) => {
+    e.preventDefault();
+    const name = newListName.trim();
+    if (creating) return;
+    if (!name) {
+      toast.error("Vui lòng nhập tên danh mục.");
+      return;
+    }
+    setCreating(true);
+    if (editList) {
+      try {
+        await updateFollowerList(editList.id, { name, color: newListColor });
+        toast.success(`Đã cập nhật danh mục “${name}”`);
+        setCreateOpen(false);
+        setEditList(null);
+      } catch (err) {
+        toast.error(`Lỗi sửa danh mục: ${err.message}`);
+      } finally {
+        setCreating(false);
+      }
+      return;
+    }
+    try {
+      const cat = await createFollowerList(name, newListColor);
+      const ids = selectedNumericIds();
+      if (ids.length) await saveFollowersToList({ categoryId: cat.id, followerIds: ids });
+      selectPage(`${LIST_PREFIX}${cat.id}`);
+      toast.success(cat.created ? `Đã tạo danh mục “${cat.name}”` : `Danh mục “${cat.name}” đã có — đã mở danh mục này.`);
+      setCreateOpen(false);
+    } catch (err) {
+      toast.error(`Lỗi tạo danh mục: ${err.message}`);
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  const handleMoveToList = () => {
+    const ids = selectedNumericIds();
+    if (ids.length) setMoveIds(ids);
+  };
+
+  const handleMoved = () => {
+    setSelectedIds([]);
+    if (activeList || activePageKey === NO_LIST_ID) reload(page);
+  };
+
+  /* Xóa page (menu ⋮ trên page đã quét): xoá toàn bộ followers đã quét của page — page vẫn còn trong Danh sách page */
+  const deletePage = async (p) => {
+    const name = p.page_name || p.page_key;
+    const count = Number(p.scanned_uid_count ?? 0) || 0;
+    const ok = await askConfirm({
+      title: "Xóa page và followers liên quan",
+      description: (
+        <>
+          Xóa page <b>&quot;{name}&quot;</b> cùng <b>{count.toLocaleString("vi-VN")} follower</b> đã quét của page này khỏi
+          danh sách followers?
+          <br />
+          Follower cũng bị gỡ khỏi các danh mục đã lưu. Page vẫn còn trong Danh sách page. Không thể hoàn tác.
+        </>
+      ),
+      confirmText: "Xóa page và followers",
+    });
+    if (!ok) return;
+    try {
+      const res = await deletePageFollowers({ page_key: p.page_key });
+      setSelectedIds([]);
+      await loadPages();
+      loadLists();
+      if (activePageKey === p.page_key) selectPage(ALL_ID);
+      else reload(page);
+      toast.success(
+        `Đã xóa page "${name}" và ${Number(res?.deleted || 0).toLocaleString("vi-VN")} follower liên quan.`,
+        { key: "m11-delete-follower-page" },
+      );
+    } catch (err) {
+      toast.error(`Lỗi xóa page: ${err?.message || "Không xóa được."}`);
+    }
+  };
+
+  /* Xóa một danh mục follower (menu ⋮ trên thẻ danh mục) */
+  const deleteList = async (l) => {
+    const ok = await askConfirm({
+      title: "Xóa danh mục",
+      description: `Xóa danh mục "${l.name}"? Các follower trong kho vẫn giữ nguyên.`,
+      confirmText: "Xóa danh mục",
+    });
+    if (!ok) return;
+    try {
+      await deleteFollowerList(l.id);
+      if (activePageKey === `${LIST_PREFIX}${l.id}`) selectPage(ALL_ID);
+      toast.success(`Đã xóa danh mục "${l.name}".`);
+    } catch (err) {
+      toast.error(`Lỗi xóa danh mục: ${err.message}`);
+    }
   };
 
   const handleImportFile = async (e) => {
@@ -285,7 +525,12 @@ export default function PageScannerListFollowers() {
     onSet: setSelectedIds,
     onToggle: (k) => setSelectedIds((prev) => (prev.includes(k) ? prev.filter((x) => x !== k) : [...prev, k])),
   });
-  const detailTitle = activePage?.page_name || "Tất cả followers";
+  const detailTitle =
+    activeList?.name ||
+    (activePageKey === NO_LIST_ID ? "Chưa có danh mục" : null) ||
+    activePage?.page_name ||
+    "Tất cả followers";
+  const titleDot = activeList ? pageListColor(activeList) : activePageKey === NO_LIST_ID ? "#CBD5E1" : "#10B981";
 
   return (
     <div className="pb-8">
@@ -294,62 +539,135 @@ export default function PageScannerListFollowers() {
         subtitle="Cơ sở dữ liệu người theo dõi (Followers), khách hàng tiềm năng đã thu thập được phân loại theo từng Fanpage."
         actionHref="/scanner/followers"
         actionLabel="Quét followers"
+        actions={
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="h-8 gap-1.5 border-slate-300 bg-white text-[11px] font-semibold text-slate-800 hover:bg-slate-50"
+            onClick={() => setExportScope("all")}
+          >
+            <Download className="size-3.5 text-emerald-600" /> Xuất toàn bộ file
+          </Button>
+        }
       />
 
       <MasterDetail
         side={
           <ListSidePanel
-            title="Danh mục Page"
-            totalLabel={`Tổng: ${pages.length} page`}
+            title="Danh mục"
             search={sideSearch}
             onSearchChange={setSideSearch}
-            searchPlaceholder="Tìm tên hoặc ID page…"
-            // Cuộn trang vẫn giữ danh mục Page trong tầm nhìn (main của AppShell là vùng cuộn, p-6)
+            searchPlaceholder="Tìm page / danh mục…"
+            // Cuộn trang vẫn giữ cột danh mục trong tầm nhìn (main của AppShell là vùng cuộn, p-6)
             className="lg:sticky lg:top-0"
+            headerRight={
+              <Button type="button" size="sm" className="h-7 gap-1 text-[10px]" onClick={openCreateList}>
+                <Plus className="size-3" /> Thêm
+              </Button>
+            }
           >
-            <SideListItem
+            {/* Bộ lọc hệ thống */}
+            <SideNavItem
               active={activePageKey === ALL_ID}
               onClick={() => selectPage(ALL_ID)}
-              title="Tất cả page"
-              subtitle="Toàn bộ followers đã quét"
-              badge={
-                total > 0 && activePageKey === ALL_ID
-                  ? `${total.toLocaleString("vi-VN")} UID`
-                  : undefined
-              }
+              title="Tất cả followers"
+              tooltip="Toàn bộ followers đã quét"
+              icon={<Layers className="size-3.5 text-slate-500" />}
+              badge={allUidCount > 0 ? allUidCount.toLocaleString("vi-VN") : undefined}
             />
-            {filteredPages.map((p, i) => {
-              const uidCount =
-                p.scanned_uid_count ?? p.follower_uid_count ?? p.follower_count;
-              return (
-                <SideListItem
-                  key={p.page_key}
-                  active={activePageKey === p.page_key}
-                  onClick={() => selectPage(p.page_key)}
-                  title={p.page_name || p.page_key}
-                  subtitle={`ID: ${String(p.page_key || "").replace(/^id:|^user:/, "")}`}
-                  badge={
-                    uidCount != null
-                      ? `${Number(uidCount).toLocaleString("vi-VN")} UID`
-                      : undefined
-                  }
-                  avatar={
-                    <Avatar className="size-8 border border-slate-200">
-                      {p.avatar_url && <AvatarImage src={p.avatar_url} />}
-                      <AvatarFallback
-                        className={AVATAR_COLORS[i % AVATAR_COLORS.length]}
-                      >
-                        {initialsOf(p.page_name || "FB")}
-                      </AvatarFallback>
-                    </Avatar>
-                  }
+
+            <SideDivider />
+            <SideSection
+              title="Danh mục đã lưu"
+              count={lists.length}
+              open={sideOpen.lists || Boolean(sideSearch)}
+              onToggle={() => toggleSide("lists")}
+            >
+              {filteredLists.map((l) => (
+                <SideNavItem
+                  key={`list-${l.id}`}
+                  active={activePageKey === `${LIST_PREFIX}${l.id}`}
+                  onClick={() => selectPage(`${LIST_PREFIX}${l.id}`)}
+                  title={l.name}
+                  tooltip={`${l.name} · ${(l.item_count || 0).toLocaleString("vi-VN")} follower`}
+                  icon={<span className="size-2.5 rounded-full" style={{ backgroundColor: pageListColor(l) }} />}
+                  badge={(l.item_count || 0).toLocaleString("vi-VN")}
+                  menu={() => (
+                    <CategoryMenuButton
+                      label={`Tùy chọn ${l.name}`}
+                      onEdit={() => openEditList(l)}
+                      onDelete={() => deleteList(l)}
+                    />
+                  )}
                 />
-              );
-            })}
-            {!filteredPages.length && sideSearch ? (
-              <p className="px-2 py-6 text-center text-[11px] text-slate-400">
-                Không khớp page.
-              </p>
+              ))}
+              {!lists.length && !sideSearch ? (
+                <p className="px-2.5 py-1.5 text-[11px] text-slate-400">Chưa có danh mục — bấm “Thêm” để tạo.</p>
+              ) : null}
+            </SideSection>
+
+            <SideDivider />
+            <SideSection
+              title="Page đã quét"
+              count={pages.length}
+              open={sideOpen.pages || Boolean(sideSearch)}
+              onToggle={() => toggleSide("pages")}
+            >
+              {shownPages.map((p, i) => {
+                const uidCount = p.scanned_uid_count ?? p.follower_uid_count ?? p.follower_count;
+                const pid = String(p.page_key || "").replace(/^id:|^user:/, "");
+                return (
+                  <SideNavItem
+                    key={p.page_key}
+                    active={activePageKey === p.page_key}
+                    onClick={() => selectPage(p.page_key)}
+                    title={p.page_name || p.page_key}
+                    tooltip={`${p.page_name || p.page_key} · ID: ${pid}`}
+                    icon={
+                      <Avatar className="size-5 border border-slate-200">
+                        {p.avatar_url && <AvatarImage src={p.avatar_url} />}
+                        <AvatarFallback className={`text-[8px] ${AVATAR_COLORS[i % AVATAR_COLORS.length]}`}>
+                          {initialsOf(p.page_name || "FB")}
+                        </AvatarFallback>
+                      </Avatar>
+                    }
+                    badge={uidCount != null ? Number(uidCount).toLocaleString("vi-VN") : undefined}
+                    menu={() => (
+                      <CategoryMenuButton
+                        label={`Tùy chọn ${p.page_name || p.page_key}`}
+                        deleteLabel="Xóa page"
+                        onDelete={() => deletePage(p)}
+                      />
+                    )}
+                  />
+                );
+              })}
+              {hiddenPageCount > 0 ? (
+                <button
+                  type="button"
+                  onClick={() => setShowAllPages(true)}
+                  className="w-full rounded-md px-2.5 py-1.5 text-left text-[11px] font-semibold text-primary hover:bg-slate-50"
+                >
+                  Xem thêm {hiddenPageCount.toLocaleString("vi-VN")} page
+                </button>
+              ) : null}
+              {showAllPages && !sideSearch && filteredPages.length > SIDE_PREVIEW ? (
+                <button
+                  type="button"
+                  onClick={() => setShowAllPages(false)}
+                  className="w-full rounded-md px-2.5 py-1.5 text-left text-[11px] font-semibold text-slate-500 hover:bg-slate-50"
+                >
+                  Thu gọn
+                </button>
+              ) : null}
+              {!pages.length && !sideSearch ? (
+                <p className="px-2.5 py-1.5 text-[11px] text-slate-400">Chưa có page — chạy Quét followers trước.</p>
+              ) : null}
+            </SideSection>
+
+            {!filteredPages.length && !filteredLists.length && sideSearch ? (
+              <p className="px-2 py-6 text-center text-[11px] text-slate-400">Không khớp page / danh mục.</p>
             ) : null}
           </ListSidePanel>
         }
@@ -370,7 +688,7 @@ export default function PageScannerListFollowers() {
           <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 px-5 py-4">
             <div>
               <div className="flex items-center gap-2">
-                <span className="size-2.5 rounded-full bg-emerald-500" />
+                <span className="size-2.5 rounded-full" style={{ backgroundColor: titleDot }} />
                 <h2 className="font-heading text-sm font-bold text-slate-800">
                   {detailTitle}
                 </h2>
@@ -407,20 +725,9 @@ export default function PageScannerListFollowers() {
                 size="sm"
                 variant="outline"
                 className="h-8 gap-1.5 border-emerald-600 bg-emerald-600 text-[11px] text-white hover:bg-emerald-700 hover:text-white"
-                onClick={() => guardExport(handleExport)}
-                disabled={isExporting}
+                onClick={handleExport}
               >
-                <Download className="size-3.5" /> Xuất Excel
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                className="size-8 p-0 text-slate-500 hover:text-rose-600"
-                title="Xóa followers đã chọn"
-                onClick={handleDeleteSelected}
-              >
-                <Trash2 className="size-3.5" />
+                <Download className="size-3.5" /> Xuất file
               </Button>
             </div>
           </div>
@@ -440,8 +747,9 @@ export default function PageScannerListFollowers() {
           <div className="px-5">
             <SelectionBar
               count={selectedIds.length}
-              onExport={() => guardExport(handleExport)}
-              exportDisabled={isExporting}
+              onExport={handleExport}
+              onMoveCategory={handleMoveToList}
+              moveLabel={activeList ? "Chuyển danh mục" : "Lưu vào danh mục"}
               onDelete={handleDeleteSelected}
             />
           </div>
@@ -618,6 +926,50 @@ export default function PageScannerListFollowers() {
           </div>
         </Card>
       </MasterDetail>
+
+      <CreateCategoryModal
+        open={createOpen}
+        onClose={() => {
+          if (!creating) setCreateOpen(false);
+        }}
+        categoryName={newListName}
+        onCategoryNameChange={setNewListName}
+        onSubmit={handleCreateList}
+        color={newListColor}
+        onColorChange={setNewListColor}
+        title={editList ? "Sửa danh mục Follower" : "Thêm mới danh mục Follower"}
+        label="Tên danh mục Follower"
+        submitLabel={editList ? "Lưu thay đổi" : "Tạo danh mục"}
+        busyLabel={editList ? "Đang lưu…" : "Đang tạo…"}
+        placeholder="Ví dụ: Khách nữ Hà Nội..."
+        maxLength={255}
+        takenNames={lists.filter((l) => l.id !== editList?.id).map((l) => l.name)}
+        busy={creating}
+      />
+
+      <ExportFileModal
+        open={exportScope !== null}
+        onClose={() => setExportScope(null)}
+        title="Xuất danh sách followers"
+        scopes={buildExportScopes(detailTitle)}
+        defaultScope={exportScope}
+        toTable={followerTable}
+        lineOf={uidOf}
+        baseName="followers"
+        sheetName="Followers"
+        noun="follower"
+      />
+
+      <SavePageListModal
+        kind="follower"
+        isOpen={moveIds !== null}
+        onClose={() => setMoveIds(null)}
+        pageKeys={moveIds || []}
+        itemNames={Object.fromEntries(items.map((r) => [Number(r.id), r.follower_name || r.follower_key]))}
+        sourceCategoryId={activeList?.id ?? null}
+        sourceCategoryName={activeList?.name || ""}
+        onSaved={handleMoved}
+      />
     </div>
   );
 }

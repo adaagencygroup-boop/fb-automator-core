@@ -14,6 +14,7 @@ from urllib.parse import urlparse
 from core.database.connection import db
 from .browser_session import (
     AccountBusyError,
+    AccountLoginError,
     AccountRotation,
     bump_account_usage,
     get_account_usage_today,
@@ -1182,6 +1183,8 @@ def run_follower_scan_flow(
         headless=headless,
         allow_direct_fallback=allow_direct_fallback,
         log=lambda message, level="info": append_session_log(session_id, message, level),
+        # Mở Chrome xong phải đăng nhập thật (mất cookie → tự đăng nhập lại bằng mật khẩu + 2FA)
+        require_login=True,
     )
 
     def _quota_left() -> int:
@@ -1193,12 +1196,16 @@ def run_follower_scan_flow(
         try:
             driver = rotation.open()
         except RuntimeError as lock_err:
-            stop_reason = "CHECKPOINT"
-            error_message = str(lock_err)
-            finalize_scan_session(
-                session_id, "PARTIAL", stop_reason, 0, 0, 0, 0, 0, 0, error_message
-            )
-            return {"session_id": session_id, "stop_reason": stop_reason, "count": 0}
+            # Acc đầu không đăng nhập được → thử acc khác trong danh sách
+            if isinstance(lock_err, AccountLoginError) and rotation.rotate("chưa đăng nhập được", mark_dead=True):
+                driver = rotation.driver
+            else:
+                stop_reason = "CHECKPOINT"
+                error_message = str(lock_err)
+                finalize_scan_session(
+                    session_id, "PARTIAL", stop_reason, 0, 0, 0, 0, 0, 0, error_message
+                )
+                return {"session_id": session_id, "stop_reason": stop_reason, "count": 0}
 
         append_session_log(
             session_id,
@@ -1242,18 +1249,37 @@ def run_follower_scan_flow(
             page_label = page_name or page_key
             append_session_log(
                 session_id,
-                f"[{idx + 1}/{len(page_keys)}] Đang mở Page «{page_label}» (tài khoản {rotation.uid}).",
+                f"[{idx + 1}/{len(page_keys)}] Đang mở Page \"{page_label}\" (tài khoản {rotation.uid}).",
                 "info",
             )
 
+            # Mất cookie giữa phiên → đăng nhập lại trước khi mở Page; không được thì đổi acc / dừng
+            if not rotation.ensure_session():
+                if rotate_on_checkpoint and rotation.rotate("mất đăng nhập, đăng nhập lại không được", mark_dead=True):
+                    driver = rotation.driver
+                    pages_quota_left = _quota_left()
+                else:
+                    stop_reason = "CHECKPOINT"
+                    error_message = "Tài khoản mất đăng nhập và đăng nhập lại không thành công — kiểm tra mật khẩu / 2FA"
+                    append_session_log(session_id, error_message, "error")
+                    break
+
             # Mở danh sách followers; checkpoint → đảo acc và mở lại (tối đa số acc)
-            for _attempt in range(len(rotation.accounts)):
+            relogged = False
+            for _attempt in range(len(rotation.accounts) + 1):
                 opened = open_followers_list(driver, page_url, page_key)
-                if opened.get("reason") != REASON_CHECKPOINT or not rotate_on_checkpoint:
+                if opened.get("reason") != REASON_CHECKPOINT:
+                    break
+                # Bị đăng xuất (không phải checkpoint thật) → đăng nhập lại 1 lần rồi mở lại Page
+                if not relogged and not rotation.session_ok():
+                    relogged = True
+                    if rotation.ensure_session():
+                        continue
+                if not rotate_on_checkpoint:
                     break
                 append_session_log(
                     session_id,
-                    f"«{page_label}»: tài khoản gặp xác minh/đăng xuất — đang thử đổi tài khoản.",
+                    f"\"{page_label}\": tài khoản gặp xác minh/đăng xuất — đang thử đổi tài khoản.",
                     "warn",
                 )
                 if not rotation.rotate("gặp xác minh/đăng xuất", mark_dead=True):
@@ -1281,7 +1307,7 @@ def run_follower_scan_flow(
                 )
                 append_session_log(
                     session_id,
-                    f"Không mở được danh sách người theo dõi của «{page_label}»: {_format_follow_reason_vi(reason)}.",
+                    f"Không mở được danh sách người theo dõi của \"{page_label}\": {_format_follow_reason_vi(reason)}.",
                     "warn" if reason != REASON_CHECKPOINT else "error",
                 )
                 if reason == REASON_CHECKPOINT:
@@ -1313,7 +1339,7 @@ def run_follower_scan_flow(
             append_session_log(
                 session_id,
                 (
-                    f"Đã mở danh sách người theo dõi của «{page_label}»"
+                    f"Đã mở danh sách người theo dõi của \"{page_label}\""
                     f"{f' (đã có {known_n:,} người trong kho)' if known_n else ''}."
                 ),
                 "info",
@@ -1357,7 +1383,7 @@ def run_follower_scan_flow(
                     page_stop = "fb_list_error"
                     append_session_log(
                         session_id,
-                        f"Xong «{page_label}»: thu được {page_got:,} người theo dõi mới"
+                        f"Xong \"{page_label}\": thu được {page_got:,} người theo dõi mới"
                         f" (Facebook báo lỗi tải danh sách — chuyển sang Page tiếp theo).",
                         "warn",
                     )
@@ -1429,7 +1455,7 @@ def run_follower_scan_flow(
                     )
                     append_session_log(
                         session_id,
-                        f"«{page_label}»: lưu thêm +{len(new_items):,} người theo dõi mới (Page: {page_got:,} · tổng phiên: {total_unique:,}).",
+                        f"\"{page_label}\": lưu thêm +{len(new_items):,} người theo dõi mới (Page: {page_got:,} · tổng phiên: {total_unique:,}).",
                         "success",
                     )
                 elif fresh_known:
@@ -1446,7 +1472,7 @@ def run_follower_scan_flow(
                         known_logged = known_passed
                         append_session_log(
                             session_id,
-                            f"«{page_label}»: đã lướt qua {known_passed:,} người theo dõi có sẵn trong kho — tiếp tục tìm người mới…",
+                            f"\"{page_label}\": đã lướt qua {known_passed:,} người theo dõi có sẵn trong kho — tiếp tục tìm người mới…",
                             "info",
                         )
                 else:
@@ -1487,7 +1513,7 @@ def run_follower_scan_flow(
                     )
                     append_session_log(
                         session_id,
-                        f"Xong «{page_label}»: thu được {page_got:,} người theo dõi mới ({_format_follow_reason_vi(page_stop)}).",
+                        f"Xong \"{page_label}\": thu được {page_got:,} người theo dõi mới ({_format_follow_reason_vi(page_stop)}).",
                         "info",
                     )
                     break
@@ -1509,7 +1535,7 @@ def run_follower_scan_flow(
                     if nudges == 1:
                         append_session_log(
                             session_id,
-                            f"«{page_label}»: danh sách chưa tải thêm — đang cuộn lại để tải tiếp…",
+                            f"\"{page_label}\": danh sách chưa tải thêm — đang cuộn lại để tải tiếp…",
                             "info",
                         )
                     stagnant = 4
@@ -1536,7 +1562,7 @@ def run_follower_scan_flow(
                     shown = f" · Facebook đang hiện {raw_count:,} người, đã cuộn lại {nudges} lần không tải thêm" if raw_count else ""
                     append_session_log(
                         session_id,
-                        f"Xong «{page_label}»: thu được {page_got:,} người theo dõi mới ({_format_follow_reason_vi(page_stop)}{shown}).",
+                        f"Xong \"{page_label}\": thu được {page_got:,} người theo dõi mới ({_format_follow_reason_vi(page_stop)}{shown}).",
                         "warn" if page_got == 0 else "info",
                     )
                     break
@@ -1570,7 +1596,7 @@ def run_follower_scan_flow(
                 cross_skipped += page_cross
                 append_session_log(
                     session_id,
-                    f"«{page_label}»: bỏ qua {page_cross:,} người theo dõi trùng với Page khác trong phiên.",
+                    f"\"{page_label}\": bỏ qua {page_cross:,} người theo dõi trùng với Page khác trong phiên.",
                     "info",
                 )
 

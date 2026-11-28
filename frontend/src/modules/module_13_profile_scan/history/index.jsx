@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { BarChart2, CheckCircle2, CircleStop, Clock, Download, ExternalLink, Eye, FileSpreadsheet, Loader2, Play, ScrollText, Search, X } from "lucide-react";
+import { BarChart2, CheckCircle2, CircleStop, Clock, Download, ExternalLink, Eye, FolderPlus, Inbox, Loader2, Play, ScrollText, Search, X } from "lucide-react";
 
 import { Checkbox } from "@/components/ui/checkbox";
 import { refreshMiniProgress } from "@/components/MiniProgress";
@@ -10,10 +10,13 @@ import { toast } from "@/lib/toast";
 import { LiveLogConsole, Pager, notifyExportResult } from "@/modules/module_11_page_scanner/_shared";
 import { askConfirm } from "@/modules/module_11_page_scanner/shared/askConfirm";
 import { useActionLock } from "@/modules/module_11_page_scanner/shared/useActionLock";
-import { saveBlobFile } from "@/modules/module_11_page_scanner/shared/saveFile.mjs";
+import { pickSaveTarget, writeSaveTarget } from "@/modules/module_11_page_scanner/shared/saveFile.mjs";
 import DateRangeFilter, { rangeToParams } from "@/modules/module_11_page_scanner/history/DateRangeFilter";
+import ExportFileModal from "@/modules/module_11_page_scanner/shared/ExportFileModal";
+import { AccountChips, DetailEmpty, DetailTabs, StatGrid, TimeRange, ToolbarButton, useAccountNames } from "@/modules/module_11_page_scanner/shared/SessionDetailParts";
+import SaveProfileListModal from "../scan-info/SaveProfileListModal";
 import ProfileAvatar from "../shared/ProfileAvatar";
-import { exportMessage, exportProfiles } from "../shared/exportProfiles";
+import { profileTable } from "../shared/exportProfiles";
 import { SOURCE_TYPES, shortFbUrl } from "../utils.mjs";
 import { controlScan, getScanProgress, getScanResults, getScanSessions, getSessionTargets } from "../service";
 
@@ -248,6 +251,20 @@ export default function ProfileScanHistory() {
   /* Xuất Excel: dòng đã chọn, không chọn thì toàn bộ kết quả lọc */
   const handleExport = async () => {
     try {
+      if (!selected.size && !total) {
+        toast.warning("Không có phiên quét nào để xuất.", { key: "m13-history-export" });
+        return;
+      }
+      // Mở hộp thoại "Lưu thành" NGAY khi bấm (trước khi tải dữ liệu) — chờ API xong mới mở thì trình duyệt chặn picker
+      const suffix = range?.from || range?.to ? `${range.from || "dau"}_${range.to || "nay"}` : "tat_ca";
+      const target = await pickSaveTarget({
+        suggestedName: `Lich_su_quet_profile_${suffix}.xlsx`,
+        types: [{ description: "Tệp Excel", accept: { "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": [".xlsx"] } }],
+      });
+      if (target.cancelled) {
+        notifyExportResult({ status: "cancelled", fileName: target.fileName }, { key: "m13-history-export" });
+        return;
+      }
       let rows = [...selected.values()];
       if (!rows.length) {
         for (let p = 1; ; p += 1) {
@@ -285,14 +302,10 @@ export default function ProfileScanHistory() {
       sheet["!cols"] = [5, 9, 16, 40, 12, 12, 10, 8, 10, 34, 9, 20, 20, 14, 14, 50].map((wch) => ({ wch }));
       const book = XLSX.utils.book_new();
       XLSX.utils.book_append_sheet(book, sheet, "Lịch sử quét profile");
-      const suffix = range?.from || range?.to ? `${range.from || "dau"}_${range.to || "nay"}` : "tat_ca";
       const blob = new Blob([XLSX.write(book, { bookType: "xlsx", type: "array" })], {
         type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
       });
-      const res = await saveBlobFile(blob, {
-        suggestedName: `Lich_su_quet_profile_${suffix}.xlsx`,
-        types: [{ description: "Tệp Excel", accept: { "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": [".xlsx"] } }],
-      });
+      const res = await writeSaveTarget(target, blob);
       notifyExportResult(res, { successMessage: `Đã xuất ${fmtNum(rows.length)} phiên quét ra file "${res.fileName}".`, key: "m13-history-export" });
     } catch (err) {
       toast.error(`Lỗi xuất Excel: ${err.message}`, { key: "m13-history-export" });
@@ -509,7 +522,10 @@ function SessionDetail({ session: s, onClose }) {
   const [rows, setRows] = useState({ key: null, items: [], total: 0 });
   const [logs, setLogs] = useState([]);
   const [logsLoaded, setLogsLoaded] = useState(false);
-  const [exporting, setExporting] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
+  const [saveRows, setSaveRows] = useState(null); // != null → mở modal lưu vào danh mục
+  const [saveLoading, setSaveLoading] = useState(false);
+  const accountNames = useAccountNames();
   const lastLog = useRef(0);
   const live = isLive(s);
 
@@ -554,44 +570,64 @@ function SessionDetail({ session: s, onClose }) {
     };
   }, [s.id, live]);
 
+  // Esc đóng modal chi tiết — trừ khi đang mở modal con (xuất file / lưu danh mục)
+  const childOpen = exportOpen || saveRows !== null;
   useEffect(() => {
+    if (childOpen) return undefined;
     const onKey = (e) => e.key === "Escape" && onClose();
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, [onClose, childOpen]);
 
-  const exportResults = async () => {
-    setExporting(true);
+  // Kết quả profile thành công của phiên (xuất file / lưu danh mục) + tên nguồn cho cột "Nguồn"
+  const sourceNames = useRef(new Map());
+  const loadSessionProfiles = async () => {
+    const res = await getScanResults(s.id);
+    (res?.sources || []).forEach((x) => sourceNames.current.set(x.key, x.name));
+    return res?.items || [];
+  };
+  const openSave = async () => {
+    if (saveLoading) return;
+    setSaveLoading(true);
     try {
-      // Chọn nơi lưu trước, tải kết quả phiên sau (giữ được hộp thoại "Lưu thành")
-      const names = new Map();
-      const result = await exportProfiles(
-        async () => {
-          const res = await getScanResults(s.id);
-          (res?.sources || []).forEach((x) => names.set(x.key, x.name));
-          return res?.items || [];
-        },
-        `profile_phien_${s.id}`,
-        (r) => names.get(r.sourceKey) || "",
-      );
-      const msg = result.status === "empty" ? { type: "warning", text: "Phiên này chưa có profile quét thành công." } : exportMessage(result);
-      toast[msg.type](msg.text);
+      const items = await loadSessionProfiles();
+      const uniq = [...new Map(items.filter((r) => r?.uid).map((r) => [String(r.uid), r])).values()];
+      if (!uniq.length) toast.warning("Phiên này chưa có profile quét thành công.");
+      else setSaveRows(uniq);
     } catch (err) {
-      toast.error(`Không xuất được: ${err.message}`);
+      toast.error(`Không tải được profile của phiên: ${err.message}`);
     } finally {
-      setExporting(false);
+      setSaveLoading(false);
     }
   };
 
   const loadingRows = rows.key !== rowsKey;
   const pages = Math.max(1, Math.ceil(rows.total / DETAIL_PAGE_SIZE));
+  const pickFilter = (key) => {
+    setFilter(key);
+    setPage(1);
+    setTab("data");
+  };
+  // Ô số liệu kiêm bộ lọc trạng thái của bảng
   const stats = [
-    { label: "Tổng profile", value: s.total, color: "text-slate-700" },
-    { label: "Thành công", value: s.done, color: "text-emerald-600" },
-    { label: "Bỏ qua", value: s.skipped, color: "text-amber-600" },
-    { label: "Lỗi", value: s.failed, color: "text-red-600" },
-    { label: "Chưa quét", value: s.pending, color: "text-slate-500" },
-  ];
+    { key: "", label: "Tổng profile", value: s.total, color: "text-slate-700" },
+    {
+      key: "DONE",
+      label: "Thành công",
+      value: s.done,
+      color: "text-emerald-600",
+      progress: s.total ? s.done / s.total : null,
+    },
+    { key: "SKIPPED", label: "Bỏ qua", value: s.skipped, color: "text-amber-600", hint: "Profile bị bỏ qua (vd không đạt bộ lọc bạn bè / không truy cập được)" },
+    { key: "FAILED", label: "Lỗi", value: s.failed, color: "text-red-600" },
+    { key: "PENDING", label: "Chưa quét", value: s.pending, color: "text-slate-500" },
+  ].map((it) => ({ ...it, onClick: () => pickFilter(it.key), active: tab === "data" && filter === it.key }));
+  const filterLabel = TARGET_TABS.find((t) => t.key === filter)?.label || "Tất cả";
+  const config = [
+    s.workers ? `${s.workers} luồng` : null,
+    s.delay_min != null ? `nghỉ ${s.delay_min}–${s.delay_max} giây` : null,
+    s.min_friends > 0 ? `lọc bạn bè từ ${fmtNum(s.min_friends)}` : null,
+  ].filter(Boolean);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
@@ -600,60 +636,56 @@ function SessionDetail({ session: s, onClose }) {
         <div className="flex items-start justify-between gap-4 border-b border-slate-100 px-6 py-4">
           <div className="min-w-0">
             <h2 className="truncate text-base font-bold text-slate-800" title={targetText(s)}>
-              Chi tiết phiên #{s.id}: <span className="text-primary">{targetText(s)}</span>
+              Phiên #{s.id}: <span className="text-primary">{targetText(s)}</span>
             </h2>
-            <div className="mt-1 flex flex-wrap items-center gap-2">
+            <div className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1">
               <StatusBadge status={s.status} />
-              <span className="rounded-full border border-[#DBEAFE] bg-[#EFF6FF] px-2 py-0.5 text-[10px] font-semibold text-[#1D4ED8]">{MODE_LABEL[s.mode] || s.mode}</span>
-              <span className="text-[11px] text-slate-400">{formatDt(s.started_at)}</span>
+              <TimeRange start={s.started_at} end={s.finished_at} durationSeconds={s.duration_seconds} live={live} />
             </div>
           </div>
-          <div className="flex shrink-0 items-center gap-2">
-            <button type="button" onClick={exportResults} disabled={exporting || !s.done} className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 text-xs font-semibold text-emerald-700 hover:bg-emerald-100 disabled:opacity-50">
-              {exporting ? <Loader2 className="size-3.5 animate-spin" /> : <FileSpreadsheet className="size-3.5" />} Xuất profile
-            </button>
-            <button type="button" onClick={onClose} aria-label="Đóng" className="rounded-lg p-1.5 hover:bg-slate-100">
-              <X className="size-4 text-slate-500" />
-            </button>
-          </div>
+          <button type="button" onClick={onClose} aria-label="Đóng" className="shrink-0 rounded-lg p-1.5 hover:bg-slate-100">
+            <X className="size-4 text-slate-500" />
+          </button>
         </div>
 
-        <div className="grid grid-cols-5 divide-x divide-slate-100 border-b border-slate-100 bg-slate-50">
-          {stats.map(({ label, value, color }) => (
-            <div key={label} className="px-4 py-4 text-center">
-              <p className={`text-xl font-bold ${color}`}>{fmtNum(value)}</p>
-              <p className="mt-0.5 text-[10px] text-slate-400">{label}</p>
-            </div>
-          ))}
+        <StatGrid items={stats} />
+
+        {/* Tài khoản + cấu hình + ghi chú */}
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-slate-100 px-6 py-2.5 text-[11px]">
+          <span className="text-slate-400">Tài khoản</span>
+          <AccountChips uids={s.account_uids || []} names={accountNames} />
+          {config.length ? (
+            <span className="text-slate-400">
+              Cấu hình: <span className="font-semibold text-slate-600">{config.join(" · ")}</span>
+            </span>
+          ) : null}
+          {s.message && (
+            <span className={`basis-full ${s.status === "FAILED" ? "text-red-600" : "text-slate-500"}`}>
+              Ghi chú: <span className="font-semibold">{s.message}</span>
+            </span>
+          )}
         </div>
 
-        <div className="flex flex-wrap gap-x-6 gap-y-1.5 border-b border-slate-100 px-6 py-3 text-[11px]">
-          <span className="text-slate-400">
-            Tài khoản: <span className="font-mono font-semibold text-slate-600">{(s.account_uids || []).join(", ") || "—"}</span>
-          </span>
-          <span className="text-slate-400">Số luồng: <span className="font-semibold text-slate-600">{s.workers ?? "—"}</span></span>
-          <span className="text-slate-400">Khoảng cách: <span className="font-semibold text-slate-600">{s.delay_min != null ? `${s.delay_min} – ${s.delay_max} giây` : "—"}</span></span>
-          {s.min_friends > 0 && <span className="text-slate-400">Lọc bạn bè: <span className="font-semibold text-slate-600">từ {fmtNum(s.min_friends)}</span></span>}
-          <span className="text-slate-400">Thời lượng: <span className="font-semibold text-slate-600">{formatDuration(s.duration_seconds)}</span></span>
-          {s.message && <span className={`basis-full ${s.status === "FAILED" ? "text-red-600" : "text-slate-500"}`}>Ghi chú: <span className="font-semibold">{s.message}</span></span>}
-        </div>
-
-        <div className="flex gap-1 border-b border-slate-100 px-6">
-          {[
-            { key: "data", label: "Profile trong phiên", Icon: BarChart2 },
+        <DetailTabs
+          tabs={[
+            { key: "data", label: `Profile trong phiên${filter ? ` · ${filterLabel}` : ""} (${fmtNum(rows.total)})`, Icon: BarChart2 },
             { key: "logs", label: `Nhật ký chạy${logs.length ? ` (${fmtNum(logs.length)})` : ""}`, Icon: ScrollText },
-          ].map(({ key, label, Icon }) => (
-            <button
-              key={key}
-              type="button"
-              onClick={() => setTab(key)}
-              className={`-mb-px inline-flex items-center gap-1.5 border-b-2 px-3 py-2.5 text-xs font-semibold transition-colors ${tab === key ? "border-[#2563EB] text-[#2563EB]" : "border-transparent text-slate-500 hover:text-slate-700"}`}
-            >
-              <Icon className="size-3.5" />
-              {label}
-            </button>
-          ))}
-        </div>
+          ]}
+          value={tab}
+          onChange={setTab}
+          right={
+            tab === "data" && s.done > 0 ? (
+              <>
+                <ToolbarButton icon={saveLoading ? Loader2 : FolderPlus} onClick={openSave} disabled={saveLoading}>
+                  Lưu vào danh mục
+                </ToolbarButton>
+                <ToolbarButton icon={Download} tone="emerald" onClick={() => setExportOpen(true)}>
+                  Xuất file
+                </ToolbarButton>
+              </>
+            ) : null
+          }
+        />
 
         {tab === "logs" ? (
           <div className="flex-1 overflow-auto p-4">
@@ -662,64 +694,69 @@ function SessionDetail({ session: s, onClose }) {
           </div>
         ) : (
           <>
-            <div className="flex flex-wrap gap-1.5 border-b border-slate-100 px-6 py-2.5">
-              {TARGET_TABS.map((t) => (
-                <button
-                  key={t.key || "all"}
-                  type="button"
-                  onClick={() => {
-                    setFilter(t.key);
-                    setPage(1);
-                  }}
-                  className={`rounded-full border px-2.5 py-1 text-[11px] font-semibold ${filter === t.key ? "border-[#2563EB] bg-[#EFF6FF] text-[#1D4ED8]" : "border-slate-200 text-slate-500 hover:bg-slate-50"}`}
-                >
-                  {t.label} ({fmtNum(t.count(s))})
-                </button>
-              ))}
-            </div>
             <div className="min-h-[240px] flex-1 overflow-auto">
               {loadingRows ? (
                 <div className="flex h-full min-h-[240px] items-center justify-center text-slate-400">
                   <Loader2 className="size-6 animate-spin text-primary" />
                 </div>
+              ) : rows.items.length === 0 ? (
+                <DetailEmpty
+                  icon={Inbox}
+                  title={filter ? `Không có profile "${filterLabel}"` : "Phiên này chưa có profile"}
+                  desc={filter ? "Bấm ô \"Tổng profile\" để xem tất cả." : s.message || undefined}
+                  action={
+                    filter ? (
+                      <ToolbarButton onClick={() => pickFilter("")}>Xem tất cả</ToolbarButton>
+                    ) : logs.length ? (
+                      <ToolbarButton icon={ScrollText} onClick={() => setTab("logs")}>
+                        Xem nhật ký chạy
+                      </ToolbarButton>
+                    ) : null
+                  }
+                />
               ) : (
                 <table className="w-full text-left text-[11px]">
-                  <thead className="sticky top-0 bg-slate-50">
-                    <tr className="border-b border-slate-200 [&_th]:px-4 [&_th]:py-2.5 [&_th]:font-semibold [&_th]:text-slate-500">
-                      <th className="w-10">STT</th>
-                      <th>PROFILE</th>
-                      <th>LINK</th>
-                      <th className="text-right">BẠN BÈ</th>
-                      <th className="text-right">FOLLOWERS</th>
-                      <th>TRẠNG THÁI</th>
-                      <th>TÀI KHOẢN QUÉT</th>
+                  <thead className="sticky top-0 z-[1] bg-slate-50">
+                    <tr className="border-b border-slate-200 [&_th]:px-4 [&_th]:py-2.5 [&_th]:font-semibold [&_th]:uppercase [&_th]:text-slate-500">
+                      <th className="w-12">STT</th>
+                      <th>Profile</th>
+                      <th className="text-right">Bạn bè</th>
+                      <th className="text-right">Followers</th>
+                      <th>Trạng thái</th>
+                      <th>Nick quét</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {rows.items.length === 0 && (
-                      <tr>
-                        <td colSpan={7} className="py-14 text-center text-slate-400">Không có profile nào.</td>
-                      </tr>
-                    )}
                     {rows.items.map((r, idx) => {
                       const st = TARGET_STATUS[r.status] || TARGET_STATUS.PENDING;
+                      const accName = r.account_uid ? accountNames.get(String(r.account_uid)) : "";
                       return (
                         <tr key={r.id} className="hover:bg-slate-50 [&_td]:px-4 [&_td]:py-2">
                           <td className="font-mono text-slate-400">{(page - 1) * DETAIL_PAGE_SIZE + idx + 1}</td>
                           <td>
-                            <div className="flex items-center gap-2">
-                              <ProfileAvatar src={r.avatar} name={r.name || r.uid || "FB"} className="size-6 rounded-full" />
+                            <div className="flex min-w-0 items-center gap-2">
+                              <ProfileAvatar src={r.avatar} name={r.name || r.uid || "FB"} className="size-7 rounded-full" />
                               <div className="min-w-0">
-                                <span className="block max-w-[180px] truncate font-semibold text-slate-700">{r.name || "—"}</span>
+                                <div className="flex min-w-0 items-center gap-1">
+                                  <span className="max-w-[320px] truncate font-semibold text-slate-700" title={r.name || r.url}>
+                                    {r.name || shortFbUrl(r.url) || "—"}
+                                  </span>
+                                  {r.url && (
+                                    <a
+                                      href={r.url}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      title={r.url}
+                                      aria-label="Mở profile trên Facebook"
+                                      className="shrink-0 rounded p-0.5 text-slate-400 hover:bg-blue-50 hover:text-primary"
+                                    >
+                                      <ExternalLink className="size-3" />
+                                    </a>
+                                  )}
+                                </div>
                                 {r.uid && <span className="text-[10px] text-slate-400">UID: {r.uid}</span>}
                               </div>
                             </div>
-                          </td>
-                          <td>
-                            <a href={r.url} target="_blank" rel="noreferrer" className="flex max-w-[200px] items-center gap-1 text-primary hover:underline">
-                              <span className="truncate">{shortFbUrl(r.url)}</span>
-                              <ExternalLink className="size-3 shrink-0" />
-                            </a>
                           </td>
                           <td className="text-right font-mono text-slate-600">{r.friends != null ? fmtNum(r.friends) : "—"}</td>
                           <td className="text-right font-mono text-slate-600">{r.followers != null ? fmtNum(r.followers) : "—"}</td>
@@ -731,7 +768,9 @@ function SessionDetail({ session: s, onClose }) {
                               </span>
                             )}
                           </td>
-                          <td className="font-mono text-slate-500">{r.account_uid || "—"}</td>
+                          <td className="max-w-[160px] truncate text-slate-600" title={r.account_uid || ""}>
+                            {r.account_uid ? accName || <span className="font-mono text-slate-500">{r.account_uid}</span> : "—"}
+                          </td>
                         </tr>
                       );
                     })}
@@ -747,6 +786,28 @@ function SessionDetail({ session: s, onClose }) {
           </>
         )}
       </div>
+
+      <ExportFileModal
+        open={exportOpen}
+        onClose={() => setExportOpen(false)}
+        title={`Xuất profile của phiên #${s.id}`}
+        scopes={[
+          {
+            id: "done",
+            label: `Profile quét thành công trong phiên #${s.id}`,
+            count: s.done || null,
+            fileName: `profile_phien_${s.id}`,
+            getRows: loadSessionProfiles,
+          },
+        ]}
+        defaultScope="done"
+        toTable={(list) => profileTable(list, (r) => sourceNames.current.get(r.sourceKey) || "")}
+        lineOf={(r) => String(r.uid || "")}
+        baseName={`profile_phien_${s.id}`}
+        sheetName="Profile"
+        noun="profile"
+      />
+      <SaveProfileListModal open={Boolean(saveRows)} profiles={saveRows || []} onClose={() => setSaveRows(null)} />
     </div>
   );
 }

@@ -748,7 +748,7 @@ class TestPageListMove(unittest.TestCase):
         self.assertEqual(res["added"], 1)
         self.assertEqual(res["source_category"]["page_count"], 1)
         self.assertEqual(res["category"]["page_count"], 1)
-        self.assertIn("Đã chuyển 1 page từ «A» sang «B»", res["message"])
+        self.assertIn("Đã chuyển 1 page từ \"A\" sang \"B\"", res["message"])
 
     def test_move_when_page_already_in_destination_still_removes_from_source(self):
         import importlib
@@ -767,8 +767,8 @@ class TestPageListMove(unittest.TestCase):
         self.assertEqual(state["memberships"][1], set())
         self.assertEqual(state["memberships"][2], {"p1"})
         self.assertEqual(res["moved"], 1)
-        self.assertIn("Đã chuyển 1 page từ «A» sang «B»", res["message"])
-        self.assertIn("1 page đã có sẵn ở «B»", res["message"])
+        self.assertIn("Đã chuyển 1 page từ \"A\" sang \"B\"", res["message"])
+        self.assertIn("1 page đã có sẵn ở \"B\"", res["message"])
 
     def test_move_to_same_category_raises_422_and_save_without_source_does_not_delete(self):
         import importlib

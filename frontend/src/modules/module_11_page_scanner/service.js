@@ -1,6 +1,6 @@
 import api from "@/services/api";
 import { API_BASE } from "@/config/constants";
-import { saveBlobFile } from "./shared/saveFile.mjs";
+import { pickSaveTarget, writeSaveTarget } from "./shared/saveFile.mjs";
 
 /** Bắn sau mỗi lần đổi danh mục page để các màn đang mở tự tải lại (không lưu gì trong trình duyệt). */
 export const PAGE_LISTS_EVENT = "fb-automator.page-scanner.page-lists-changed";
@@ -52,9 +52,14 @@ export const PAGE_TEMPLATE_FILE_NAME = "mau_danh_sach_fanpage_fb.txt";
  */
 export async function downloadPageTemplate() {
   const fileName = PAGE_TEMPLATE_FILE_NAME;
+  // Mở hộp thoại "Lưu thành" NGAY khi bấm (trước khi gọi API) để trình duyệt không chặn picker
+  const target = await pickSaveTarget({
+    suggestedName: fileName,
+    types: [{ description: "Tệp văn bản", accept: { "text/plain": [".txt"] } }],
+  });
+  if (target.cancelled) return { status: "cancelled", fileName };
   let blob;
   try {
-    // Lấy nội dung trước (backend trên máy, rất nhanh) để không tạo file rỗng khi tải lỗi
     const res = await api.get("/api/page-scanner/source/template", { responseType: "blob" });
     blob = new Blob([res], { type: "text/plain;charset=utf-8" });
   } catch {
@@ -63,10 +68,7 @@ export async function downloadPageTemplate() {
     return { status: "opened", fileName };
   }
 
-  return saveBlobFile(blob, {
-    suggestedName: fileName,
-    types: [{ description: "Tệp văn bản", accept: { "text/plain": [".txt"] } }],
-  });
+  return writeSaveTarget(target, blob);
 }
 
 // ── SESSIONS ──
@@ -260,6 +262,13 @@ export async function createPageList(name, color) {
   return res;
 }
 
+/** Sửa tên / màu danh mục page: { id, name, color } */
+export async function updatePageList(id, { name, color } = {}) {
+  const res = await api.patch(`/api/page-scanner/page-lists/${id}`, { name, color: color || undefined });
+  notifyPageListsChanged();
+  return res;
+}
+
 export async function deletePageList(id) {
   const res = await api.delete(`/api/page-scanner/page-lists/${id}`);
   notifyPageListsChanged();
@@ -278,6 +287,7 @@ export async function savePagesToList({
   pageKeys,
   deduplicate = true,
   color,
+  exclusive = false,
 }) {
   const res = await api.post("/api/page-scanner/page-lists/save", {
     category_id: categoryId ?? null,
@@ -286,7 +296,79 @@ export async function savePagesToList({
     page_keys: pageKeys,
     deduplicate,
     color: categoryName && color ? color : undefined,
+    exclusive,
   });
   notifyPageListsChanged();
+  return res;
+}
+
+// ── DANH MỤC FOLLOWER ĐÃ LƯU (DB: follower_list_categories, gắn theo id follower) ──
+export const FOLLOWER_LISTS_EVENT = "fb-automator.page-scanner.follower-lists-changed";
+
+function notifyFollowerListsChanged() {
+  if (typeof window !== "undefined") window.dispatchEvent(new Event(FOLLOWER_LISTS_EVENT));
+}
+
+/** { items: [{ id, name, color, item_count, ... }], unlisted_count } */
+export async function getFollowerListsWithCount() {
+  const res = await api.get("/api/page-scanner/follower-lists");
+  return { items: res?.items || [], unlistedCount: Number(res?.unlisted_count) || 0 };
+}
+
+export async function getFollowerLists() {
+  return (await getFollowerListsWithCount()).items;
+}
+
+export async function createFollowerList(name, color) {
+  const res = await api.post("/api/page-scanner/follower-lists", { name, color: color || undefined });
+  notifyFollowerListsChanged();
+  return res;
+}
+
+/** Sửa tên / màu danh mục follower: { id, name, color } */
+export async function updateFollowerList(id, { name, color } = {}) {
+  const res = await api.patch(`/api/page-scanner/follower-lists/${id}`, { name, color: color || undefined });
+  notifyFollowerListsChanged();
+  return res;
+}
+
+export async function deleteFollowerList(id) {
+  const res = await api.delete(`/api/page-scanner/follower-lists/${id}`);
+  notifyFollowerListsChanged();
+  return res;
+}
+
+/** Danh mục đang chứa các follower này: [{ id, name, color, follower_ids }] */
+/** Danh mục page đang chứa những page_key này: [{ id, name, color, page_keys }] */
+export async function getPageMemberships(pageKeys) {
+  const res = await api.post("/api/page-scanner/page-lists/memberships", { page_keys: pageKeys });
+  return res?.items || [];
+}
+
+export async function getFollowerMemberships(followerIds) {
+  const res = await api.post("/api/page-scanner/follower-lists/memberships", { follower_ids: followerIds });
+  return res?.items || [];
+}
+
+/** Lưu / chuyển follower (theo id) vào danh mục — cùng quy ước với savePagesToList. */
+export async function saveFollowersToList({
+  categoryId,
+  categoryName,
+  sourceCategoryId = null,
+  followerIds,
+  deduplicate = true,
+  color,
+  exclusive = false,
+}) {
+  const res = await api.post("/api/page-scanner/follower-lists/save", {
+    category_id: categoryId ?? null,
+    category_name: categoryName || null,
+    source_category_id: sourceCategoryId ?? null,
+    follower_ids: followerIds,
+    deduplicate,
+    color: categoryName && color ? color : undefined,
+    exclusive,
+  });
+  notifyFollowerListsChanged();
   return res;
 }

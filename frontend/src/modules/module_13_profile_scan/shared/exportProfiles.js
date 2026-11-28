@@ -10,6 +10,18 @@ const WIDTHS = [6, 32, 26, 20, 42, 10, 11, 24, 44, 14, 18, 20, 30, 36, 20];
 
 export const jobText = (r) => [r.job_title, r.job_place].filter(Boolean).join(" tại ");
 
+/** Bảng xuất profile (dùng cho hộp thoại Xuất file 3 định dạng): { headers, rows, widths } */
+export function profileTable(rows, nameOf = () => "") {
+  return {
+    headers: HEADERS,
+    widths: WIDTHS,
+    rows: rows.map((r, i) => [
+      i + 1, nameOf(r), r.name || "", String(r.uid), r.url || "", r.friends ?? "-", r.followers ?? "-", r.phone || "", r.bio || "",
+      r.birthday || "", r.hometown || "", r.location || "", r.education || "", jobText(r), r.scraped_at || "",
+    ]),
+  };
+}
+
 /**
  * Xuất .xlsx — UID là ô chữ để Excel không đổi thành số mũ.
  * Mở hộp thoại "Lưu thành" để chọn thư mục + tên tệp (Chrome / Edge và app Windows — WebView2) NGAY khi bấm,

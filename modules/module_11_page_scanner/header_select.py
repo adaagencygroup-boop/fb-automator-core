@@ -194,6 +194,10 @@ def author_tab_url_matches(current_url: str, cleaned_author: str) -> Tuple[bool,
         slug = path_a.rsplit("/", 1)[-1] if path_a else ""
         if slug and slug not in ("profile.php", "pages") and slug in cl:
             return True, f"slug_in_url:{slug}"
+        # Link kiểu cũ "Ten-Page-102618861444715" → FB chuyển sang /pages/Ten/102618861444715/: khớp theo id cuối
+        legacy_id = re.search(r"-(\d{8,})$", slug or "")
+        if legacy_id and re.search(rf"/{legacy_id.group(1)}(?:[/?#]|$)", cl):
+            return True, f"legacy_page_id:{legacy_id.group(1)}"
         if "profile.php" in path_a:
             id_a = (parse_qs(pa.query).get("id") or [""])[0]
             if id_a and id_a in cl:

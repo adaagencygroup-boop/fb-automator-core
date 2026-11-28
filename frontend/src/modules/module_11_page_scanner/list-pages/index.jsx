@@ -12,6 +12,8 @@ import {
   Hash,
   Search,
   Trash2,
+  Layers,
+  CircleDashed,
 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -19,8 +21,7 @@ import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { toast } from "@/lib/toast";
-import { useActionLock } from "../shared/useActionLock";
-import { saveCsvContent } from "../shared/saveFile.mjs";
+import ExportFileModal from "../shared/ExportFileModal";
 import { askConfirm } from "../shared/askConfirm";
 import useDragRowSelect from "../shared/useDragRowSelect";
 import { initialsOf } from "@/modules/module_07_group_spam/shared/components";
@@ -30,6 +31,7 @@ import {
   getSearchKeywords,
   createPageList,
   deletePageList,
+  updatePageList,
   savePagesToList,
   deleteScannedPages,
   deleteSearchKeyword,
@@ -38,7 +40,9 @@ import {
 import {
   ListPageHeader,
   ListSidePanel,
-  SideListItem,
+  SideNavItem,
+  SideSection,
+  SideDivider,
   SelectionBar,
   ListPagination,
   TableLoading,
@@ -49,7 +53,8 @@ import {
 import { usePageLists } from "../shared/usePageLists";
 import SavePageListModal from "../shared/SavePageListModal";
 import { pageListColor } from "../shared/pageListColor";
-import { runDelete, notifyExportResult } from "../_shared";
+import { CategoryMenuButton } from "../shared/CategoryMenu";
+import { runDelete } from "../_shared";
 import { matchesInfoFilter, matchesRegion, VN_PROVINCES_34 } from "../utils.mjs";
 import CreateCategoryModal, { CATEGORY_COLORS } from "@/modules/module_10_group_scan/member-list/_components/CreateCategoryModal";
 
@@ -58,6 +63,7 @@ const KW_PREFIX = "kw:";
 const LIST_PREFIX = "list:";
 /** Page chưa thuộc danh mục đã lưu nào */
 const NO_LIST_ID = "__nolist__";
+const KEYWORD_PREVIEW = 5; // số từ khóa hiện trước khi bấm "Xem thêm"
 
 /** Làm sạch category FB (bỏ đoạn " · N followers"). */
 function cleanCategory(raw) {
@@ -100,7 +106,6 @@ function pageTags(row) {
 
 export default function PageScannerListPages() {
   // Khoá nút xuất file trong lúc xử lý (bấm liên tục chỉ xuất / báo 1 lần)
-  const [isExporting, guardExport] = useActionLock();
   const [items, setItems] = useState([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
@@ -203,6 +208,37 @@ export default function PageScannerListPages() {
     if (!q) return lists;
     return lists.filter((l) => `${l.name || ""}`.toLowerCase().includes(q));
   }, [lists, sideSearch]);
+
+  /* Cột trái: nhóm thu gọn được (nhớ theo máy) + "Xem thêm" khi nhiều từ khóa */
+  const [sideOpen, setSideOpen] = useState({ lists: true, keywords: true });
+  useEffect(() => {
+    // Đọc sau khi mount (tránh lệch HTML khi render phía server)
+    try {
+      const saved = JSON.parse(localStorage.getItem("m11.listPages.sideOpen") || "{}");
+      if (saved && typeof saved === "object") setSideOpen((prev) => ({ ...prev, ...saved }));
+    } catch {
+      /* bỏ qua */
+    }
+  }, []);
+  const toggleSide = (k) =>
+    setSideOpen((prev) => {
+      const next = { ...prev, [k]: !prev[k] };
+      try {
+        localStorage.setItem("m11.listPages.sideOpen", JSON.stringify(next));
+      } catch {
+        /* bỏ qua */
+      }
+      return next;
+    });
+  const [showAllKeywords, setShowAllKeywords] = useState(false);
+  const shownKeywords = useMemo(() => {
+    if (sideSearch || showAllKeywords || filteredKeywords.length <= KEYWORD_PREVIEW) return filteredKeywords;
+    const head = filteredKeywords.slice(0, KEYWORD_PREVIEW);
+    // Từ khóa đang chọn nằm ngoài 5 mục đầu vẫn được hiện
+    const act = filteredKeywords.find((k) => activeId === `${KW_PREFIX}${k.keyword}`);
+    return act && !head.includes(act) ? [...head, act] : head;
+  }, [filteredKeywords, sideSearch, showAllKeywords, activeId]);
+  const hiddenKeywordCount = filteredKeywords.length - shownKeywords.length;
 
   const resolveSourceKeyword = useCallback(
     (id = activeId) => {
@@ -372,56 +408,68 @@ export default function PageScannerListPages() {
     setActiveId(id);
   };
 
-  const handleExport = async () => {
-    let rowsSrc = [];
-    if (selectedKeys.length) {
-      rowsSrc = filteredItems.filter((r) => selectedKeys.includes(r.page_key));
-    } else if (total > filteredItems.length) {
-      try {
-        const batchSize = 1000;
-        const collected = [];
-        let p = 1;
-        let expected = total;
-        while (collected.length < expected && p <= 20) {
-          const { params, info, reg } = buildQueryParams(p, { pageSize: batchSize });
-          const data = await getScannedPages(params);
-          const chunk = (data.items || []).filter(
-            (r) => matchesInfoFilter(r, info) && matchesRegion(r.address, reg),
-          );
-          collected.push(...chunk);
-          expected = Number(data.total) || collected.length;
-          if ((data.items || []).length < batchSize) break;
-          p += 1;
-        }
-        rowsSrc = collected;
-      } catch (err) {
-        toast.error(`Lỗi tải dữ liệu xuất Excel: ${err?.message || "Không tải được danh sách."}`, {
-          key: "m11-list-pages-export",
-        });
-        return;
-      }
-    } else {
-      rowsSrc = filteredItems;
+  /* Toàn bộ page của danh sách đang xem (mọi trang, đúng bộ lọc) — tải theo lô 1000 */
+  const loadAllFiltered = async () => {
+    if (total <= filteredItems.length) return filteredItems;
+    const batchSize = 1000;
+    const collected = [];
+    let p = 1;
+    let expected = total;
+    while (collected.length < expected && p <= 20) {
+      const { params, info, reg } = buildQueryParams(p, { pageSize: batchSize });
+      const data = await getScannedPages(params);
+      const chunk = (data.items || []).filter((r) => matchesInfoFilter(r, info) && matchesRegion(r.address, reg));
+      collected.push(...chunk);
+      expected = Number(data.total) || collected.length;
+      if ((data.items || []).length < batchSize) break;
+      p += 1;
     }
-    if (!rowsSrc.length) {
-      toast.warning("Không có dữ liệu để xuất.", { key: "m11-list-pages-export" });
-      return;
+    return collected;
+  };
+
+  /* Xuất file: hộp thoại chọn Excel / CSV / TXT + phạm vi */
+  const [exportScope, setExportScope] = useState(null); // != null → mở hộp thoại, giá trị = phạm vi mặc định
+  const handleExport = () => setExportScope(selectedKeys.length ? "selected" : "view");
+  /* Toàn bộ page trong kho (không theo cột trái / bộ lọc) — tải theo lô 1000 */
+  const loadAllPages = async () => {
+    const out = [];
+    for (let p = 1; p <= 100; p += 1) {
+      const data = await getScannedPages({ page: p, page_size: 1000 });
+      const chunk = data.items || [];
+      out.push(...chunk);
+      if (chunk.length < 1000 || out.length >= (Number(data.total) || 0)) break;
     }
-    const headers = [
-      "STT",
-      "Tên Page",
-      "Link",
-      "Danh mục FB",
-      "Tag / Từ khóa",
-      "SĐT",
-      "Email",
-      "Website",
-      "Địa chỉ",
-      "Followers",
-    ];
-    const rows = rowsSrc.map((r, i) => [
+    return out;
+  };
+  const exportScopes = [
+    {
+      id: "selected",
+      label: "Các page đã chọn",
+      count: selectedKeys.length,
+      fileName: "danh_sach_page_da_chon",
+      getRows: () => filteredItems.filter((r) => selectedKeys.includes(r.page_key)),
+    },
+    {
+      id: "view",
+      label: "Danh sách đang xem (mọi trang, theo bộ lọc)",
+      count: infoFilter !== "ALL" || regionFilter !== "ALL" ? (total > filteredItems.length ? null : filteredItems.length) : total,
+      fileName: "danh_sach_page",
+      getRows: loadAllFiltered,
+    },
+    {
+      id: "all",
+      label: "Toàn bộ page trong kho",
+      count: allPagesTotal ?? null,
+      fileName: "danh_sach_page_toan_bo",
+      getRows: loadAllPages,
+    },
+  ];
+  const pageTable = (rows) => ({
+    headers: ["STT", "Tên Page", "ID Page", "Link", "Danh mục FB", "Tag / Từ khóa", "SĐT", "Email", "Website", "Địa chỉ", "Followers"],
+    rows: rows.map((r, i) => [
       i + 1,
       r.page_name || "",
+      String(r.page_key || "").replace(/^id:|^user:/, ""),
       r.page_url || "",
       cleanCategory(r.category),
       pageTags(r).join(", "),
@@ -430,22 +478,21 @@ export default function PageScannerListPages() {
       r.website || "",
       r.address || "",
       r.follower_count ?? "",
-    ]);
-    const csv = [headers, ...rows]
-      .map((row) => row.map((v) => `"${String(v).replace(/"/g, '""')}"`).join(","))
-      .join("\n");
-    try {
-      const res = await saveCsvContent(csv, `danh_sach_page_${new Date().toISOString().slice(0, 10)}.csv`);
-      notifyExportResult(res, {
-        successMessage: `Đã xuất ${rowsSrc.length.toLocaleString("vi-VN")} page ra file "${res.fileName}".`,
-        key: "m11-list-pages-export",
-      });
-    } catch (err) {
-      toast.error(`Lỗi xuất CSV: ${err?.message || "Không lưu được file."}`, { key: "m11-list-pages-export" });
-    }
+    ]),
+    widths: [6, 32, 20, 42, 20, 24, 16, 28, 30, 40, 12],
+  });
+
+  const [editList, setEditList] = useState(null); // != null → modal đang sửa danh mục này
+
+  const openEditList = (l) => {
+    setEditList(l);
+    setNewListName(l.name || "");
+    setNewListColor(pageListColor(l));
+    setCreateOpen(true);
   };
 
   const openCreateList = () => {
+    setEditList(null);
     setNewListName("");
     setNewListColor(CATEGORY_COLORS[lists.length % CATEGORY_COLORS.length]);
     setCreateOpen(true);
@@ -460,6 +507,19 @@ export default function PageScannerListPages() {
       return;
     }
     setCreating(true);
+    if (editList) {
+      try {
+        await updatePageList(editList.id, { name, color: newListColor });
+        toast.success(`Đã cập nhật danh mục “${name}”`);
+        setCreateOpen(false);
+        setEditList(null);
+      } catch (err) {
+        toast.error(`Lỗi sửa danh mục: ${err.message}`);
+      } finally {
+        setCreating(false);
+      }
+      return;
+    }
     try {
       const cat = await createPageList(name, newListColor);
       if (selectedKeys.length) {
@@ -507,8 +567,8 @@ export default function PageScannerListPages() {
   };
 
   /* Đang chọn tag (từ khóa / hashtag): xóa tag + toàn bộ page thuộc tag, có modal xác nhận */
-  const handleDeleteKeyword = async (kw) => {
-    const count = Number(activeKeyword?.page_count ?? total) || 0;
+  const handleDeleteKeyword = async (kw, pageCount) => {
+    const count = Number(pageCount ?? activeKeyword?.page_count ?? total) || 0;
     const ok = await askConfirm({
       title: "Xóa tag và page liên quan",
       description: (
@@ -525,7 +585,9 @@ export default function PageScannerListPages() {
     try {
       const res = await deleteSearchKeyword(kw);
       setSelectedKeys([]);
-      selectSource(ALL_ID);
+      if (activeId === `${KW_PREFIX}${kw}`) selectSource(ALL_ID);
+      else reload(1);
+      refreshUnlisted();
       await loadKeywords();
       toast.success(`Đã xóa tag "${kw}" và ${Number(res?.deleted_pages || 0).toLocaleString("vi-VN")} page liên quan.`, {
         key: "m11-delete-keyword",
@@ -535,26 +597,18 @@ export default function PageScannerListPages() {
     }
   };
 
-  const handleDeleteCategory = async () => {
-    const activeKw = activeId?.startsWith(KW_PREFIX) ? activeId.slice(KW_PREFIX.length) : "";
-    if (activeKw) {
-      await handleDeleteKeyword(activeKw);
-      return;
-    }
-    if (!activeList) {
-      toast.info("Chọn một danh mục hoặc tag ở cột trái để xóa.");
-      return;
-    }
+  /* Xóa một danh mục đã lưu (menu ⋮ trên thẻ danh mục) */
+  const deleteList = async (l) => {
     const ok = await askConfirm({
       title: "Xóa danh mục",
-      description: `Xóa danh mục "${activeList.name}"? Các page trong kho vẫn giữ nguyên.`,
+      description: `Xóa danh mục "${l.name}"? Các page trong kho vẫn giữ nguyên.`,
       confirmText: "Xóa danh mục",
     });
     if (!ok) return;
     try {
-      await deletePageList(activeList.id);
-      selectSource(ALL_ID);
-      toast.success(`Đã xóa danh mục "${activeList.name}".`);
+      await deletePageList(l.id);
+      if (activeId === `${LIST_PREFIX}${l.id}`) selectSource(ALL_ID);
+      toast.success(`Đã xóa danh mục "${l.name}".`);
     } catch (err) {
       toast.error(`Lỗi xóa danh mục: ${err.message}`);
     }
@@ -596,13 +650,23 @@ export default function PageScannerListPages() {
         subtitle="Kho Fanpage đã quét — SĐT, email, website, địa chỉ."
         actionHref="/scanner/search"
         actionLabel="Quét thêm"
+        actions={
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="h-8 gap-1.5 border-slate-300 bg-white text-[11px] font-semibold text-slate-800 hover:bg-slate-50"
+            onClick={() => setExportScope("all")}
+          >
+            <Download className="size-3.5 text-emerald-600" /> Xuất toàn bộ file
+          </Button>
+        }
       />
 
       <MasterDetail
         side={
           <ListSidePanel
-            title="Danh sách danh mục"
-            totalLabel={`Đã tìm: ${keywords.length} từ khóa · ${lists.length} danh mục lưu`}
+            title="Danh mục"
             search={sideSearch}
             onSearchChange={setSideSearch}
             searchPlaceholder="Tìm từ khóa / danh mục…"
@@ -614,11 +678,13 @@ export default function PageScannerListPages() {
               </Button>
             }
           >
-            <SideListItem
+            {/* Bộ lọc hệ thống */}
+            <SideNavItem
               active={activeId === ALL_ID}
               onClick={() => selectSource(ALL_ID)}
               title="Tất cả page"
-              subtitle="Kho quét toàn bộ"
+              tooltip="Toàn bộ page trong kho quét"
+              icon={<Layers className="size-3.5 text-slate-500" />}
               badge={
                 allPagesTotal != null && allPagesTotal > 0
                   ? allPagesTotal.toLocaleString("vi-VN")
@@ -627,83 +693,107 @@ export default function PageScannerListPages() {
                     : undefined
               }
             />
-
-            {filteredKeywords.length > 0 ? (
-              <p className="px-2.5 pb-1 pt-2 text-[9px] font-bold uppercase tracking-wide text-slate-400">
-                Từ khóa đã tìm
-              </p>
-            ) : null}
-            {filteredKeywords.map((k) => (
-              <SideListItem
-                key={`kw-${k.keyword}`}
-                active={activeId === `${KW_PREFIX}${k.keyword}`}
-                onClick={() => selectSource(`${KW_PREFIX}${k.keyword}`)}
-                title={k.keyword}
-                subtitle={
-                  k.source_type === "HASHTAG"
-                    ? `${k.session_count || 1} phiên hashtag`
-                    : `${k.session_count || 1} phiên tìm kiếm`
-                }
-                badge={(k.page_count || 0).toLocaleString("vi-VN")}
-                avatar={
-                  <div
-                    className={`flex size-8 items-center justify-center rounded-md ${
-                      k.source_type === "HASHTAG" ? "bg-violet-50 text-violet-600" : "bg-sky-50 text-sky-600"
-                    }`}
-                  >
-                    {k.source_type === "HASHTAG" ? <Hash className="size-3.5" /> : <Search className="size-3.5" />}
-                  </div>
-                }
+            {!sideSearch || "chưa có danh mục".includes(sideSearch.trim().toLowerCase()) ? (
+              <SideNavItem
+                active={activeId === NO_LIST_ID}
+                onClick={() => selectSource(NO_LIST_ID)}
+                title="Chưa có danh mục"
+                tooltip="Page chưa thuộc tag hay danh mục nào (vd quét theo link / tệp)"
+                icon={<CircleDashed className="size-3.5 text-slate-400" />}
+                badge={unlistedCount != null ? unlistedCount.toLocaleString("vi-VN") : undefined}
               />
-            ))}
+            ) : null}
 
-            <p className="px-2.5 pb-1 pt-2 text-[9px] font-bold uppercase tracking-wide text-slate-400">
-              Danh mục đã lưu
-            </p>
-            {filteredLists.map((l) => {
-              const color = pageListColor(l);
-              return (
-                <SideListItem
+            <SideDivider />
+            <SideSection
+              title="Danh mục đã lưu"
+              count={lists.length}
+              open={sideOpen.lists || Boolean(sideSearch)}
+              onToggle={() => toggleSide("lists")}
+            >
+              {filteredLists.map((l) => (
+                <SideNavItem
                   key={l.id}
                   active={activeId === `${LIST_PREFIX}${l.id}`}
                   onClick={() => selectSource(`${LIST_PREFIX}${l.id}`)}
                   title={l.name}
-                  subtitle={`${(l.page_count || 0).toLocaleString("vi-VN")} page`}
+                  tooltip={`${l.name} · ${(l.page_count || 0).toLocaleString("vi-VN")} page`}
+                  icon={<span className="size-2.5 rounded-full" style={{ backgroundColor: pageListColor(l) }} />}
                   badge={(l.page_count || 0).toLocaleString("vi-VN")}
-                  avatar={<span className="mt-1.5 size-2.5 shrink-0 rounded-full" style={{ backgroundColor: color }} />}
+                  menu={() => (
+                    <CategoryMenuButton
+                      label={`Tùy chọn ${l.name}`}
+                      onEdit={() => openEditList(l)}
+                      onDelete={() => deleteList(l)}
+                    />
+                  )}
                 />
-              );
-            })}
-            {!sideSearch || "chưa có danh mục".includes(sideSearch.trim().toLowerCase()) ? (
-              <SideListItem
-                active={activeId === NO_LIST_ID}
-                onClick={() => selectSource(NO_LIST_ID)}
-                title="Chưa có danh mục"
-                subtitle="Page chưa lưu vào danh mục nào"
-                badge={unlistedCount != null ? unlistedCount.toLocaleString("vi-VN") : undefined}
-                avatar={<span className="mt-1.5 size-2.5 shrink-0 rounded-full bg-slate-300" />}
-              />
-            ) : null}
+              ))}
+              {!lists.length && !sideSearch ? (
+                <p className="px-2.5 py-1.5 text-[11px] text-slate-400">Chưa có danh mục — bấm “Thêm” để tạo.</p>
+              ) : null}
+            </SideSection>
+
+            <SideDivider />
+            <SideSection
+              title="Từ khóa đã tìm"
+              count={keywords.length}
+              open={sideOpen.keywords || Boolean(sideSearch)}
+              onToggle={() => toggleSide("keywords")}
+            >
+              {shownKeywords.map((k) => {
+                const isTag = k.source_type === "HASHTAG";
+                return (
+                  <SideNavItem
+                    key={`kw-${k.keyword}`}
+                    active={activeId === `${KW_PREFIX}${k.keyword}`}
+                    onClick={() => selectSource(`${KW_PREFIX}${k.keyword}`)}
+                    title={isTag ? String(k.keyword).replace(/^#/, "") : k.keyword}
+                    tooltip={`${k.keyword} · ${k.session_count || 1} phiên ${isTag ? "hashtag" : "tìm kiếm"}`}
+                    icon={
+                      isTag ? (
+                        <Hash className="size-3.5 text-violet-500" />
+                      ) : (
+                        <Search className="size-3.5 text-sky-500" />
+                      )
+                    }
+                    badge={(k.page_count || 0).toLocaleString("vi-VN")}
+                    menu={() => (
+                      <CategoryMenuButton
+                        label={`Tùy chọn ${k.keyword}`}
+                        deleteLabel="Xóa tag"
+                        onDelete={() => handleDeleteKeyword(k.keyword, k.page_count)}
+                      />
+                    )}
+                  />
+                );
+              })}
+              {hiddenKeywordCount > 0 ? (
+                <button
+                  type="button"
+                  onClick={() => setShowAllKeywords(true)}
+                  className="w-full rounded-md px-2.5 py-1.5 text-left text-[11px] font-semibold text-primary hover:bg-slate-50"
+                >
+                  Xem thêm {hiddenKeywordCount.toLocaleString("vi-VN")} từ khóa
+                </button>
+              ) : null}
+              {showAllKeywords && !sideSearch && filteredKeywords.length > KEYWORD_PREVIEW ? (
+                <button
+                  type="button"
+                  onClick={() => setShowAllKeywords(false)}
+                  className="w-full rounded-md px-2.5 py-1.5 text-left text-[11px] font-semibold text-slate-500 hover:bg-slate-50"
+                >
+                  Thu gọn
+                </button>
+              ) : null}
+              {!keywords.length && !sideSearch ? (
+                <p className="px-2.5 py-1.5 text-[11px] text-slate-400">Chưa có từ khóa — chạy Quét thông tin page trước.</p>
+              ) : null}
+            </SideSection>
 
             {!filteredKeywords.length && !filteredLists.length && sideSearch ? (
               <p className="px-2 py-6 text-center text-[11px] text-slate-400">Không khớp từ khóa / danh mục.</p>
             ) : null}
-            {!keywords.length && !lists.length && !sideSearch ? (
-              <p className="px-2 py-4 text-center text-[11px] text-slate-400">
-                Chưa có từ khóa — chạy Quét thông tin page trước.
-              </p>
-            ) : null}
-
-            <div className="pt-2">
-              <button
-                type="button"
-                onClick={openCreateList}
-                className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-dashed border-slate-300 bg-slate-50/70 py-2 text-[11px] font-semibold text-slate-600 transition hover:border-blue-400 hover:bg-blue-50/40 hover:text-blue-600"
-              >
-                <Plus className="size-3.5" />
-                Thêm danh mục mới
-              </button>
-            </div>
           </ListSidePanel>
         }
       >
@@ -737,28 +827,9 @@ export default function PageScannerListPages() {
                 size="sm"
                 variant="outline"
                 className="h-8 gap-1.5 border-emerald-600 bg-emerald-600 text-[11px] text-white hover:bg-emerald-700 hover:text-white"
-                onClick={() => guardExport(handleExport)}
-                disabled={isExporting}
+                onClick={handleExport}
               >
-                <Download className="size-3.5" /> Xuất Excel
-              </Button>
-              {/* Tag → "Xóa tag" · Danh mục → "Xóa danh mục" · Tất cả / Chưa có danh mục → khóa */}
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                className="h-8 gap-1.5 border-red-200 bg-red-50 text-[11px] text-red-600 hover:bg-red-100 disabled:cursor-not-allowed disabled:opacity-50"
-                onClick={handleDeleteCategory}
-                disabled={!activeKeyword && !activeList}
-                title={
-                  activeId === NO_LIST_ID
-                    ? "Không thể xóa mục \"Chưa có danh mục\""
-                    : !activeKeyword && !activeList
-                      ? "Chọn một tag hoặc danh mục ở cột trái để xóa"
-                      : undefined
-                }
-              >
-                <Trash2 className="size-3.5" /> {activeKeyword ? "Xóa tag" : "Xóa danh mục"}
+                <Download className="size-3.5" /> Xuất file
               </Button>
             </div>
           </div>
@@ -835,8 +906,7 @@ export default function PageScannerListPages() {
           <div className="px-5">
             <SelectionBar
               count={selectedKeys.length}
-              onExport={() => guardExport(handleExport)}
-              exportDisabled={isExporting}
+              onExport={handleExport}
               onMoveCategory={handleMoveToList}
               onDelete={handleDeleteSelected}
             />
@@ -1026,11 +1096,28 @@ export default function PageScannerListPages() {
         onSubmit={handleCreateList}
         color={newListColor}
         onColorChange={setNewListColor}
-        title="Thêm mới danh mục Page"
+        title={editList ? "Sửa danh mục Page" : "Thêm mới danh mục Page"}
         label="Tên danh mục Page"
+        submitLabel={editList ? "Lưu thay đổi" : "Tạo danh mục"}
+        busyLabel={editList ? "Đang lưu…" : "Đang tạo…"}
         placeholder="Ví dụ: Mỹ phẩm Hà Nội..."
         maxLength={255}
+        takenNames={lists.filter((l) => l.id !== editList?.id).map((l) => l.name)}
         busy={creating}
+      />
+
+      <ExportFileModal
+        open={exportScope !== null}
+        onClose={() => setExportScope(null)}
+        title="Xuất danh sách page"
+        scopes={exportScopes}
+        defaultScope={exportScope}
+        toTable={pageTable}
+        lineOf={(r) => String(r.page_key || "").replace(/^id:|^user:/, "")}
+        txtLabel="Danh sách ID Page (.txt)"
+        baseName="danh_sach_page"
+        sheetName="Page"
+        noun="page"
       />
 
       <SavePageListModal
@@ -1039,6 +1126,7 @@ export default function PageScannerListPages() {
         pageKeys={moveKeys || []}
         sourceCategoryId={activeList?.id ?? null}
         sourceCategoryName={activeList?.name || ""}
+        itemNames={Object.fromEntries(items.map((r) => [r.page_key, r.page_name || r.page_key]))}
         onSaved={handleMoved}
       />
     </div>

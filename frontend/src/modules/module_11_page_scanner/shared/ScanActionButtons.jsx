@@ -16,10 +16,12 @@ function StopIcon() {
 
 /** Nút điều khiển phiên quét (Module 11, 13), cùng kiểu với trang đăng bài Module 3.
  *  syncing: đang đọc lại phiên từ máy chủ (vừa mở / quay lại trang) → khoá thao tác, chưa biết phiên còn chạy hay
- *  không nên không cho Bắt đầu (bấm lúc này sẽ đụng phiên đang chạy và báo lỗi). */
+ *  không nên không cho Bắt đầu (bấm lúc này sẽ đụng phiên đang chạy và báo lỗi).
+ *  pauseSettling: đã bấm Tạm dừng nhưng luồng chưa tới điểm an toàn / chưa lưu checkpoint → khoá "Tiếp tục"
+ *  (Dừng khẩn cấp vẫn bấm được). */
 export function ScanActionButtons({
   live, paused, stopping = false, showNewScan = false, startDisabled = false, controlDisabled = false,
-  syncing = false, onStart, onPauseResume, onStop, onNewScan,
+  syncing = false, pauseSettling = false, onStart, onPauseResume, onStop, onNewScan,
 }) {
   if (syncing && !live) {
     return (
@@ -35,18 +37,27 @@ export function ScanActionButtons({
     );
   }
   if (live) {
+    const settling = paused && pauseSettling;
     return (
       <div className="flex items-center gap-3">
         <button
           type="button"
-          disabled={controlDisabled || stopping}
+          disabled={controlDisabled || stopping || settling}
+          aria-busy={settling || undefined}
+          title={settling ? "Đang chờ luồng dừng hẳn và lưu tiến độ — xong sẽ mở lại nút Tiếp tục" : undefined}
           onClick={onPauseResume}
           className={`${BASE} flex-1 rounded-2xl border px-6 py-3 shadow-2xs ${
             paused ? "border-rose-700 bg-rose-700 text-white hover:bg-rose-800" : "border-[#be123c] bg-[#f8f9ff] text-[#881337] hover:bg-rose-50/60"
           }`}
         >
-          {paused ? <Play size={14} className="fill-white text-white" /> : <StopIcon />}
-          <span>{paused ? "TIẾP TỤC CHẠY" : "TẠM DỪNG"}</span>
+          {settling ? (
+            <Loader2 size={14} className="animate-spin" />
+          ) : paused ? (
+            <Play size={14} className="fill-white text-white" />
+          ) : (
+            <StopIcon />
+          )}
+          <span>{settling ? "ĐANG LƯU CHECKPOINT…" : paused ? "TIẾP TỤC CHẠY" : "TẠM DỪNG"}</span>
         </button>
         <button
           type="button"
