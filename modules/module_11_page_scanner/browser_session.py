@@ -388,7 +388,7 @@ class AccountRotation:
         self.count = 0
         if self.require_login:
             try:
-                self.ensure_login()
+                self.ensure_login(load_home=True)
             except BaseException:
                 # Không đăng nhập được → đóng Chrome + nhả khóa profile ngay; slot BUSY do nơi gọi xử lý
                 uid = self.uid
@@ -427,13 +427,24 @@ class AccountRotation:
 
         return _dec(row.get("password")), _dec(row.get("two_fa"))
 
-    def ensure_login(self) -> None:
-        """Bắt buộc có phiên Facebook đăng nhập; không được → AccountLoginError."""
+    def ensure_login(self, load_home: bool = False) -> None:
+        """
+        Bắt buộc có phiên Facebook đăng nhập; không được → AccountLoginError.
+        load_home=True (lúc vừa mở Chrome): tải facebook.com trước rồi mới kiểm tra — cookie c_user nạp sẵn
+        trong trình duyệt không có nghĩa phiên còn sống (FB chỉ xoá khi tải trang → trước đây báo "đang đăng nhập"
+        rồi 30s sau mới phát hiện mất cookie, phải đăng nhập lại + mở lại hashtag).
+        """
         from modules.module_02_account_manager.automation import ensure_logged_in
 
         uid = self.uid
         password, two_fa = self._login_credentials()
         self._log(f"Kiểm tra đăng nhập tài khoản {uid}…", "info")
+        if load_home and self.driver is not None:
+            try:
+                self.driver.get("https://www.facebook.com/")
+                time.sleep(3.0)
+            except Exception as exc:
+                logger.debug(f"[browser_session] tải trang chủ trước khi kiểm tra đăng nhập {uid}: {exc}")
         res = ensure_logged_in(
             self.driver, uid, password=password, two_fa=two_fa, cookie=self.account.get("cookie") or ""
         ) or {}
@@ -442,7 +453,8 @@ class AccountRotation:
             self._log(f"Tài khoản {uid} chưa đăng nhập được: {reason}", "error")
             raise AccountLoginError(f"Tài khoản {uid} chưa đăng nhập được: {reason}")
         self._log(
-            f"Tài khoản {uid} {'đã đăng nhập lại' if res.get('reloaded') else 'đang đăng nhập'} — bắt đầu quét",
+            f"Tài khoản {uid} "
+            f"{'đã đăng nhập lại — quét tiếp' if res.get('reloaded') else 'đang đăng nhập — bắt đầu quét'}",
             "success",
         )
 
@@ -455,6 +467,38 @@ class AccountRotation:
             return True
         except Exception:
             return False
+
+    def session_ok(self) -> bool:
+        """Kiểm tra nhanh (cookie c_user, không ở trang login / checkpoint / màn 'Tiếp tục với…')."""
+        if self.driver is None:
+            return False
+        try:
+            from modules.module_02_account_manager.automation.login_flow import _check_logged_in
+
+            return bool(_check_logged_in(self.driver))
+        except Exception:
+            return False
+
+    def ensure_session(self, resume_url: Optional[str] = None) -> bool:
+        """
+        Giữa phiên: còn đăng nhập → True ngay. Mất cookie / bị đăng xuất → đăng nhập lại như Module 3
+        (cookie, rồi mật khẩu + 2FA qua Module 2), mở lại resume_url rồi chạy tiếp.
+        False = đăng nhập lại không được (checkpoint / sai mật khẩu…) → nơi gọi đổi tài khoản hoặc dừng.
+        """
+        if self.driver is None:
+            return False
+        if self.session_ok():
+            return True
+        self._log(f"Tài khoản {self.uid} bị mất phiên đăng nhập (mất cookie) — đang đăng nhập lại…", "warn")
+        if not self.relogin():
+            return False
+        if resume_url:
+            try:
+                self.driver.get(resume_url)
+                time.sleep(2.5)
+            except Exception as exc:
+                logger.debug(f"[browser_session] mở lại {resume_url} sau đăng nhập: {exc}")
+        return True
 
     def release(self, stop_reason: str, keep_browser: bool = False) -> None:
         """Đóng / giữ Chrome acc hiện tại và nhả slot BUSY của nó."""

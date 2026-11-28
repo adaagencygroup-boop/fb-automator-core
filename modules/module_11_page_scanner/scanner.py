@@ -7,6 +7,7 @@ page_key, lưu DB tăng dần theo batch, và quản lý dừng phiên theo đú
 """
 from __future__ import annotations
 
+import base64
 import json
 import logging
 import random
@@ -34,6 +35,7 @@ from .page_source import (
     author_verify_cache_key,
     purge_invalid_author_cache_keys,
 )
+from . import verify_cache as _verify_cache
 from .entity_classify import (
     build_about_url,
     classify_page_entity,
@@ -71,6 +73,21 @@ def _dumps_json(value: Any) -> str:
 _ACTIVE_STOP_EVENTS: Dict[int, threading.Event] = {}
 _ACTIVE_PAUSE_EVENTS: Dict[int, threading.Event] = {}  # set = đang PAUSED
 _ACTIVE_SESSIONS_LOCK = threading.Lock()
+# Phiên mà worker ĐÃ treo hẳn tại điểm an toàn (checkpoint đã lưu) — UI chỉ mở nút "Tiếp tục" khi có mặt ở đây
+_PARKED_SESSIONS: Set[int] = set()
+
+
+def is_pause_requested(session_id: int) -> bool:
+    """Người dùng đã bấm Tạm dừng phiên này (worker có thể chưa tới điểm an toàn)."""
+    with _ACTIVE_SESSIONS_LOCK:
+        pause_ev = _ACTIVE_PAUSE_EVENTS.get(session_id)
+        return bool(pause_ev and pause_ev.is_set())
+
+
+def is_pause_settled(session_id: int) -> bool:
+    """Worker của phiên đã dừng hẳn tại điểm an toàn chưa (đang treo trong vòng chờ tạm dừng)."""
+    with _ACTIVE_SESSIONS_LOCK:
+        return session_id in _PARKED_SESSIONS
 
 
 # Heartbeat: mỗi engine (mỗi máy) ghi heartbeat_at cho các phiên nó đang chạy.
@@ -170,6 +187,10 @@ def request_resume_session(session_id: int) -> bool:
     return True
 
 
+# Thời điểm ghi log gần nhất của mỗi phiên — dùng để báo "vẫn đang chạy" khi im lặng lâu
+_LAST_LOG_AT: Dict[int, float] = {}
+
+
 def append_session_log(
     session_id: int,
     message: str,
@@ -177,6 +198,7 @@ def append_session_log(
     max_lines: int = 500,
 ) -> None:
     """Lưu log kèm phiên (tối đa ~500 dòng gần nhất) — reload vẫn còn lịch sử."""
+    _LAST_LOG_AT[session_id] = time.time()
     try:
         row = db.fetch_one(
             "SELECT logs FROM page_scan_sessions WHERE id = %s",
@@ -219,24 +241,37 @@ def _wait_if_paused_timed(
     không được tính là "không có kết quả mới" hay "chạy quá lâu".
     """
     paused_since: Optional[float] = None
-    while True:
-        with _ACTIVE_SESSIONS_LOCK:
-            pause_ev = _ACTIVE_PAUSE_EVENTS.get(session_id)
-            paused = bool(pause_ev and pause_ev.is_set())
-        if not paused:
-            waited = (time.time() - paused_since) if paused_since is not None else 0.0
-            if waited >= 1:
+    try:
+        while True:
+            with _ACTIVE_SESSIONS_LOCK:
+                pause_ev = _ACTIVE_PAUSE_EVENTS.get(session_id)
+                paused = bool(pause_ev and pause_ev.is_set())
+                if paused:
+                    _PARKED_SESSIONS.add(session_id)
+                else:
+                    _PARKED_SESSIONS.discard(session_id)
+            if not paused:
+                waited = (time.time() - paused_since) if paused_since is not None else 0.0
+                if waited >= 1:
+                    append_session_log(
+                        session_id,
+                        f"Tiếp tục sau {waited:.0f}s tạm dừng (không tính vào idle / timeout)",
+                        "info",
+                    )
+                return False, waited
+            if paused_since is None:
+                paused_since = time.time()
                 append_session_log(
                     session_id,
-                    f"Tiếp tục sau {waited:.0f}s tạm dừng (không tính vào idle / timeout)",
+                    "Đã tạm dừng tại điểm an toàn (đã lưu tiến độ) — có thể bấm Tiếp tục.",
                     "info",
                 )
-            return False, waited
-        if paused_since is None:
-            paused_since = time.time()
-        if stop_event.is_set():
-            return True, time.time() - paused_since
-        time.sleep(poll_sec)
+            if stop_event.is_set():
+                return True, time.time() - paused_since
+            time.sleep(poll_sec)
+    finally:
+        with _ACTIVE_SESSIONS_LOCK:
+            _PARKED_SESSIONS.discard(session_id)
 
 
 def pick_page_delay(
@@ -313,6 +348,31 @@ def _scroll_results_step(driver, use_container: bool = False) -> None:
         except Exception:
             pass
     driver.execute_script("window.scrollBy(0, window.innerHeight * 0.85);")
+
+
+def _nudge_feed(driver, use_container: bool = False, stop_event: Optional[threading.Event] = None) -> None:
+    """
+    Feed FB đứng (cuộn mà không tải thêm bài) → cuộn lên ~2 màn rồi xuống đáy để đánh thức
+    lazy-load (giống thao tác tay). Lỗi gì cũng bỏ qua — không làm hỏng phiên.
+    """
+    def _pause(sec: float) -> bool:
+        if stop_event is not None:
+            return stop_event.wait(sec)
+        time.sleep(sec)
+        return False
+
+    try:
+        driver.execute_script("window.scrollBy(0, -Math.floor(window.innerHeight * 2));")
+        if _pause(1.5):
+            return
+        driver.execute_script(
+            "window.scrollTo(0, document.documentElement.scrollHeight || document.body.scrollHeight || 0);"
+        )
+        if use_container:
+            _scroll_results_step(driver, use_container=True)
+        _pause(2.5)
+    except Exception:
+        pass
 
 
 def _wait_dom_settle_after_scroll(
@@ -983,6 +1043,22 @@ def run_page_search_flow(
         else:
             logger.debug(f"[Scanner] Tái sử dụng Chrome profile {target_uid}")
 
+        # Kiểm tra / đăng nhập lại (mất cookie → mật khẩu + 2FA) như Module 3 — dùng chung cơ chế với các luồng quét khác
+        from .browser_session import AccountLoginError, AccountRotation
+
+        login_guard = AccountRotation(
+            session_id,
+            "SEARCH",
+            [{"uid": target_uid, "user_id": account.get("user_id"), "cookie": cookie_str}],
+            owner_key,
+            log=lambda message, level="info": append_session_log(session_id, message, level),
+        )
+        login_guard.driver = driver
+        try:
+            login_guard.ensure_login(load_home=True)
+        except AccountLoginError as login_err:
+            raise RuntimeError(f"{login_err} — kiểm tra mật khẩu / 2FA ở Quản lý tài khoản") from login_err
+
         # 4. Điều hướng tới Facebook Search Pages
         encoded_kw = quote_plus(clean_keyword)
         search_url = f"https://www.facebook.com/search/pages/?q={encoded_kw}"
@@ -990,7 +1066,7 @@ def run_page_search_flow(
         time.sleep(3)
         append_session_log(
             session_id,
-            f"Bắt đầu quét từ khóa «{clean_keyword}» (mục tiêu {max_results} Page).",
+            f"Bắt đầu quét từ khóa \"{clean_keyword}\" (mục tiêu {max_results} Page).",
             "info",
         )
 
@@ -1013,10 +1089,18 @@ def run_page_search_flow(
                 break
 
             curr_url = driver.current_url.lower()
-            if "checkpoint" in curr_url or "login" in curr_url:
-                stop_reason = "CHECKPOINT"
-                error_message = "Tài khoản bị dính checkpoint hoặc mất đăng nhập Facebook"
-                break
+            if "/checkpoint" in curr_url or not login_guard.session_ok():
+                # Mất cookie giữa chừng → đăng nhập lại rồi mở lại trang tìm kiếm; không được thì dừng
+                if "/checkpoint" in curr_url or not login_guard.ensure_session(search_url):
+                    stop_reason = "CHECKPOINT"
+                    error_message = (
+                        "Tài khoản mất đăng nhập và đăng nhập lại không thành công"
+                        " (checkpoint / sai mật khẩu / 2FA) — kiểm tra ở Quản lý tài khoản"
+                    )
+                    append_session_log(session_id, error_message, "error")
+                    break
+                seen_batch_signatures.clear()
+                no_new_streak = 0
 
             cards = extract_page_cards_from_driver(driver)
             total_seen += len(cards)
@@ -1046,7 +1130,7 @@ def run_page_search_flow(
                     )
                     append_session_log(
                         session_id,
-                        f"Đã lưu Page «{c.get('page_name')}» · {fl_disp}.",
+                        f"Đã lưu Page \"{c.get('page_name')}\" · {fl_disp}.",
                         "success",
                     )
 
@@ -1445,6 +1529,44 @@ def _click_posts_search_tab(driver, wait_and_find, human_sleep) -> bool:
     return False
 
 
+# Nguồn feed thay thế khi feed tìm kiếm mặc định đã cạn / đứng: mỗi nguồn trả về bộ bài khác
+# → có bài mới ngay, không phải mở lại feed cũ rồi lướt qua bài đã quét (tốn 2–3 phút / lần).
+HASHTAG_ALT_SOURCES = ("latest", "hashtag_page")
+HASHTAG_SOURCE_LABELS = {
+    "latest": "Bài viết mới nhất",
+    "hashtag_page": "trang hashtag",
+}
+# Bộ lọc "Bài viết mới nhất" của Facebook Search (filters = base64 JSON)
+_FB_RECENT_POSTS_FILTER = base64.b64encode(
+    json.dumps(
+        {"recent_posts:0": json.dumps({"name": "recent_posts", "args": ""}, separators=(",", ":"))},
+        separators=(",", ":"),
+    ).encode("utf-8")
+).decode("ascii")
+
+
+def open_hashtag_feed_source(driver, current_tag: str, source: str, session_id: int) -> str:
+    """
+    Mở 1 nguồn feed khác cho cùng hashtag. Trả về nav_channel (search_posts | hashtag_url).
+    latest: /search/posts/?q=%23tag + bộ lọc Bài viết mới nhất · hashtag_page: /hashtag/tag
+    """
+    from core.browser import human_sleep
+
+    tag = (current_tag or "").strip().lstrip("#")
+    if source == "hashtag_page":
+        url, channel = f"https://www.facebook.com/hashtag/{quote_plus(tag)}", "hashtag_url"
+    else:
+        url = (
+            f"https://www.facebook.com/search/posts/?q={quote_plus('#' + tag)}"
+            f"&filters={quote_plus(_FB_RECENT_POSTS_FILTER)}"
+        )
+        channel = "search_posts"
+    logger.debug(f"[Scanner] #{session_id} Mở nguồn feed {source}: {url}")
+    driver.get(url)
+    human_sleep(2.5, 3.5)
+    return channel
+
+
 def navigate_hashtag_via_search_box(
     driver,
     current_tag: str,
@@ -1464,7 +1586,7 @@ def navigate_hashtag_via_search_box(
     query = f"#{tag}"
 
     if reset_home:
-        logger.debug(f"[Scanner] #{session_id} Về trang chủ rồi gõ ô Search «{query}»")
+        logger.debug(f"[Scanner] #{session_id} Về trang chủ rồi gõ ô Search \"{query}\"")
         try:
             driver.get("https://www.facebook.com/")
             human_sleep(2.0, 3.0)
@@ -1482,15 +1604,15 @@ def navigate_hashtag_via_search_box(
             pass
         human_type(search_el, query)
         human_sleep(0.3, 0.6)
-        logger.debug(f"[Scanner] #{session_id} Đã gõ «{query}» vào ô Search — Enter")
+        logger.debug(f"[Scanner] #{session_id} Đã gõ \"{query}\" vào ô Search — Enter")
         search_el.send_keys(Keys.ENTER)
         human_sleep(2.5, 3.5)
         typed = True
     except Exception as exc:
-        logger.debug(f"[Scanner] #{session_id} Không gõ được ô Search («{query}»): {exc}")
+        logger.debug(f"[Scanner] #{session_id} Không gõ được ô Search (\"{query}\"): {exc}")
 
     if typed:
-        logger.debug(f"[Scanner] #{session_id} «{query}» — click tab Posts / Bài viết")
+        logger.debug(f"[Scanner] #{session_id} \"{query}\" — click tab Posts / Bài viết")
         clicked = _click_posts_search_tab(driver, wait_and_find, human_sleep)
         if clicked:
             try:
@@ -1500,7 +1622,7 @@ def navigate_hashtag_via_search_box(
                     human_sleep(2.0, 3.0)
             except Exception:
                 pass
-            logger.debug(f"[Scanner] #{session_id} Đã vào kết quả Posts qua ô Search «{query}»")
+            logger.debug(f"[Scanner] #{session_id} Đã vào kết quả Posts qua ô Search \"{query}\"")
             return "search_box"
 
         # Đã gõ nhưng không click được tab → URL search posts
@@ -1608,6 +1730,29 @@ def _post_matches_hashtag(content: str, tags_found: List[str], target_tag: str) 
     return False
 
 
+_TAGGED_BEFORE_RE = re.compile(
+    r"(?:\bis in|\bis at|\bat|\bin|\bwith|\band|đang ở|đang tại|ở|tại|cùng với|cùng|với|và)\s*$",
+    re.IGNORECASE,
+)
+
+
+def _is_tagged_place_or_person(content: str, author_name: str) -> bool:
+    """
+    Dòng đầu bài "Tác giả is in Delhi, India." / "A is at X with B" / "A đang ở Hà Nội":
+    tên đứng sau "is in / at / with / đang ở / cùng…" là địa điểm hoặc người được gắn thẻ, KHÔNG phải tác giả.
+    """
+    name = (author_name or "").strip()
+    if not name:
+        return False
+    for line in [ln.strip() for ln in (content or "").split("\n") if ln.strip()][:3]:
+        idx = line.find(name)
+        if idx <= 0:
+            continue  # tên đứng đầu dòng = tác giả
+        if _TAGGED_BEFORE_RE.search(line[:idx]):
+            return True
+    return False
+
+
 def extract_hashtag_posts_from_driver(driver, current_tag: str) -> List[Dict[str, Any]]:
     """
     Bóc tách bài viết feed hashtag / search posts.
@@ -1684,8 +1829,19 @@ def extract_hashtag_posts_from_driver(driver, current_tag: str) -> List[Dict[str
             ));
             const earlyAnchors = Array.from(el.querySelectorAll('a[role="link"][href], a[href]')).slice(0, 12);
 
+            // Dòng tên "Tác giả is in USA" / "Tác giả with A at Địa điểm": chỉ link ĐẦU TIÊN của dòng là tác giả,
+            // các link sau là người được gắn thẻ / địa điểm → không bao giờ lấy làm tác giả
+            const NAME_BOX_SEL = 'h2, h3, h4, [data-ad-rendering-role="profile_name"]';
+            function isTaggedNotAuthor(a) {
+              const box = a.closest(NAME_BOX_SEL);
+              if (!box || !el.contains(box)) return false;
+              const lead = box.querySelector('a[href]');
+              return !!lead && lead !== a;
+            }
+
             function tryPickAuthor(anchors, requireNameText) {
               for (const a of anchors) {
+                if (isTaggedNotAuthor(a)) continue;
                 const href = a.getAttribute('href') || '';
                 if (!href || href.includes('/hashtag/') || href.includes('/search/') || href.startsWith('#')) continue;
                 if (isMediaHref(href)) {
@@ -1703,8 +1859,18 @@ def extract_hashtag_posts_from_driver(driver, current_tag: str) -> List[Dict[str
               return null;
             }
 
-            let picked = tryPickAuthor(nameAnchors, true);
-            if (!picked) picked = tryPickAuthor(earlyAnchors, true);
+            // Bài có khung tên tác giả (profile_name): CHỈ link đầu của khung là tác giả. Không đoán sang link khác
+            // (địa điểm check-in, thẻ bản đồ / tiêu đề bài chia sẻ…) — trước đây lấy nhầm "Delhi, India", "USA".
+            const headerBox = el.querySelector('[data-ad-rendering-role="profile_name"]');
+            let picked = null;
+            if (headerBox) {
+              const lead = headerBox.querySelector('a[href]');
+              if (lead) picked = tryPickAuthor([lead], true);
+            } else {
+              picked = tryPickAuthor(nameAnchors, true);
+              // Link nằm trong khung tên khác (thẻ đính kèm, bài chia sẻ) không phải tác giả
+              if (!picked) picked = tryPickAuthor(earlyAnchors.filter((a) => !a.closest(NAME_BOX_SEL)), true);
+            }
             if (picked) {
               authorLink = picked.href;
               authorName = picked.name;
@@ -1768,6 +1934,11 @@ def extract_hashtag_posts_from_driver(driver, current_tag: str) -> List[Dict[str
             if not ok:
                 logger.info(
                     f"[Scanner] skipped_non_author {skip_reason}: name={author_name!r} url={author_url!r}"
+                )
+                continue
+            if _is_tagged_place_or_person(content, author_name):
+                logger.info(
+                    f"[Scanner] skipped_non_author tagged_place: name={author_name!r} url={author_url!r}"
                 )
                 continue
 
@@ -3026,6 +3197,59 @@ def _cache_is_definitive(result: Optional[Dict[str, Any]]) -> bool:
     return False
 
 
+def load_known_page_keys(owner_key: str) -> Set[str]:
+    """
+    Khoá mọi Page trong Danh sách page (scanned_pages) của owner + alias + khoá tách từ page_url
+    → so khớp với link tác giả trước khi mở tab. Lỗi DB → tập rỗng (không bỏ qua gì).
+    """
+    keys: Set[str] = set()
+    try:
+        for row in db.fetch_all(
+            "SELECT page_key, page_url FROM scanned_pages WHERE owner_key = %s", (owner_key,)
+        ) or []:
+            if row.get("page_key"):
+                keys.add(str(row["page_key"]))
+            url = row.get("page_url")
+            if url:
+                pk, _q = extract_page_identifier(clean_page_url(url) or url)
+                if pk:
+                    keys.add(pk)
+        for row in db.fetch_all(
+            "SELECT alias_key FROM page_key_aliases WHERE owner_key = %s", (owner_key,)
+        ) or []:
+            if row.get("alias_key"):
+                keys.add(str(row["alias_key"]))
+    except Exception as exc:
+        logger.warning(f"[Scanner] Không đọc được danh sách page để bỏ qua Page đã có: {exc}")
+    keys.discard("")
+    return keys
+
+
+def _author_keys(*urls: str) -> Set[str]:
+    """Các dạng khoá của link tác giả (khoá cache, page_key) để so với Danh sách page."""
+    out: Set[str] = set()
+    for url in urls:
+        if not url:
+            continue
+        k = author_verify_cache_key(url)
+        if k:
+            out.add(k)
+        cleaned = clean_page_url(url) or url
+        pk, _q = extract_page_identifier(cleaned)
+        if pk:
+            out.add(pk)
+    return out
+
+
+def _reuse_note(verified: Optional[Dict[str, Any]]) -> str:
+    """Ghi chú log khi tác giả dùng lại kết quả kiểm tra của phiên trước (không mở tab)."""
+    if not (verified or {}).get("_persist_hit"):
+        return ""
+    age = (verified or {}).get("_persist_age_days")
+    when = "hôm nay" if age == 0 else (f"{age} ngày trước" if age else "trước đó")
+    return f" (dùng kết quả đã kiểm tra {when}, không mở lại trang)"
+
+
 def _cache_lookup(
     author_cache: Optional[Dict[str, Any]],
     author_url: str,
@@ -3932,6 +4156,7 @@ def run_hashtag_search_flow(
     account_uids: Optional[List[str]] = None,
     rotate_every: int = 0,
     pages_on_acc_start: int = 0,
+    skip_existing: bool = True,
 ) -> Dict[str, Any]:
     """
     Quét Fanpage theo Hashtag:
@@ -3958,7 +4183,7 @@ def run_hashtag_search_flow(
         target_pages = max(1, int(target_pages))
 
     # 1. Chọn tài khoản & Preflight check
-    from .browser_session import AccountRotation
+    from .browser_session import AccountLoginError, AccountRotation
 
     account = get_scraping_account(account_uid, owner_key=owner_key)
     if not account:
@@ -4021,6 +4246,11 @@ def run_hashtag_search_flow(
     rejected_author_urls: Set[str] = set()
     # Cache quyết định verify (chỉ PAGE / PROFILE cứng) theo page_key trong phiên
     author_verify_cache: Dict[str, Any] = {}
+    persisted_hits = 0  # tác giả dùng lại kết quả kiểm tra của phiên trước (không mở tab)
+    # Bỏ qua Page đã có trong Danh sách page: nạp sẵn khoá 1 lần → so khớp tức thì, bỏ TRƯỚC khi mở tab
+    known_page_keys: Set[str] = load_known_page_keys(owner_key) if skip_existing else set()
+    skipped_existing = 0
+    skipped_existing_authors: Set[str] = set()
     purge_invalid_author_cache_keys(author_verify_cache)
     page_kho: Dict[str, Dict[str, Any]] = {}
     seen_batch_signatures: Set[frozenset] = set()
@@ -4039,8 +4269,17 @@ def run_hashtag_search_flow(
     stagnant_scroll_streak = 0
     use_container_scroll = False
 
+    # Giới hạn lượt cuộn cho MỖI feed (mỗi tài khoản / nguồn feed) — đổi acc / nguồn thì đếm lại
     MAX_SCROLL_BATCHES = 200
+    feed_batch_base = 0  # batch_no (trừ lượt lướt bài cũ) lúc bắt đầu feed hiện tại
     NO_NEW_LIMIT = 5
+    # Feed đứng: cuộn lên/xuống lại tối đa chừng này lần, rồi đổi nguồn feed / đổi tài khoản
+    MAX_FEED_NUDGES = 2
+    # Vừa đổi nguồn feed: bài đầu có thể trùng bài đã quét — chừng này giây lướt qua không tính là feed đứng
+    SOURCE_SWITCH_CATCHUP_SEC = 45.0
+    HEARTBEAT_SEC = 45.0  # im lặng quá lâu → ghi 1 dòng "vẫn đang lướt" để người dùng biết phiên chưa treo
+    # Vừa bấm Tiếp tục: chừng này lượt cuộn đầu không tính vào NO_NEW_LIMIT
+    RESUME_GRACE_BATCHES = 2
     MAX_DURATION_SEC = 900
     # Acc mới phải cuộn lại qua bài đã quét: không tính vào idle / thời lượng, tối đa chừng này mỗi lần đổi
     MAX_CATCHUP_SEC = 300.0
@@ -4086,6 +4325,18 @@ def run_hashtag_search_flow(
         rotation.require_login = True
         can_rotate = bool(rotate_every and rotation.can_rotate)
 
+        # Acc đầu cũng phải đăng nhập thật: mất cookie → tự đăng nhập lại (mật khẩu + 2FA) như Module 3
+        try:
+            rotation.ensure_login(load_home=True)
+        except AccountLoginError as login_err:
+            if rotation.rotate("chưa đăng nhập được", mark_dead=True):
+                driver = rotation.driver
+                target_uid = rotation.uid
+            else:
+                driver = None
+                stop_reason = "CHECKPOINT"
+                error_message = f"{login_err} — kiểm tra mật khẩu / 2FA ở Quản lý tài khoản"
+
         tags_label = ", ".join(f"#{t}" for t in clean_tags)
         append_session_log(
             session_id,
@@ -4094,12 +4345,89 @@ def run_hashtag_search_flow(
                 f"{f' (mục tiêu {target_pages} Page)' if target_pages else ''}"
                 f"{f' · tối thiểu {min_followers:,} người theo dõi' if min_followers else ''}"
                 f" · tài khoản {target_uid}."
+                f"{f' · bỏ qua {len(known_page_keys):,} Page đã có trong danh sách' if skip_existing else ''}"
             ),
             "info",
         )
 
-        # 4. Quét từng hashtag
-        for current_tag in clean_tags:
+        def _switch_feed(tag: str, why: str) -> Optional[bool]:
+            """
+            Feed hashtag không ra Page mới (feed cạn / quá idle): đổi chỗ lấy bài thay vì dừng hay mở lại feed cũ.
+            1) Còn tài khoản rảnh chưa dùng cho hashtag này → ĐỔI TÀI KHOẢN (FB trả kết quả khác cho mỗi acc)
+            2) Hết acc → đổi nguồn feed trên acc hiện tại (Bài viết mới nhất → trang hashtag)
+            True = đã đổi, quét tiếp · False = hết cách → nơi gọi dừng · None = mất Chrome (đã đặt stop_reason).
+            """
+            nonlocal driver, target_uid, nav_channel, source_idx, source_switches, stall_rotations
+            nonlocal catchup_left, no_new_streak, feed_nudges, stagnant_scroll_streak, use_container_scroll
+            nonlocal paused_total, stop_reason, error_message, feed_batch_base
+            switch_started = time.time()
+            switched = False
+            while not switched:
+                if (
+                    rotation.can_rotate
+                    and stall_rotations < len(rotation.accounts) - 1
+                    and rotation._free_candidates()
+                ):
+                    stall_rotations += 1
+                    old_uid = rotation.uid
+                    append_session_log(
+                        session_id,
+                        f"#{tag} trên tài khoản {old_uid} {why} — đổi sang tài khoản khác"
+                        f" (mỗi tài khoản Facebook trả kết quả khác)…",
+                        "info",
+                    )
+                    rotated = rotation.rotate(f"#{tag} {why}")
+                    driver = rotation.driver
+                    target_uid = rotation.uid
+                    if driver is None:
+                        stop_reason = "CHECKPOINT"
+                        error_message = "Không mở lại được tài khoản nào sau khi đổi tài khoản"
+                        return None
+                    if not rotated:
+                        # Acc khác bận / không mở được → thôi đổi acc cho hashtag này, thử đổi nguồn
+                        stall_rotations = len(rotation.accounts)
+                        continue
+                    nav_channel = navigate_hashtag_via_search_box(driver, tag, session_id, reset_home=True)
+                    append_session_log(
+                        session_id,
+                        f"Tiếp tục quét #{tag} bằng tài khoản {target_uid} (đã tìm được {len(page_kho)} Page mới).",
+                        "info",
+                    )
+                    source_idx = 0  # acc mới: các nguồn feed được thử lại khi feed của acc này cạn
+                    catchup_left = MAX_CATCHUP_SEC
+                    switched = True
+                elif source_idx < len(HASHTAG_ALT_SOURCES):
+                    source = HASHTAG_ALT_SOURCES[source_idx]
+                    source_idx += 1
+                    append_session_log(
+                        session_id,
+                        f"#{tag} {why} — chuyển sang nguồn \"{HASHTAG_SOURCE_LABELS[source]}\" để lấy bài mới…",
+                        "info",
+                    )
+                    try:
+                        nav_channel = open_hashtag_feed_source(driver, tag, source, session_id)
+                    except Exception as exc:
+                        logger.debug(f"[Scanner] #{session_id} Không mở được nguồn {source}: {exc}")
+                        continue
+                    source_switches += 1
+                    catchup_left = SOURCE_SWITCH_CATCHUP_SEC
+                    switched = True
+                else:
+                    break
+            if switched:
+                feed_batch_base = batch_no - catchup_batches
+                acc_seen_posts.clear()
+                seen_batch_signatures.clear()
+                no_new_streak = 0
+                feed_nudges = 0
+                stagnant_scroll_streak = 0
+                use_container_scroll = False
+            # Thời gian đổi acc / đổi nguồn không tính là chạy quá lâu
+            paused_total += time.time() - switch_started
+            return switched
+
+        # 4. Quét từng hashtag (không acc nào đăng nhập được → bỏ qua)
+        for current_tag in (clean_tags if driver is not None else []):
             if stop_event.is_set():
                 stop_reason = "USER_STOPPED"
                 break
@@ -4138,35 +4466,89 @@ def run_hashtag_search_flow(
             use_container_scroll = False
             batch_started: Optional[float] = None
             batch_is_catchup = False
+            batch_paused_s = 0.0  # giây tạm dừng giữa batch (đã cộng vào paused_total)
+            batch_stalled = False  # batch không có bài mới nào (feed đứng)
+            feed_nudges = 0
+            total_nudges = 0
+            source_idx = 0  # nguồn feed thay thế kế tiếp (HASHTAG_ALT_SOURCES) trên acc hiện tại
+            source_switches = 0
+            stall_rotations = 0  # số lần đổi acc vì feed cạn (hashtag này)
+            resume_pending = False
+            resume_grace = 0
+            hb_posts = 0  # bài mới đã lướt từ lần báo gần nhất
 
             while True:
                 if batch_is_catchup and batch_started is not None:
-                    spent = time.time() - batch_started
+                    spent = max(0.0, time.time() - batch_started - batch_paused_s)
                     catchup_left -= spent
                     catchup_batches += 1
                     paused_total += spent
                     last_qualified_at += spent
+                elif batch_stalled and batch_started is not None:
+                    # Lượt feed đứng (không có bài mới để xét): không tính vào idle "không ra Page mới".
+                    # Feed đứng đã có luật dừng riêng (NO_NEW_LIMIT → cuộn lại → mở lại trang), có giới hạn.
+                    last_qualified_at += max(0.0, time.time() - batch_started - batch_paused_s)
                 batch_is_catchup = False
+                batch_stalled = False
+                batch_paused_s = 0.0
                 stopped_in_pause, paused_s = _wait_if_paused_timed(session_id, stop_event)
                 if paused_s:
                     # Thời gian tạm dừng không tính là idle / chạy quá lâu
                     paused_total += paused_s
                     last_qualified_at += paused_s
+                    resume_pending = True
                 if stopped_in_pause:
                     stop_reason = "USER_STOPPED"
                     break
+                if resume_pending and not stop_event.is_set():
+                    # Vừa tiếp tục: feed có thể đã "ngủ" → đánh thức lazy-load, không tính vài lượt đầu là hết bài
+                    resume_pending = False
+                    resume_grace = RESUME_GRACE_BATCHES
+                    no_new_streak = 0
+                    seen_batch_signatures.clear()
+                    _nudge_feed(driver, use_container_scroll, stop_event)
                 batch_started = time.time()
                 batch_no += 1
                 if stop_event.is_set():
                     stop_reason = "USER_STOPPED"
                     break
 
-                # Idle: chỉ tính theo Page mới đạt lọc đã lưu
-                if time.time() - last_qualified_at >= idle_timeout_s:
-                    stop_reason = "NO_NEW_RESULTS"
+                # Im lặng lâu (toàn tác giả đã xét / Page đã có) → báo đang chạy, tránh tưởng phiên bị treo
+                if time.time() - _LAST_LOG_AT.get(session_id, time.time()) >= HEARTBEAT_SEC:
+                    src_label = (
+                        "feed tìm kiếm"
+                        if source_idx == 0
+                        else HASHTAG_SOURCE_LABELS[HASHTAG_ALT_SOURCES[source_idx - 1]]
+                    )
+                    left = max(0, int(idle_timeout_s - (time.time() - last_qualified_at)))
                     append_session_log(
                         session_id,
-                        f"Quá {idle_timeout_s:.0f} giây không tìm thêm được Page mới phù hợp — dừng phiên.",
+                        (
+                            f"Vẫn đang lướt #{current_tag} (\"{src_label}\", tài khoản {target_uid}):"
+                            f" thêm {hb_posts} bài nhưng tác giả đều đã xét (Page đã có / trang cá nhân)"
+                            f" — chưa có Page mới"
+                            + (f", còn ~{left} giây trước khi đổi tài khoản / nguồn feed." if left else ".")
+                        ),
+                        "info",
+                    )
+                    hb_posts = 0
+
+                # Idle: chỉ tính theo Page mới đạt lọc đã lưu → đổi tài khoản / nguồn feed trước, hết cách mới dừng
+                if time.time() - last_qualified_at >= idle_timeout_s:
+                    switched = _switch_feed(current_tag, f"quá {idle_timeout_s:.0f} giây không ra Page mới")
+                    if switched is None:
+                        break
+                    if switched and not stop_event.is_set():
+                        last_qualified_at = time.time()
+                        continue
+                    stop_reason = "USER_STOPPED" if stop_event.is_set() else "NO_NEW_RESULTS"
+                    append_session_log(
+                        session_id,
+                        (
+                            f"Quá {idle_timeout_s:.0f} giây không tìm thêm được Page mới phù hợp"
+                            f" (đã đổi tài khoản {min(stall_rotations, len(rotation.accounts) - 1)} lần,"
+                            f" đổi nguồn feed {source_switches} lần) — dừng phiên."
+                        ),
                         "warn",
                     )
                     break
@@ -4194,10 +4576,47 @@ def run_hashtag_search_flow(
                     break
 
                 curr_url = driver.current_url.lower()
-                if "checkpoint" in curr_url or "login" in curr_url:
-                    stop_reason = "CHECKPOINT"
-                    error_message = "Tài khoản bị dính checkpoint hoặc mất đăng nhập Facebook"
-                    break
+                if "/checkpoint" in curr_url or not rotation.session_ok():
+                    # Mất cookie (màn "Tiếp tục với …" / trang login): đăng nhập lại như Module 3 rồi mở lại hashtag;
+                    # đăng nhập lại không được / checkpoint → đổi acc khác, hết acc thì dừng
+                    relogin_started = time.time()
+                    recovered = "/checkpoint" not in curr_url and rotation.ensure_session()
+                    if not recovered and rotation.can_rotate and rotation.rotate(
+                        "mất đăng nhập / checkpoint", mark_dead=True
+                    ):
+                        recovered = True
+                    if not recovered or rotation.driver is None:
+                        stop_reason = "CHECKPOINT"
+                        error_message = (
+                            "Tài khoản mất đăng nhập và đăng nhập lại không thành công"
+                            " (checkpoint / sai mật khẩu / 2FA) — kiểm tra ở Quản lý tài khoản"
+                        )
+                        append_session_log(session_id, error_message, "error")
+                        break
+                    driver = rotation.driver
+                    target_uid = rotation.uid
+                    nav_channel = navigate_hashtag_via_search_box(
+                        driver,
+                        current_tag,
+                        session_id,
+                        reset_home=True,
+                    )
+                    append_session_log(
+                        session_id,
+                        f"Quét tiếp #{current_tag} bằng tài khoản {target_uid} (lướt qua bài đã quét).",
+                        "info",
+                    )
+                    # Feed mới mở lại từ đầu → lướt nhanh qua bài cũ như khi đổi acc
+                    acc_seen_posts.clear()
+                    seen_batch_signatures.clear()
+                    catchup_left = MAX_CATCHUP_SEC
+                    no_new_streak = 0
+                    stagnant_scroll_streak = 0
+                    use_container_scroll = False
+                    relogin_spent = time.time() - relogin_started
+                    paused_total += relogin_spent
+                    last_qualified_at += relogin_spent
+                    batch_started = time.time()
 
                 posts = extract_hashtag_posts_from_driver(driver, current_tag)
                 # Feed search/hashtag đã lọc theo query — text DOM thường cắt "Xem thêm"
@@ -4210,6 +4629,8 @@ def run_hashtag_search_flow(
 
                 new_posts = [p for p in posts if p.get("post_url") and p["post_url"] not in posts_kho]
                 new_posts_count = len(new_posts)
+                hb_posts += new_posts_count
+                batch_stalled = new_posts_count == 0
 
                 post_keys = [p["post_url"] for p in posts if p.get("post_url")]
                 signature = frozenset(post_keys)
@@ -4226,27 +4647,66 @@ def run_hashtag_search_flow(
 
                 if new_posts_count == 0 and catching_up:
                     no_new_streak = 0
+                elif new_posts_count == 0 and resume_grace > 0:
+                    # Lượt cuộn ngay sau khi tiếp tục — chưa tính là hết bài
+                    resume_grace -= 1
                 elif new_posts_count == 0:
                     no_new_streak += 1
+                    if no_new_streak >= NO_NEW_LIMIT and feed_nudges < MAX_FEED_NUDGES:
+                        # Feed đứng ≠ hết bài: cuộn lên rồi xuống lại để FB tải tiếp, cho thêm vài lượt
+                        feed_nudges += 1
+                        total_nudges += 1
+                        append_session_log(
+                            session_id,
+                            (
+                                f"Feed #{current_tag} chưa tải thêm bài — đang cuộn lại để tải tiếp"
+                                f" (lần {feed_nudges}/{MAX_FEED_NUDGES})…"
+                            ),
+                            "info",
+                        )
+                        _nudge_feed(driver, use_container_scroll, stop_event)
+                        no_new_streak = NO_NEW_LIMIT - 2
+                        if stop_event.is_set():
+                            stop_reason = "USER_STOPPED"
+                            break
+                        continue
+                    if no_new_streak >= NO_NEW_LIMIT:
+                        # Feed đã cạn: KHÔNG mở lại feed cũ (FB trả lại đúng bài cũ) → đổi tài khoản / đổi nguồn feed
+                        switched = _switch_feed(current_tag, "đã cạn bài")
+                        if switched is None:
+                            break
+                        if switched:
+                            if stop_event.is_set():
+                                stop_reason = "USER_STOPPED"
+                                break
+                            continue
                     if no_new_streak >= NO_NEW_LIMIT:
                         stop_reason = "CYCLE_DETECTED" if seen_before else "NO_NEW_RESULTS"
                         logger.debug(
                             f"[Scanner] #{session_id} #{current_tag}: {stop_reason} sau {NO_NEW_LIMIT} batch (extract={len(posts)})"
                         )
+                        retry_parts = [
+                            f"cuộn lại {total_nudges} lần" if total_nudges else "",
+                            f"đổi nguồn feed {source_switches} lần" if source_switches else "",
+                            f"đổi tài khoản {stall_rotations} lần" if 0 < stall_rotations < len(rotation.accounts) else "",
+                        ]
+                        retry_note = ", ".join(p for p in retry_parts if p)
+                        retry_note = f" (đã {retry_note})" if retry_note else ""
                         if stop_reason == "CYCLE_DETECTED":
                             stop_msg = (
                                 f"Facebook lặp lại các bài viết #{current_tag} đã quét (trùng kết quả)"
-                                f" sau {NO_NEW_LIMIT} lần cuộn — kết thúc tìm kiếm."
+                                f" sau {NO_NEW_LIMIT} lần cuộn{retry_note} — kết thúc tìm kiếm."
                             )
                         else:
                             stop_msg = (
                                 f"Không còn bài viết mới cho #{current_tag}"
-                                f" sau {NO_NEW_LIMIT} lần cuộn — kết thúc tìm kiếm."
+                                f" sau {NO_NEW_LIMIT} lần cuộn{retry_note} — kết thúc tìm kiếm."
                             )
                         append_session_log(session_id, stop_msg, "info")
                         break
                 else:
                     no_new_streak = 0
+                    feed_nudges = 0
 
                 batch_verified_pages: List[Dict[str, Any]] = []
                 batch_skip_nomatch = 0
@@ -4259,10 +4719,29 @@ def run_hashtag_search_flow(
 
                 # Dedupe verify trong cùng batch (kể cả soft-fail)
                 batch_verify_attempted: Set[str] = set()
+                batch_known_skips = 0
                 rotate_due = False
 
                 for p in new_posts:
-                    if stop_event.is_set():
+                    # Điểm an toàn giữa 2 tác giả (tab kiểm tra đã đóng, page đã xác minh còn trong batch):
+                    # bấm Tạm dừng là treo ngay tại đây, không phải chờ hết cả batch
+                    if batch_verified_pages and is_pause_requested(session_id):
+                        # Lưu page đã xác minh của batch trước khi treo (checkpoint) — upsert, cuối batch lưu lại vô hại
+                        save_batch_pages(
+                            session_id,
+                            owner_key,
+                            batch_no,
+                            list({pg["page_key"]: pg for pg in batch_verified_pages}.values()),
+                            target_uid,
+                            "HASHTAG",
+                        )
+                    stopped_in_pause, paused_s = _wait_if_paused_timed(session_id, stop_event)
+                    if paused_s:
+                        paused_total += paused_s
+                        last_qualified_at += paused_s
+                        batch_paused_s += paused_s
+                        resume_pending = True
+                    if stopped_in_pause or stop_event.is_set():
                         stop_reason = "USER_STOPPED"
                         break
                     try:
@@ -4273,14 +4752,8 @@ def run_hashtag_search_flow(
                         stop_reason = "USER_STOPPED" if stop_event.is_set() else "DRIVER_CLOSED"
                         break
 
-                    # Idle giữa các tác giả trong batch — không chờ hết batch
+                    # Idle giữa các tác giả trong batch — không chờ hết batch; đầu vòng sau sẽ đổi acc / nguồn feed
                     if time.time() - last_qualified_at >= idle_timeout_s:
-                        stop_reason = "NO_NEW_RESULTS"
-                        append_session_log(
-                            session_id,
-                            f"Quá {idle_timeout_s:.0f} giây không tìm thêm được Page mới phù hợp — dừng phiên.",
-                            "warn",
-                        )
                         break
 
                     if target_pages is not None and len(page_kho) >= target_pages:
@@ -4352,6 +4825,20 @@ def run_hashtag_search_flow(
                     if cleaned_author in rejected_author_urls:
                         continue
 
+                    # Page đã có trong Danh sách page → bỏ ngay, không mở tab, không tính vào mục tiêu
+                    if known_page_keys and _author_keys(author_url, cleaned_author) & known_page_keys:
+                        rejected_author_urls.add(cleaned_author)
+                        if cleaned_author not in skipped_existing_authors:
+                            skipped_existing_authors.add(cleaned_author)
+                            skipped_existing += 1
+                            batch_known_skips += 1
+                            append_session_log(
+                                session_id,
+                                f"Bỏ qua \"{author_name or cleaned_author}\": đã có trong danh sách page.",
+                                "info",
+                            )
+                        continue
+
                     # Dedupe trong batch: đã thử (kể cả soft-fail) → không verify lại
                     if cleaned_author in batch_verify_attempted:
                         logger.debug(f"[Scanner] #{session_id} Verify skipped (batch attempted): {author_name}")
@@ -4361,6 +4848,14 @@ def run_hashtag_search_flow(
                     cached = _cache_lookup(author_verify_cache, author_url) or _cache_lookup(
                         author_verify_cache, cleaned_author
                     )
+                    if cached is None:
+                        # Đã kiểm tra ở phiên trước (bộ nhớ giữa các phiên / kho Page) → không mở tab lại
+                        cached = _verify_cache.load(author_url, owner_key) or _verify_cache.load(
+                            cleaned_author, owner_key
+                        )
+                        if cached is not None:
+                            persisted_hits += 1
+                            _cache_store(author_verify_cache, author_url, cached)
                     if cached is not None:
                         logger.debug(
                             f"[Scanner] #{session_id} Verify cache hit: {author_name} key={author_verify_cache_key(author_url) or cleaned_author!r}"
@@ -4412,6 +4907,9 @@ def run_hashtag_search_flow(
                                 stop_event=stop_event,
                                 min_followers=min_followers,
                             )
+                        # Nhớ kết quả dứt khoát (Page / trang cá nhân) cho các phiên sau
+                        if not stop_event.is_set():
+                            _verify_cache.store(cleaned_author, verified)
 
                     if stop_event.is_set():
                         stop_reason = "USER_STOPPED"
@@ -4440,7 +4938,8 @@ def run_hashtag_search_flow(
                         )
                         append_session_log(
                             session_id,
-                            f"Bỏ qua «{author_name or cleaned_author}»: là trang cá nhân, không phải Fanpage.",
+                            f"Bỏ qua \"{author_name or cleaned_author}\": là trang cá nhân, không phải Fanpage."
+                            f"{_reuse_note(verified)}",
                             "info",
                         )
                         continue
@@ -4463,7 +4962,7 @@ def run_hashtag_search_flow(
                         }.get(soft_reason, "không tải được nội dung trang")
                         append_session_log(
                             session_id,
-                            f"Không đọc được «{author_name or cleaned_author}»: {reason_vi}.",
+                            f"Không đọc được \"{author_name or cleaned_author}\": {reason_vi}.",
                             "warn",
                         )
                         candidates.pop(cand_key, None)
@@ -4502,7 +5001,8 @@ def run_hashtag_search_flow(
                         fl_desc = f"{int(fl_count):,} người theo dõi" if fl_count is not None else "chưa rõ lượt theo dõi"
                         append_session_log(
                             session_id,
-                            f"Bỏ qua «{verified.get('page_name') or author_name}»: {fl_desc} (dưới mức tối thiểu {min_followers:,}).",
+                            f"Bỏ qua \"{verified.get('page_name') or author_name}\": {fl_desc} (dưới mức tối thiểu {min_followers:,})."
+                            f"{_reuse_note(verified)}",
                             "info",
                         )
                         # Đã xác minh nhưng không đạt lọc — không mở lại cùng URL trong phiên
@@ -4510,6 +5010,20 @@ def run_hashtag_search_flow(
                         continue
 
                     page_key = verified["page_key"]
+                    if known_page_keys and page_key in known_page_keys and page_key not in page_kho:
+                        # Link tác giả khác dạng khoá đã lưu (vd /ten-page ↔ id) — chỉ biết sau khi mở tab
+                        rejected_author_urls.add(cleaned_author)
+                        known_page_keys.update(_author_keys(author_url, cleaned_author))
+                        candidates.pop(cand_key, None)
+                        if cleaned_author not in skipped_existing_authors:
+                            skipped_existing_authors.add(cleaned_author)
+                            skipped_existing += 1
+                            append_session_log(
+                                session_id,
+                                f"Bỏ qua \"{verified.get('page_name') or author_name}\": đã có trong danh sách page.",
+                                "info",
+                            )
+                        continue
                     candidates[cand_key]["verified_page_key"] = page_key
                     candidates[cand_key]["verify_status"] = "VERIFIED"
 
@@ -4566,7 +5080,7 @@ def run_hashtag_search_flow(
                     )
                     append_session_log(
                         session_id,
-                        f"Đã lưu Page «{entry.get('page_name')}» · {fl_ok}.",
+                        f"Đã lưu Page \"{entry.get('page_name')}\" · {fl_ok}.{_reuse_note(verified)}",
                         "success",
                     )
                     if is_new_qualified:
@@ -4588,6 +5102,9 @@ def run_hashtag_search_flow(
                     )
 
                 batch_is_catchup = catching_up and not batch_verify_attempted
+                # Batch chỉ gặp Page đã có (không mở tab nào): lướt qua nhanh, không tính vào idle "không có Page mới"
+                if batch_known_skips and not batch_verify_attempted and not batch_is_catchup:
+                    batch_stalled = True
 
                 if stop_reason in ("TARGET_REACHED", "USER_STOPPED", "DRIVER_CLOSED") or stop_event.is_set():
                     if stop_event.is_set() or stop_reason == "DRIVER_CLOSED":
@@ -4611,7 +5128,8 @@ def run_hashtag_search_flow(
                             total_sponsored = 0, batches_count = %s, duration_seconds = %s,
                             total_posts_scanned = %s, total_posts_matched = %s,
                             total_authors_seen = %s, total_pages_relevant = %s,
-                            total_pages_review = %s, total_pages_excluded = %s
+                            total_pages_review = %s, total_pages_excluded = %s,
+                            total_skipped_existing = %s
                         WHERE id = %s
                         """,
                         (
@@ -4625,6 +5143,7 @@ def run_hashtag_search_flow(
                             rel_count,
                             rev_count,
                             exc_count,
+                            skipped_existing,
                             session_id,
                         ),
                     )
@@ -4635,8 +5154,19 @@ def run_hashtag_search_flow(
                     stop_reason = "TARGET_REACHED"
                     break
 
-                if batch_no - catchup_batches >= MAX_SCROLL_BATCHES:
+                if batch_no - catchup_batches - feed_batch_base >= MAX_SCROLL_BATCHES:
+                    # Feed này đã cuộn rất sâu → thử tài khoản / nguồn khác trước khi dừng
+                    switched = _switch_feed(current_tag, f"đã cuộn {MAX_SCROLL_BATCHES} lượt")
+                    if switched is None:
+                        break
+                    if switched and not stop_event.is_set():
+                        continue
                     stop_reason = "MAX_SCROLLS"
+                    append_session_log(
+                        session_id,
+                        f"Đã cuộn tối đa {MAX_SCROLL_BATCHES} lượt trên mọi tài khoản / nguồn feed của #{current_tag} — dừng.",
+                        "warn",
+                    )
                     break
 
                 # Đủ page trên acc hiện tại mà phiên còn thiếu mục tiêu → đổi acc, quét tiếp hashtag này
@@ -4776,6 +5306,41 @@ def run_hashtag_search_flow(
         except Exception as exc:
             logger.warning(f"[Scanner] Không lưu được trạng thái xoay acc phiên #{session_id}: {exc}")
 
+        try:
+            db.execute(
+                "UPDATE page_scan_sessions SET total_skipped_existing = %s WHERE id = %s",
+                (skipped_existing, session_id),
+            )
+        except Exception as exc:
+            logger.warning(f"[Scanner] Không lưu được số Page đã có phiên #{session_id}: {exc}")
+        if skipped_existing:
+            append_session_log(
+                session_id,
+                f"Đã bỏ qua {skipped_existing} Page đã có trong danh sách page (không tính vào mục tiêu).",
+                "info",
+            )
+            new_found = len(page_kho)
+            if (
+                (target_pages is None or new_found < target_pages)
+                and skipped_existing >= 10
+                and skipped_existing >= 3 * max(1, new_found)
+            ):
+                tags_txt = ", ".join(f"#{t}" for t in clean_tags)
+                append_session_log(
+                    session_id,
+                    (
+                        f"{tags_txt} gần như đã quét hết: trong {skipped_existing + new_found} Page gặp được"
+                        f" thì {skipped_existing} Page đã có sẵn, chỉ {new_found} Page mới."
+                        f" Nên thử hashtag khác / liên quan, hoặc thêm tài khoản để có feed khác."
+                    ),
+                    "warn",
+                )
+        if persisted_hits:
+            append_session_log(
+                session_id,
+                f"Dùng lại kết quả kiểm tra của {persisted_hits} tác giả từ các phiên trước (không phải mở lại trang).",
+                "info",
+            )
         # Nhả trước khi ghi DB kết thúc; không có khóa thì không đóng Chrome của phiên khác
         rotation.release(stop_reason, keep_browser=keep_browser)
 
@@ -4828,6 +5393,7 @@ def start_hashtag_search_background(
     account_uids: Optional[List[str]] = None,
     rotate_every: int = 0,
     pages_on_acc_start: int = 0,
+    skip_existing: bool = True,
 ) -> int:
     """
     Khởi động phiên tìm kiếm Fanpage theo Hashtag trong background daemon thread.
@@ -4873,6 +5439,7 @@ def start_hashtag_search_background(
             "keep_browser": keep_browser,
             "account_uids": account_uids or [target_uid],
             "rotate_every": rotate_every,
+            "skip_existing": bool(skip_existing),
         },
         campaign_id=campaign_id,
     )
@@ -4964,6 +5531,7 @@ def start_hashtag_search_background(
             "account_uids": account_uids,
             "rotate_every": rotate_every,
             "pages_on_acc_start": pages_on_acc_start,
+            "skip_existing": bool(skip_existing),
         },
         daemon=True,
         name=f"page_hashtag_worker_{session_id}",

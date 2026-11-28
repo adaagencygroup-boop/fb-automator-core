@@ -1837,7 +1837,7 @@ def run_page_detail_flow(
                 # Chỉ page MỚI mới bị bỏ qua khi dưới ngưỡng; page đã có trong DB vẫn quét tiếp để cập nhật dữ liệu
                 skipped += 1
                 log(
-                    f"Bỏ qua «{detail.get('page_name') or page_url}»: chỉ có {detail['follower_count']:,} người theo dõi"
+                    f"Bỏ qua \"{detail.get('page_name') or page_url}\": chỉ có {detail['follower_count']:,} người theo dõi"
                     f" (dưới mức tối thiểu {min_followers:,}).",
                     "info",
                 )
@@ -1874,7 +1874,7 @@ def run_page_detail_flow(
                 fl_display = detail.get("follower_text") or "chưa rõ lượt theo dõi"
                 log(
                     f"{'Đã cập nhật' if page_key in existing_keys else 'Quét xong'}"
-                    f" «{detail.get('page_name') or page_url}»"
+                    f" \"{detail.get('page_name') or page_url}\""
                     f" · {fl_display}"
                     f" · {' · '.join(found) if found else 'không có thông tin liên hệ công khai'}.",
                     "success",

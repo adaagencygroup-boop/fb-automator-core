@@ -15,6 +15,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 from core.database.connection import db
 from .browser_session import (
     AccountBusyError,
+    AccountLoginError,
     AccountRotation,
     bump_account_usage,
     get_account_usage_today,
@@ -782,7 +783,7 @@ def fill_missing_captions(
     page_label = (exclude_names[0] if exclude_names else "") or page_key
     append_session_log(
         session_id,
-        f"«{page_label}»: có {len(todo)} video/reel thiếu nội dung — đang mở từng bài để đọc đầy đủ…",
+        f"\"{page_label}\": có {len(todo)} video/reel thiếu nội dung — đang mở từng bài để đọc đầy đủ…",
         "info",
     )
     for i, row in enumerate(todo):
@@ -806,7 +807,7 @@ def fill_missing_captions(
             result["updated"] += 1
             append_session_log(
                 session_id,
-                f"«{page_label}» [{i + 1}/{len(todo)}]: đã cập nhật nội dung đầy đủ ({len(caption)} ký tự).",
+                f"\"{page_label}\" [{i + 1}/{len(todo)}]: đã cập nhật nội dung đầy đủ ({len(caption)} ký tự).",
                 "success",
             )
         else:
@@ -817,7 +818,7 @@ def fill_missing_captions(
             )
             append_session_log(
                 session_id,
-                f"«{page_label}» [{i + 1}/{len(todo)}]: không đọc thêm được nội dung bài viết.",
+                f"\"{page_label}\" [{i + 1}/{len(todo)}]: không đọc thêm được nội dung bài viết.",
                 "warn",
             )
         if i < len(todo) - 1 and sleep_page_delay(random.uniform(1.5, 3.0), stop_event):
@@ -918,6 +919,8 @@ def run_post_scan_flow(
         headless=headless,
         allow_direct_fallback=allow_direct_fallback,
         log=lambda message, level="info": append_session_log(session_id, message, level),
+        # Mở Chrome xong phải đăng nhập thật (mất cookie → tự đăng nhập lại bằng mật khẩu + 2FA)
+        require_login=True,
     )
 
     def _quota_left() -> int:
@@ -929,12 +932,16 @@ def run_post_scan_flow(
         try:
             driver = rotation.open()
         except RuntimeError as lock_err:
-            stop_reason = "CHECKPOINT"
-            error_message = str(lock_err)
-            finalize_scan_session(
-                session_id, "PARTIAL", stop_reason, 0, 0, 0, 0, 0, 0, error_message
-            )
-            return {"session_id": session_id, "stop_reason": stop_reason, "count": 0}
+            # Acc đầu không đăng nhập được → thử acc khác trong danh sách
+            if isinstance(lock_err, AccountLoginError) and rotation.rotate("chưa đăng nhập được", mark_dead=True):
+                driver = rotation.driver
+            else:
+                stop_reason = "CHECKPOINT"
+                error_message = str(lock_err)
+                finalize_scan_session(
+                    session_id, "PARTIAL", stop_reason, 0, 0, 0, 0, 0, 0, error_message
+                )
+                return {"session_id": session_id, "stop_reason": stop_reason, "count": 0}
 
         append_session_log(
             session_id,
@@ -976,13 +983,14 @@ def run_post_scan_flow(
             page_label = page_name or page_key
             append_session_log(
                 session_id,
-                f"[{idx + 1}/{len(page_keys)}] Đang mở Page «{page_label}» (tài khoản {rotation.uid}).",
+                f"[{idx + 1}/{len(page_keys)}] Đang mở Page \"{page_label}\" (tài khoản {rotation.uid}).",
                 "info",
             )
 
             # Mở Page; gặp checkpoint → đảo acc và mở lại (tối đa số acc)
             soft_failed = False
-            for _attempt in range(len(rotation.accounts)):
+            relogged = False
+            for _attempt in range(len(rotation.accounts) + 1):
                 try:
                     driver.get(page_url)
                     time.sleep(2.0)
@@ -990,13 +998,24 @@ def run_post_scan_flow(
                     logger.debug(f"[POST_SCAN] #{session_id} Soft-fail open {page_key}: {exc}")
                     append_session_log(
                         session_id,
-                        f"Không mở được «{page_label}»: lỗi kết nối hoặc không tải được trang.",
+                        f"Không mở được \"{page_label}\": lỗi kết nối hoặc không tải được trang.",
                         "warn",
                     )
                     soft_failed = True
                     break
                 if not _is_checkpoint_url(driver):
-                    break
+                    if rotation.session_ok():
+                        break
+                    # Mất cookie / bị đăng xuất (Page công khai vẫn hiện nhưng thiếu bài) → đăng nhập lại 1 lần
+                    if not relogged:
+                        relogged = True
+                        if rotation.ensure_session(page_url):
+                            break
+                    append_session_log(
+                        session_id,
+                        f"Tài khoản {rotation.uid} mất đăng nhập và đăng nhập lại không thành công.",
+                        "error",
+                    )
                 if rotate_on_checkpoint and rotation.rotate("gặp xác minh/đăng xuất", mark_dead=True):
                     driver = rotation.driver
                     pages_quota_left = _quota_left()
@@ -1089,7 +1108,7 @@ def run_post_scan_flow(
                     )
                     append_session_log(
                         session_id,
-                        f"«{page_label}»: lưu thêm +{len(new_items):,} bài viết mới (tổng Page: {page_got:,}).",
+                        f"\"{page_label}\": lưu thêm +{len(new_items):,} bài viết mới (tổng Page: {page_got:,}).",
                         "success",
                     )
                 elif fresh_known:
@@ -1103,7 +1122,7 @@ def run_post_scan_flow(
                         known_logged = known_passed
                         append_session_log(
                             session_id,
-                            f"«{page_label}»: đã lướt qua {known_passed:,} bài có sẵn trong kho — tiếp tục tìm bài mới…",
+                            f"\"{page_label}\": đã lướt qua {known_passed:,} bài có sẵn trong kho — tiếp tục tìm bài mới…",
                             "info",
                         )
                 else:
@@ -1112,14 +1131,14 @@ def run_post_scan_flow(
                 if time.time() - last_new_at >= idle_timeout_s:
                     append_session_log(
                         session_id,
-                        f"Xong «{page_label}»: thu được {page_got:,} bài viết mới (không còn bài mới).",
+                        f"Xong \"{page_label}\": thu được {page_got:,} bài viết mới (không còn bài mới).",
                         "info",
                     )
                     break
                 if stagnant >= 8:
                     append_session_log(
                         session_id,
-                        f"Xong «{page_label}»: thu được {page_got:,} bài viết mới (đã quét hết danh sách hiển thị).",
+                        f"Xong \"{page_label}\": thu được {page_got:,} bài viết mới (đã quét hết danh sách hiển thị).",
                         "info",
                     )
                     break
@@ -1149,7 +1168,7 @@ def run_post_scan_flow(
                 if cap["todo"]:
                     append_session_log(
                         session_id,
-                        f"«{page_label}»: đã bổ sung nội dung video/reel cho {cap['updated']}/{cap['todo']} bài.",
+                        f"\"{page_label}\": đã bổ sung nội dung video/reel cho {cap['updated']}/{cap['todo']} bài.",
                         "success" if cap["updated"] else "warn",
                     )
                 if cap["stopped"]:
@@ -1157,7 +1176,7 @@ def run_post_scan_flow(
                 elif cap["checkpoint"]:
                     append_session_log(
                         session_id,
-                        f"«{page_label}»: tài khoản gặp yêu cầu xác minh hoặc bị đăng xuất khi mở video/reel.",
+                        f"\"{page_label}\": tài khoản gặp yêu cầu xác minh hoặc bị đăng xuất khi mở video/reel.",
                         "error",
                     )
                     if rotate_on_checkpoint and rotation.rotate("gặp xác minh/đăng xuất", mark_dead=True):

@@ -8,11 +8,13 @@ import React, { useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { Folder, Search, PlusCircle, X, Save, Palette, Loader2 } from "lucide-react";
 import { toast } from "@/lib/toast";
-import { savePagesToList } from "../service";
+import { savePagesToList, saveFollowersToList, getFollowerMemberships, getPageMemberships } from "../service";
+import { MoveConflictModal } from "@/modules/module_13_profile_scan/profile-list/CategoryModals";
 import { usePageLists } from "./usePageLists";
 import { useActionLock } from "./useActionLock";
 import { CATEGORY_COLORS } from "@/modules/module_10_group_scan/member-list/_components/CreateCategoryModal";
 import { pageListColor } from "./pageListColor";
+import { askConfirm } from "./askConfirm";
 
 export default function SavePageListModal({
   isOpen,
@@ -21,14 +23,25 @@ export default function SavePageListModal({
   sourceCategoryId = null,
   sourceCategoryName = "",
   onSaved,
+  kind = "page", // "follower" → pageKeys là id follower, lưu vào danh mục follower
+  itemNames = null, // { [id]: tên } — hiện tên trong cảnh báo trùng danh mục
 }) {
+  const isFollower = kind === "follower";
+  const noun = isFollower ? "follower" : "page";
+  // Danh mục đang chứa các mục này → [{ id, name, color, ids }] (page: page_key, follower: id)
+  const loadMemberships = async (keys) =>
+    (await (isFollower ? getFollowerMemberships(keys) : getPageMemberships(keys))).map((r) => ({
+      ...r,
+      ids: (isFollower ? r.follower_ids : r.page_keys) || [],
+    }));
+  const nounTitle = isFollower ? "Follower" : "Page";
   const [mounted, setMounted] = useState(false);
   useEffect(() => {
     setMounted(true);
   }, []);
 
   const isMove = sourceCategoryId != null;
-  const { lists: categories, loading: loadingCats } = usePageLists({ enabled: isOpen });
+  const { lists: categories, loading: loadingCats } = usePageLists({ enabled: isOpen, kind });
   const selectableCategories = useMemo(
     () => (isMove ? categories.filter((c) => c.id !== sourceCategoryId) : categories),
     [categories, isMove, sourceCategoryId],
@@ -39,6 +52,26 @@ export default function SavePageListModal({
   const [showNew, setShowNew] = useState(false); // ô tạo danh mục mới: ẩn, bấm tiêu đề mới hiện
   const [newColor, setNewColor] = useState(CATEGORY_COLORS[0]);
   const [saving, guardSave, savingApi] = useActionLock();
+  const [conflict, setConflict] = useState(null); // follower đã nằm ở danh mục khác → chờ xác nhận
+  // Danh mục nào đang chứa bao nhiêu mục trong lô này → hiện "Đã có x/n" ngay trên thẻ danh mục
+  const [dupByCat, setDupByCat] = useState({});
+  const pageKeysSig = pageKeys.join(",");
+  useEffect(() => {
+    if (!isOpen || !pageKeys.length) {
+      setDupByCat({});
+      return undefined;
+    }
+    let alive = true;
+    loadMemberships(pageKeys)
+      .then((rows) => {
+        if (alive) setDupByCat(Object.fromEntries(rows.map((r) => [r.id, r.ids.length])));
+      })
+      .catch(() => alive && setDupByCat({}));
+    return () => {
+      alive = false;
+    };
+  }, [isOpen, isFollower, pageKeysSig]); // eslint-disable-line react-hooks/exhaustive-deps
+  const isFull = (id) => pageKeys.length > 0 && (dupByCat[id] || 0) >= pageKeys.length;
 
   // Mỗi lần mở: làm sạch ô nhập
   useEffect(() => {
@@ -47,6 +80,7 @@ export default function SavePageListModal({
     setNewCatName("");
     setSelectedId(null);
     setShowNew(false);
+    setConflict(null);
   }, [isOpen]);
 
   // Mặc định chọn danh mục đích đầu tiên (mới dùng gần nhất); nếu đang chuyển mà chưa có danh mục khác thì mở sẵn ô tạo mới
@@ -57,19 +91,21 @@ export default function SavePageListModal({
       if (!loadingCats && isMove) setShowNew(true);
       return;
     }
+    // Ưu tiên danh mục chưa chứa đủ các follower này (tránh mặc định chọn trúng danh mục trùng)
+    const fallback = selectableCategories.find((c) => !isFull(c.id)) || selectableCategories[0];
     setSelectedId((cur) =>
-      cur != null && selectableCategories.some((c) => c.id === cur) ? cur : selectableCategories[0].id,
+      cur != null && selectableCategories.some((c) => c.id === cur) && !isFull(cur) ? cur : fallback.id,
     );
-  }, [isOpen, selectableCategories, loadingCats, isMove]);
+  }, [isOpen, selectableCategories, loadingCats, isMove, dupByCat]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (!isOpen) return undefined;
     const onKey = (e) => {
-      if (e.key === "Escape" && !saving) onClose();
+      if (e.key === "Escape" && !saving && !conflict) onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [isOpen, saving, onClose]);
+  }, [isOpen, saving, onClose, conflict]);
 
   const filteredCategories = useMemo(() => {
     const q = searchQuery.toLowerCase().trim();
@@ -83,7 +119,7 @@ export default function SavePageListModal({
 
   const handleConfirmSave = () => {
     if (!pageKeys.length) {
-      toast.warning(isMove ? "Không có page nào để chuyển danh mục!" : "Không có page nào để lưu vào danh mục!", {
+      toast.warning(isMove ? `Không có ${noun} nào để chuyển danh mục!` : `Không có ${noun} nào để lưu vào danh mục!`, {
         key: "m11-save-list",
       });
       return;
@@ -92,28 +128,75 @@ export default function SavePageListModal({
       toast.warning("Vui lòng chọn hoặc nhập tên danh mục!", { key: "m11-save-list" });
       return;
     }
+    const target = typedName
+      ? { categoryName: typedName, sourceCategoryId, color: newColor }
+      : { categoryId: selectedId, sourceCategoryId };
     return (async () => {
       try {
-        const res = await savePagesToList(
-          typedName
-            ? { categoryName: typedName, sourceCategoryId, pageKeys, color: newColor }
-            : { categoryId: selectedId, sourceCategoryId, pageKeys },
-        );
-        toast.success(
-          res?.message || (isMove ? "Đã chuyển page sang danh mục mới." : "Đã lưu page vào danh mục."),
-          { key: "m11-save-list" },
-        );
-        onSaved?.(res);
-        onClose();
+        {
+          // Mục đã nằm trong danh mục khác (ngoài danh mục đích & danh mục đang xem) → cảnh báo trước khi lưu
+          const targetCat = typedName
+            ? categories.find((c) => (c.name || "").trim().toLowerCase() === typedName.toLowerCase())
+            : categories.find((c) => c.id === selectedId);
+          const rows = await loadMemberships(pageKeys);
+          const inTarget = rows.find((r) => targetCat && r.id === targetCat.id)?.ids || [];
+          const others = rows
+            .filter((r) => !(targetCat && r.id === targetCat.id) && r.id !== sourceCategoryId)
+            .map((r) => ({ id: r.id, name: r.name, color: pageListColor(r), count: r.ids.length, ids: r.ids }));
+          const targetName = targetCat?.name || typedName;
+          if (inTarget.length >= pageKeys.length) {
+            toast.warning(
+              `Tất cả ${pageKeys.length.toLocaleString("vi-VN")} ${noun} đã có trong danh mục "${targetName}" — chọn danh mục khác.`,
+              { key: "m11-save-list" },
+            );
+            return;
+          }
+          if (others.length) {
+            const taken = new Set([...inTarget, ...others.flatMap((r) => r.ids)]);
+            const names = itemNames
+              ? [...taken].map((id) => itemNames[id]).filter(Boolean)
+              : [];
+            setConflict({
+              target,
+              targetName: targetCat?.name || typedName,
+              info: { others, inTarget: inTarget.length, names, total: taken.size },
+            });
+            return;
+          }
+          if (inTarget.length) {
+            const rest = pageKeys.length - inTarget.length;
+            const ok = await askConfirm({
+              title: `${nounTitle} đã có trong danh mục`,
+              description: `${inTarget.length.toLocaleString("vi-VN")} ${noun} đã có sẵn trong "${targetName}" sẽ được bỏ qua. Lưu ${rest.toLocaleString("vi-VN")} ${noun} còn lại?`,
+              confirmText: `Lưu ${rest.toLocaleString("vi-VN")} ${noun}`,
+              cancelText: "Quay lại",
+            });
+            if (!ok) return;
+          }
+        }
+        await doSave(target, false);
       } catch (err) {
         console.error(err);
         toast.error(
-          err?.message || (isMove ? "Lỗi khi chuyển danh mục page!" : "Lỗi khi lưu danh sách page!"),
+          err?.message || (isMove ? `Lỗi khi chuyển danh mục ${noun}!` : `Lỗi khi lưu danh sách ${noun}!`),
           { key: "m11-save-list" },
         );
       }
     })();
   };
+
+  async function doSave(target, exclusive) {
+    const res = isFollower
+      ? await saveFollowersToList({ ...target, followerIds: pageKeys, exclusive })
+      : await savePagesToList({ ...target, pageKeys, exclusive });
+    toast.success(
+      res?.message || (isMove ? `Đã chuyển ${noun} sang danh mục mới.` : `Đã lưu ${noun} vào danh mục.`),
+      { key: "m11-save-list" },
+    );
+    onSaved?.(res);
+    setConflict(null);
+    onClose();
+  }
 
   if (!isOpen || !mounted) return null;
 
@@ -133,23 +216,23 @@ export default function SavePageListModal({
             </div>
             <div className="flex flex-col">
               <h3 className="text-base font-bold text-[#0F172A]">
-                {isMove ? "Chuyển danh mục Page" : "Lưu vào danh sách page chung"}
+                {isMove ? `Chuyển danh mục ${nounTitle}` : isFollower ? "Lưu follower vào danh mục" : "Lưu vào danh sách page chung"}
               </h3>
               <span className="text-[11px] text-slate-500">
                 {isMove ? (
                   <>
-                    Chuyển <b className="font-semibold text-slate-800">{pageKeys.length.toLocaleString("vi-VN")}</b> page
+                    Chuyển <b className="font-semibold text-slate-800">{pageKeys.length.toLocaleString("vi-VN")}</b> {noun}
                     {sourceCategoryName ? (
                       <>
                         {" "}
-                        từ <b className="font-semibold text-slate-800">«{sourceCategoryName}»</b>
+                        từ <b className="font-semibold text-slate-800">"{sourceCategoryName}"</b>
                       </>
                     ) : null}{" "}
                     sang danh mục khác
                   </>
                 ) : (
                   <>
-                    Sẽ lưu <b className="font-semibold text-slate-800">{pageKeys.length.toLocaleString("vi-VN")}</b> page
+                    Sẽ lưu <b className="font-semibold text-slate-800">{pageKeys.length.toLocaleString("vi-VN")}</b> {noun}
                   </>
                 )}
               </span>
@@ -172,7 +255,7 @@ export default function SavePageListModal({
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Tìm kiếm danh mục page..."
+            placeholder={`Tìm kiếm danh mục ${noun}...`}
             className="w-full h-11 pl-10 pr-4 rounded-xl border border-slate-300 bg-white text-xs text-[#0F172A] placeholder:text-slate-400 focus:outline-none focus:border-[#2563EB] transition-colors"
           />
         </div>
@@ -203,17 +286,26 @@ export default function SavePageListModal({
             ) : (
               filteredCategories.map((cat) => {
                 const isSelected = selectedId === cat.id && !typedName;
+                const dup = dupByCat[cat.id] || 0;
+                const full = isFull(cat.id);
                 return (
                   <div
                     key={cat.id}
                     onClick={() => {
+                      if (full) {
+                        toast.warning(`Tất cả ${noun} đã chọn đã có trong "${cat.name}".`, { key: "m11-save-list" });
+                        return;
+                      }
                       setSelectedId(cat.id);
                       setNewCatName("");
                     }}
-                    className={`p-3.5 rounded-xl border transition-all flex items-start gap-3 cursor-pointer ${
-                      isSelected
-                        ? "border-[#2563EB] bg-[#EFF6FF]/60 shadow-xs"
-                        : "border-slate-200 bg-white hover:border-slate-300"
+                    title={full ? `Đã có đủ ${pageKeys.length} ${noun} trong danh mục này` : undefined}
+                    className={`p-3.5 rounded-xl border transition-all flex items-start gap-3 ${
+                      full
+                        ? "cursor-not-allowed border-slate-200 bg-slate-50 opacity-60"
+                        : isSelected
+                          ? "cursor-pointer border-[#2563EB] bg-[#EFF6FF]/60 shadow-xs"
+                          : "cursor-pointer border-slate-200 bg-white hover:border-slate-300"
                     }`}
                   >
                     {/* Custom Radio Button */}
@@ -234,8 +326,13 @@ export default function SavePageListModal({
                       </span>
                       <span className="text-[11px] text-slate-500 mt-1">
                         Hiện có:{" "}
-                        <b className="font-bold text-slate-800">{(cat.page_count ?? 0).toLocaleString("vi-VN")}</b> page
+                        <b className="font-bold text-slate-800">{(cat.item_count ?? cat.page_count ?? 0).toLocaleString("vi-VN")}</b> {noun}
                       </span>
+                      {dup > 0 && (
+                        <span className="mt-1 inline-flex w-fit items-center rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-700">
+                          {full ? `Đã có đủ ${dup}/${pageKeys.length}` : `Đã có ${dup}/${pageKeys.length} ${noun} đang chọn`}
+                        </span>
+                      )}
                     </div>
                   </div>
                 );
@@ -269,7 +366,7 @@ export default function SavePageListModal({
               value={newCatName}
               maxLength={255}
               onChange={(e) => setNewCatName(e.target.value)}
-              placeholder="Nhập tên danh mục mới... (VD: Page Mỹ Phẩm Hà Nội 2026)"
+              placeholder={isFollower ? "Nhập tên danh mục mới... (VD: Khách nữ Hà Nội)" : "Nhập tên danh mục mới... (VD: Page Mỹ Phẩm Hà Nội 2026)"}
               className="w-full h-10 px-3.5 pr-10 rounded-xl border border-slate-300 bg-white text-xs text-[#0F172A] placeholder:text-slate-400 focus:outline-none focus:border-[#2563EB] transition-colors"
               onKeyDown={(e) => e.key === "Enter" && canSave && guardSave(handleConfirmSave)}
             />
@@ -316,6 +413,16 @@ export default function SavePageListModal({
           </button>
         </div>
       </div>
+      {conflict && (
+        <MoveConflictModal
+          noun={noun}
+          conflict={conflict.info}
+          target={conflict.targetName}
+          count={pageKeys.length}
+          onConfirm={(exclusive) => doSave(conflict.target, exclusive)}
+          onClose={() => setConflict(null)}
+        />
+      )}
     </div>,
     document.body,
   );

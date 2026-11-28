@@ -10,6 +10,7 @@ import {
   ListChecks,
   SlidersHorizontal,
   Eye,
+  FolderInput,
 } from "lucide-react";
 import Link from "next/link";
 import { toast } from "@/lib/toast";
@@ -29,7 +30,7 @@ import {
   resumeScanSession,
   getScanSessionDetail,
 } from "../service";
-import { LiveLogConsole, Pager, nowStamp, LIVE_STATUSES, parseJsonField, runDelete, notifyExportResult } from "../_shared";
+import { LiveLogConsole, Pager, nowStamp, LIVE_STATUSES, parseJsonField, runDelete } from "../_shared";
 import { SelectAccountsModal, SelectPagesModal, isAccountUsable } from "../shared/SelectPagesModal";
 import {
   loadSavedAccountUids,
@@ -39,10 +40,11 @@ import {
 import { ScanActionButtons } from "../shared/ScanActionButtons";
 import { clearScanState, fetchSavedSessions, loadScanState, saveScanState } from "../shared/scanStateStorage";
 import { useActionLock } from "../shared/useActionLock";
-import { saveCsvContent } from "../shared/saveFile.mjs";
+import ExportFileModal from "../shared/ExportFileModal";
+import SavePageListModal from "../shared/SavePageListModal";
 
 const DONE_STATUSES = ["COMPLETED", "PARTIAL", "STOPPED", "FAILED"];
-const PAGE_SIZE = 10;
+const PAGE_SIZE_OPTIONS = [10, 20, 50, 100];
 
 function StepperBox({ value, onChange, min = 1, max = 5000, step = 1, disabled }) {
   return (
@@ -92,21 +94,8 @@ function SelectedBadge({ count, unit, emptyText }) {
   );
 }
 
-function exportFollowersCsv(rows, filename) {
-  const headers = ["STT", "Họ và tên", "UID / Key", "Profile", "Avatar", "Page"];
-  const body = rows.map((u, i) => [
-    i + 1,
-    u.name || "",
-    u.uid || "",
-    u.profile_url || "",
-    u.avatar_url || "",
-    u.page_name || u.page_key || "",
-  ]);
-  const csv = [headers, ...body]
-    .map((r) => r.map((v) => `"${String(v).replace(/"/g, '""')}"`).join(","))
-    .join("\n");
-  return saveCsvContent(csv, filename);
-}
+/** Mục "Tất cả page" ở cột trái: bảng hiện follower của mọi page trong phiên */
+const ALL_PAGES = "__all_pages__";
 
 function mapFollowerRow(row, idx = 0) {
   const key = row.follower_key || "";
@@ -182,9 +171,6 @@ export default function PageScannerFollowers() {
   // Khoá nút trong lúc xử lý: bấm liên tục chỉ chạy 1 lần, không bắn ra nhiều thông báo / yêu cầu
   const [isToggling, guardToggle] = useActionLock();
   const [isPausing, guardPause] = useActionLock();
-  const [isExportingAll, guardExportAll] = useActionLock();
-  const [isExportingPage, guardExportPage] = useActionLock();
-  const [isExportingSelected, guardExportSelected] = useActionLock();
   const [isDeleting, guardDelete] = useActionLock();
   const restoreSeqRef = useRef(0); // tăng khi bắt đầu / quét mới / rời trang → bỏ kết quả khôi phục về muộn
 
@@ -194,7 +180,9 @@ export default function PageScannerFollowers() {
   const [leftSearch, setLeftSearch] = useState("");
   const [rightSearch, setRightSearch] = useState("");
   const [selectedRowIds, setSelectedRowIds] = useState([]);
+  const [saveListIds, setSaveListIds] = useState(null); // != null → mở modal lưu follower vào danh mục
   const [tablePage, setTablePage] = useState(1);
+  const [pageSize, setPageSize] = useState(PAGE_SIZE_OPTIONS[0]);
   const [sortBy, setSortBy] = useState("NEWEST");
   const [updatedAt, setUpdatedAt] = useState("");
   const scanPageKeysRef = useRef([]);
@@ -255,12 +243,16 @@ export default function PageScannerFollowers() {
       const keys = pageKeys?.length ? pageKeys : scanPageKeysRef.current;
       if (!sid && !keys.length) return;
       try {
-        const fl = await getPageFollowers({
-          session_id: sid || undefined,
-          page: 1,
-          page_size: 200,
-        });
-        const items = (fl.items || []).map(mapFollowerRow);
+        const raw = [];
+        let total = 0;
+        for (let p = 1; p <= 100; p += 1) {
+          const fl = await getPageFollowers({ session_id: sid || undefined, page: p, page_size: 1000 });
+          const chunk = fl.items || [];
+          total = Number(fl.total) || 0;
+          raw.push(...chunk);
+          if (chunk.length < 1000 || raw.length >= total) break;
+        }
+        const items = raw.map(mapFollowerRow);
         const byPage = {};
         for (const row of items) {
           const pk = row.page_key || "_unknown";
@@ -271,7 +263,7 @@ export default function PageScannerFollowers() {
           if (!byPage[pk]) byPage[pk] = [];
         }
         setFollowersByPage(byPage);
-        setResultCount(fl.total ?? items.length);
+        setResultCount(total || items.length);
         setUpdatedAt(nowStamp());
 
         setResultPages((prev) => {
@@ -451,7 +443,7 @@ export default function PageScannerFollowers() {
             avatar_initials: p.avatar_initials,
           })),
         );
-        setActivePageKey(pageKeys[0] || "");
+        setActivePageKey(pageKeys.length > 1 ? ALL_PAGES : pageKeys[0] || "");
         if (cfg.selectedPages !== undefined) {
           // Lựa chọn lưu cũ chưa có avatar / link ảnh có thể hết hạn → ưu tiên avatar trong kho
           setSelectedPages(
@@ -552,7 +544,7 @@ export default function PageScannerFollowers() {
             avatar_initials: p.avatar_initials || initialsOf(p.page_name || p.name || p.page_key),
           })),
         );
-        setActivePageKey(pageKeys[0] || "");
+        setActivePageKey(pageKeys.length > 1 ? ALL_PAGES : pageKeys[0] || "");
         pushLog(
           `Đang khởi tạo phiên quét người theo dõi cho ${pageKeys.length} Page (tối đa ${maxPerPage.toLocaleString("vi-VN")} người/Page · nghỉ ${delayMin}–${delayMax} giây)…`,
           "info",
@@ -672,14 +664,22 @@ export default function PageScannerFollowers() {
     );
   }, [resultPages, leftSearch]);
 
-  const activePage = useMemo(
-    () => resultPages.find((p) => p.page_key === activePageKey) || resultPages[0] || null,
-    [resultPages, activePageKey],
-  );
+  const isAllPages = activePageKey === ALL_PAGES && resultPages.length > 1;
+  const activePage = useMemo(() => {
+    if (isAllPages) {
+      return {
+        page_key: ALL_PAGES,
+        page_name: `Tất cả ${resultPages.length} page`,
+        name: `tat_ca_${resultPages.length}_page`,
+        follower_count: resultPages.reduce((sum, p) => sum + (Number(p.follower_count) || 0), 0),
+      };
+    }
+    return resultPages.find((p) => p.page_key === activePageKey) || resultPages[0] || null;
+  }, [resultPages, activePageKey, isAllPages]);
 
   const activeFollowers = useMemo(() => {
     const key = activePage?.page_key;
-    let list = key ? followersByPage[key] || [] : [];
+    let list = key === ALL_PAGES ? Object.values(followersByPage).flat() : key ? followersByPage[key] || [] : [];
     const q = rightSearch.trim().toLowerCase();
     if (q) {
       list = list.filter((u) =>
@@ -694,55 +694,55 @@ export default function PageScannerFollowers() {
     return list;
   }, [followersByPage, activePage, rightSearch, sortBy]);
 
-  const totalPages = Math.max(1, Math.ceil(activeFollowers.length / PAGE_SIZE) || 1);
+  const totalPages = Math.max(1, Math.ceil(activeFollowers.length / pageSize) || 1);
 
   useEffect(() => {
     if (tablePage > totalPages) setTablePage(totalPages);
   }, [tablePage, totalPages]);
 
   const pagedFollowers = useMemo(() => {
-    const start = (tablePage - 1) * PAGE_SIZE;
-    return activeFollowers.slice(start, start + PAGE_SIZE);
-  }, [activeFollowers, tablePage]);
+    const start = (tablePage - 1) * pageSize;
+    return activeFollowers.slice(start, start + pageSize);
+  }, [activeFollowers, tablePage, pageSize]);
 
   const resetResultSelection = () => {
     setTablePage(1);
     setSelectedRowIds([]);
   };
 
-  const handleExportAll = async () => {
-    const all = Object.values(followersByPage).flat();
-    if (!all.length) {
-      toast.warning("Chưa có UID để xuất.", { key: "m11-followers-export" });
-      return;
-    }
-    try {
-      const res = await exportFollowersCsv(all, `followers_all_${new Date().toISOString().slice(0, 10)}.csv`);
-      notifyExportResult(res, {
-        successMessage: `Đã xuất ${all.length} UID thành công.`,
-        key: "m11-followers-export",
-      });
-    } catch (err) {
-      toast.error(`Lỗi xuất file: ${err?.message || "Không lưu được file."}`, { key: "m11-followers-export" });
-    }
-  };
-
-  const handleExportPage = async () => {
-    if (!activeFollowers.length) {
-      toast.warning("Page này chưa có UID.", { key: "m11-followers-export" });
-      return;
-    }
-    const slug = (activePage?.page_key || "page").replace(/[:/\\]/g, "_");
-    try {
-      const res = await exportFollowersCsv(activeFollowers, `followers_${slug}.csv`);
-      notifyExportResult(res, {
-        successMessage: `Đã xuất ${activeFollowers.length} UID của page thành công.`,
-        key: "m11-followers-export",
-      });
-    } catch (err) {
-      toast.error(`Lỗi xuất file: ${err?.message || "Không lưu được file."}`, { key: "m11-followers-export" });
-    }
-  };
+  /* Một nút "Xuất toàn bộ file" → hộp thoại chọn định dạng (Excel / CSV / TXT) + phạm vi */
+  const [exportOpen, setExportOpen] = useState(false);
+  const allFollowers = useMemo(() => Object.values(followersByPage).flat(), [followersByPage]);
+  const exportScopes = [
+    {
+      id: "selected",
+      label: "Các UID đã chọn",
+      count: selectedRowIds.length,
+      fileName: "followers_da_chon",
+      getRows: () => activeFollowers.filter((u) => selectedRowIds.includes(u.id)),
+    },
+    {
+      id: "page",
+      label: isAllPages
+        ? `UID của tất cả ${resultPages.length} page trong phiên`
+        : `UID của page đang xem${activePage?.page_name ? ` "${activePage.page_name}"` : ""}`,
+      count: activeFollowers.length,
+      fileName: `followers_${activePage?.name || activePage?.page_key || "page"}`,
+      getRows: () => activeFollowers,
+    },
+    {
+      id: "all",
+      label: "Toàn bộ UID của phiên quét (mọi page)",
+      count: allFollowers.length,
+      fileName: "followers_toan_bo",
+      getRows: () => allFollowers,
+    },
+  ];
+  const followerTable = (rows) => ({
+    headers: ["STT", "Họ và tên", "UID Facebook", "Link cá nhân", "Ảnh đại diện", "Page nguồn", "Thời gian quét"],
+    rows: rows.map((u, i) => [i + 1, u.name || "", String(u.uid || ""), u.profile_url || "", u.avatar_url || "", u.page_name || u.page_key || "", u.time || ""]),
+    widths: [6, 28, 20, 42, 40, 28, 20],
+  });
 
   /** Xóa UID khỏi kho followers (DB) rồi tải lại kết quả phiên. */
   const deleteFollowerRows = async (rowIds) => {
@@ -1060,8 +1060,7 @@ export default function PageScannerFollowers() {
             </div>
             <button
               type="button"
-              onClick={() => guardExportAll(handleExportAll)}
-              disabled={isExportingAll}
+              onClick={() => setExportOpen(true)}
               className="inline-flex h-[34px] cursor-pointer items-center gap-2 rounded-lg border border-[#A7F3D0] bg-[#ECFDF5] px-3.5 text-xs font-semibold text-[#047857] hover:bg-emerald-100 disabled:cursor-not-allowed disabled:opacity-60"
             >
               <Download className="size-4" />
@@ -1093,8 +1092,36 @@ export default function PageScannerFollowers() {
                 {filteredLeftPages.length === 0 ? (
                   <p className="py-8 text-center text-xs text-[#94A3B8]">Chưa có page trong phiên</p>
                 ) : (
-                  filteredLeftPages.map((pg, idx) => {
-                    const active = activePage?.page_key === pg.page_key;
+                  <>
+                  {resultPages.length > 1 && !leftSearch.trim() ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActivePageKey(ALL_PAGES);
+                        resetResultSelection();
+                      }}
+                      className={`w-full cursor-pointer rounded-xl border p-3.5 text-left transition ${
+                        isAllPages
+                          ? "border-2 border-[#2563EB] bg-[#EFF6FF]/30 shadow-sm"
+                          : "border-[#E2E8F0] bg-white hover:bg-[#F8FAFC]"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-bold text-[#0F172A]">Tất cả page trong phiên</span>
+                        <span className="rounded-full bg-[#EFF6FF] px-2 py-0.5 text-[10px] font-semibold text-[#1D4ED8]">
+                          {fmtNum(resultPages.length)} page
+                        </span>
+                      </div>
+                      <div className="mt-2 text-[11px] text-[#64748B]">
+                        Đã quét:{" "}
+                        <strong className={isAllPages ? "font-bold text-[#2563EB]" : "font-semibold text-[#334155]"}>
+                          {fmtNum(Object.values(followersByPage).reduce((n, l) => n + l.length, 0))} UID
+                        </strong>
+                      </div>
+                    </button>
+                  ) : null}
+                  {filteredLeftPages.map((pg, idx) => {
+                    const active = !isAllPages && activePage?.page_key === pg.page_key;
                     const done = pg.status === "DONE" || (pg.scanned_uid_count || 0) > 0;
                     return (
                       <button
@@ -1140,7 +1167,8 @@ export default function PageScannerFollowers() {
                         </div>
                       </button>
                     );
-                  })
+                  })}
+                  </>
                 )}
               </div>
 
@@ -1172,15 +1200,6 @@ export default function PageScannerFollowers() {
                     {updatedAt ? ` • Cập nhật: ${updatedAt}` : null}
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => guardExportPage(handleExportPage)}
-                  disabled={isExportingPage}
-                  className="inline-flex h-[34px] cursor-pointer items-center gap-2 rounded-lg bg-[#2563EB] px-3.5 text-xs font-semibold text-white hover:bg-[#1D4ED8] disabled:cursor-not-allowed disabled:opacity-60"
-                >
-                  <Download className="size-3.5" />
-                  Xuất UID Page này
-                </button>
               </div>
 
               <div className="relative my-3.5">
@@ -1206,31 +1225,24 @@ export default function PageScannerFollowers() {
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
-                    onClick={() =>
-                      guardExportSelected(async () => {
-                        const rows = activeFollowers.filter((u) => selectedRowIds.includes(u.id));
-                        if (!rows.length) {
-                          toast.warning("Chưa chọn UID nào.", { key: "m11-followers-export" });
-                          return;
-                        }
-                        try {
-                          const res = await exportFollowersCsv(rows, "followers_selected.csv");
-                          notifyExportResult(res, {
-                            successMessage: `Đã xuất ${rows.length} UID đã chọn thành công.`,
-                            key: "m11-followers-export",
-                          });
-                        } catch (err) {
-                          toast.error(`Lỗi xuất file: ${err?.message || "Không lưu được file."}`, {
-                            key: "m11-followers-export",
-                          });
-                        }
-                      })
-                    }
-                    disabled={isExportingSelected}
-                    className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-[#BFDBFE] bg-[#EFF6FF] px-3 py-1.5 text-xs font-semibold text-[#2563EB] hover:bg-[#DBEAFE] disabled:cursor-not-allowed disabled:opacity-60"
+                    onClick={() => {
+                      // Có tick → lưu các UID đã chọn; chưa tick → lưu toàn bộ UID của page đang xem
+                      const src = selectedRowIds.length
+                        ? activeFollowers.filter((u) => selectedRowIds.includes(u.id))
+                        : activeFollowers;
+                      const ids = src.map((u) => Number(u.id)).filter((n) => Number.isInteger(n) && n > 0);
+                      if (!ids.length) {
+                        toast.warning("Chưa có follower nào đã lưu trong kho để thêm vào danh mục.", {
+                          key: "m11-followers-save-list",
+                        });
+                        return;
+                      }
+                      setSaveListIds(ids);
+                    }}
+                    className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-[#E2E8F0] bg-white px-3 py-1.5 text-xs font-semibold text-[#0F172A] hover:bg-slate-50"
                   >
-                    <Download className="size-3.5" />
-                    Xuất file chọn
+                    <FolderInput className="size-3.5" />
+                    {selectedRowIds.length ? "Lưu vào danh mục" : "Lưu tất cả vào danh mục"}
                   </button>
                   <button
                     type="button"
@@ -1277,12 +1289,12 @@ export default function PageScannerFollowers() {
                     {pagedFollowers.length === 0 ? (
                       <tr>
                         <td colSpan={6} className="px-3 py-10 text-center text-[#94A3B8]">
-                          Không có UID nào được thu thập cho page này.
+                          {isAllPages ? "Phiên này chưa thu thập được UID nào." : "Không có UID nào được thu thập cho page này."}
                         </td>
                       </tr>
                     ) : (
                       pagedFollowers.map((u, idx) => {
-                        const stt = (tablePage - 1) * PAGE_SIZE + idx + 1;
+                        const stt = (tablePage - 1) * pageSize + idx + 1;
                         const checked = selectedRowIds.includes(u.id);
                         return (
                           <tr key={u.id} className="hover:bg-[#F8FAFC]">
@@ -1307,7 +1319,14 @@ export default function PageScannerFollowers() {
                                     {initialsOf(u.name)}
                                   </AvatarFallback>
                                 </Avatar>
-                                <span className="font-semibold text-[#0F172A]">{u.name}</span>
+                                <div className="min-w-0">
+                                  <span className="block font-semibold text-[#0F172A]">{u.name}</span>
+                                  {isAllPages && u.page_name ? (
+                                    <span className="block max-w-[260px] truncate text-[10px] text-[#94A3B8]" title={u.page_name}>
+                                      Page: {u.page_name}
+                                    </span>
+                                  ) : null}
+                                </div>
                               </div>
                             </td>
                             <td className="px-3 py-3">
@@ -1355,18 +1374,37 @@ export default function PageScannerFollowers() {
               </div>
 
               <div className="mt-4 flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[#F1F5F9] pt-3 text-xs">
+                <div className="flex flex-wrap items-center gap-3">
+                <label className="flex items-center gap-1.5 text-[#64748B]">
+                  Hàng mỗi trang:
+                  <select
+                    value={pageSize}
+                    onChange={(e) => {
+                      setPageSize(Number(e.target.value) || PAGE_SIZE_OPTIONS[0]);
+                      setTablePage(1);
+                    }}
+                    className="h-7 rounded-md border border-[#E2E8F0] bg-white px-2 text-xs font-semibold text-[#0F172A] outline-none focus:border-[#2563EB]"
+                  >
+                    {PAGE_SIZE_OPTIONS.map((n) => (
+                      <option key={n} value={n}>
+                        {n}
+                      </option>
+                    ))}
+                  </select>
+                </label>
                 <span className="text-[#64748B]">
                   Hiển thị{" "}
                   <strong className="text-[#0F172A]">
                     {activeFollowers.length === 0
                       ? "0"
-                      : `${(tablePage - 1) * PAGE_SIZE + 1} - ${Math.min(
-                          tablePage * PAGE_SIZE,
+                      : `${(tablePage - 1) * pageSize + 1} - ${Math.min(
+                          tablePage * pageSize,
                           activeFollowers.length,
                         )}`}
                   </strong>{" "}
                   của <strong className="text-[#0F172A]">{fmtNum(activeFollowers.length)}</strong> UID
                 </span>
+                </div>
                 <Pager page={tablePage} totalPages={totalPages} onChange={setTablePage} />
               </div>
             </div>
@@ -1389,6 +1427,28 @@ export default function PageScannerFollowers() {
           saveSelectedAccountUids("followers", uids);
           setShowAccountModal(false);
         }}
+      />
+
+      <ExportFileModal
+        open={exportOpen}
+        onClose={() => setExportOpen(false)}
+        title="Xuất danh sách followers"
+        scopes={exportScopes}
+        defaultScope={selectedRowIds.length ? "selected" : "page"}
+        toTable={followerTable}
+        lineOf={(u) => u.uid}
+        baseName="followers"
+        sheetName="Followers"
+        noun="UID"
+      />
+
+      <SavePageListModal
+        kind="follower"
+        isOpen={saveListIds !== null}
+        onClose={() => setSaveListIds(null)}
+        pageKeys={saveListIds || []}
+        itemNames={Object.fromEntries(activeFollowers.map((u) => [Number(u.id), u.name]))}
+        onSaved={() => setSelectedRowIds([])}
       />
 
       <SelectPagesModal

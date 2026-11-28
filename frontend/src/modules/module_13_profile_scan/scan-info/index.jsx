@@ -21,7 +21,8 @@ import { ScanActionButtons } from "@/modules/module_11_page_scanner/shared/ScanA
 import { loadScanState, saveScanState } from "@/modules/module_11_page_scanner/shared/scanStateStorage";
 import { askConfirm } from "@/modules/module_11_page_scanner/shared/askConfirm";
 import { loadSavedAccountUids, resolveUsableSavedUids, saveSelectedAccountUids } from "@/modules/module_11_page_scanner/shared/accountStorage";
-import { exportMessage, exportProfiles } from "../shared/exportProfiles";
+import { profileTable } from "../shared/exportProfiles";
+import ExportFileModal from "@/modules/module_11_page_scanner/shared/ExportFileModal";
 import { controlScan, getLatestScan, getScanProgress, getScanResults, startProfileScan } from "../service";
 import { FILE_TEMPLATE_HEADER, SCALE_UNITS, SOURCE_TYPES, fmtNum, parseProfileLines, pickProfileCell, profileFileTemplate, shortFbUrl, summarizeSources } from "../utils.mjs";
 import ProfileTable, { rowId } from "./ProfileTable";
@@ -433,14 +434,11 @@ export default function ProfileScanInfo() {
     if (ok) control("stop");
   };
 
-  const exportRows = async (list, name) => {
-    if (!list.length) return toast.warning("Chưa có profile để xuất.");
-    try {
-      const msg = exportMessage(await exportProfiles(list, name, (r) => resultSources[r.sourceKey]?.name || ""), list.length);
-      return toast[msg.type](msg.text);
-    } catch (err) {
-      return toast.error(`Không xuất được: ${err.message}`);
-    }
+  // Một nút "Xuất toàn bộ file" → hộp thoại chọn định dạng (Excel / CSV / TXT) + phạm vi
+  const [exportOpen, setExportOpen] = useState(false);
+  const openExport = () => {
+    if (!results.length) return toast.warning("Chưa có profile để xuất.");
+    return setExportOpen(true);
   };
   const openSave = () => {
     const list = results.filter((r) => selected.has(rowId(r)));
@@ -460,6 +458,15 @@ export default function ProfileScanInfo() {
   // Số chạy song song không vượt quá số tài khoản live đã chọn (tối đa 5 Chrome)
   const maxWorkers = Math.min(5, Math.max(1, uids.length));
   const workerCount = Math.min(workers, maxWorkers);
+  const sourceNameOf = (r) => resultSources[r.sourceKey]?.name || "";
+  const selectedRows = results.filter((r) => selected.has(rowId(r)));
+  const exportScopes = [
+    { id: "selected", label: "Các profile đã chọn", count: selectedRows.length, fileName: "quet_profile_da_chon", getRows: () => selectedRows },
+    resultsBySource && active
+      ? { id: "source", label: `Profile của nguồn đang xem "${active.name}"`, count: activeRows.length, fileName: `quet_profile_${active.name}`, getRows: () => activeRows }
+      : null,
+    { id: "all", label: resultsBySource ? "Toàn bộ profile của mọi nguồn" : "Toàn bộ profile đã quét", count: results.length, fileName: "quet_profile", getRows: () => results },
+  ].filter(Boolean);
 
   return (
     <div className="-m-6 min-h-full space-y-6 bg-[#F8FAFC] p-6">
@@ -666,7 +673,7 @@ export default function ProfileScanInfo() {
               <p className="mt-1 text-xs text-[#64748B]">Danh sách dữ liệu người dùng bóc tách theo từng nguồn chiến dịch</p>
             </div>
             <div className="flex flex-wrap gap-2.5">
-              <button type="button" onClick={() => exportRows(results, "quet_profile")} className="inline-flex h-8 items-center gap-2 rounded-lg border border-[#CBD5E1] bg-white px-4 text-xs font-semibold text-[#1E293B] hover:bg-slate-50"><Download className="size-3.5 text-[#059669]" /> {resultsBySource ? "Xuất toàn bộ file Excel" : "Xuất file"}</button>
+              <button type="button" onClick={openExport} className="inline-flex h-8 items-center gap-2 rounded-lg border border-[#CBD5E1] bg-white px-4 text-xs font-semibold text-[#1E293B] hover:bg-slate-50"><Download className="size-3.5 text-[#059669]" /> Xuất toàn bộ file</button>
               {!resultsBySource && <button type="button" onClick={openSave} className="inline-flex h-8 items-center gap-2 rounded-lg bg-[#2563EB] px-4 text-xs font-semibold text-white hover:bg-[#1D4ED8]"><Save className="size-3.5" /> Lưu vào danh sách chung</button>}
             </div>
           </div>
@@ -715,7 +722,6 @@ export default function ProfileScanInfo() {
                         </p>
                         <p className="mt-0.5 text-xs text-[#64748B]">Quy mô: <b>{active.scale != null ? fmtNum(active.scale) : active.scaleLabel || "—"}</b> {active.scale != null && SCALE_UNITS[active.type]}</p>
                       </div>
-                      <button type="button" onClick={() => exportRows(activeRows, "quet_profile_nguon")} className="inline-flex h-[26px] items-center gap-2 rounded-md bg-[#F1F5F9] px-3 text-xs font-semibold text-[#1E293B] hover:bg-slate-200"><FileSpreadsheet className="size-3.5 text-[#059669]" /> Xuất Excel</button>
                     </div>
                     <div className="mt-3 rounded-lg bg-[#F8FAFC] py-2.5 text-center">
                       <p className="text-[11px] text-[#64748B]">Số profile đã quét</p>
@@ -755,6 +761,18 @@ export default function ProfileScanInfo() {
           setSources(next);
           setShowSources(false);
         }}
+      />
+      <ExportFileModal
+        open={exportOpen}
+        onClose={() => setExportOpen(false)}
+        title="Xuất danh sách profile"
+        scopes={exportScopes}
+        defaultScope={selectedRows.length ? "selected" : resultsBySource && active ? "source" : "all"}
+        toTable={(rows) => profileTable(rows, sourceNameOf)}
+        lineOf={(r) => String(r.uid || "")}
+        baseName="quet_profile"
+        sheetName="Profile"
+        noun="profile"
       />
       <SaveProfileListModal open={Boolean(saveRows)} profiles={saveRows || []} onClose={() => setSaveRows(null)} />
     </div>

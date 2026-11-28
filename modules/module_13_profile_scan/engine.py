@@ -54,6 +54,7 @@ class Run:
         self._dead: Set[str] = set()
         self._scanning: Dict[str, int] = {}  # UID người đang được quét → mục tiêu
         self._closed: Set[str] = set()  # tài khoản bị tắt Chrome giữa chừng
+        self._relogged: Set[str] = set()  # tài khoản đã thử đăng nhập lại giữa phiên (mỗi acc 1 lần)
         self._order: List[str] = [str(a["uid"]) for a in accounts]
         self._by_uid = {str(a["uid"]): a for a in accounts}
         self._open: Dict[str, Optional[str]] = {}
@@ -119,7 +120,34 @@ class Run:
         # Kiểm tra / đăng nhập lại bằng đúng cơ chế của module 11
         login = AccountRotation(self.id, "PROFILE_SCAN", [acc], self.owner, log=self.log)
         login.driver = driver
-        login.ensure_login()
+        login.ensure_login(load_home=True)
+
+    def _try_relogin(self, driver, uid: str, exc: BaseException) -> bool:
+        """
+        Bị đăng xuất giữa phiên → đăng nhập lại 1 lần mỗi tài khoản (cookie, rồi mật khẩu + 2FA).
+        Checkpoint / Facebook chặn tạm thời thì không thử (đổi tài khoản luôn).
+        """
+        if "chặn" in str(exc).lower():
+            return False
+        try:
+            if "/checkpoint" in (driver.current_url or "").lower():
+                return False
+        except Exception:
+            pass
+        with self._pool:
+            if uid in self._relogged:
+                return False
+            self._relogged.add(uid)
+        self.log(f"Tài khoản {uid}: {exc} — đang đăng nhập lại…", "warn")
+        try:
+            _ensure_open(driver)
+            self._login(driver, self._by_uid[uid])
+            return True
+        except BrowserClosed:
+            raise
+        except Exception as login_exc:
+            self.log(f"Tài khoản {uid}: đăng nhập lại không thành công — {str(login_exc)[:200]}", "error")
+            return False
 
     def close_chrome(self, uid: str, lock) -> None:
         try:
@@ -214,7 +242,8 @@ class Run:
         models.save_profile(self.owner, data["uid"], data, self.id, list(target["source_keys"] or []))
         models.finish_target(target["id"], "DONE", data["uid"])
         phone = f" · SĐT {data['phone']}" if data.get("phone") else ""
-        self.log(f"[{uid}] Đã quét {data['name']} (UID {data['uid']}){phone}", "success")
+        locked = " · trang khóa bảo vệ, chỉ lấy thông tin công khai" if data.get("locked") else ""
+        self.log(f"[{uid}] Đã quét {data['name']} (UID {data['uid']}){phone}{locked}", "success")
 
     def _worker(self, number: int) -> None:
         self._local.number = number
@@ -273,6 +302,9 @@ class Run:
                         return
                     models.finish_target(target["id"], "PENDING", count_attempt=False)
                     target = None
+                    # Mất cookie / bị đăng xuất (không phải checkpoint) → đăng nhập lại như Module 3, quét tiếp acc này
+                    if self._try_relogin(driver, uid, exc):
+                        continue
                     self.log(f"Tài khoản {uid}: {exc} — đổi tài khoản khác", "error")
                     self.close_chrome(uid, lock)
                     driver = lock = None

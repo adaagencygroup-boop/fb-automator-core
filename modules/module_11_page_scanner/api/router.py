@@ -41,6 +41,7 @@ from ..scanner import (
     create_scan_session,
     finalize_scan_session,
     get_local_active_session_ids,
+    is_pause_settled,
     request_stop_session,
     request_pause_session,
     request_resume_session,
@@ -160,6 +161,9 @@ class SearchHashtagInput(BaseModel):
     idle_timeout_s: float = Field(90, ge=5, le=600, description="Dừng NO_NEW_RESULTS nếu không có page mới đạt lọc")
     rotate_every: int = Field(0, ge=0, le=5000, description="Đổi acc sau N Page đạt lọc / tài khoản (0 = không)")
     pages_on_acc_start: int = Field(0, ge=0, description="Số Page acc đầu đã quét ở các phiên trước trong đợt")
+    skip_existing: bool = Field(
+        True, description="Bỏ qua Page đã có trong Danh sách page (không mở tab, không tính vào mục tiêu)"
+    )
 
 
 class ParseInput(BaseModel):
@@ -301,6 +305,7 @@ async def search_pages_by_hashtag(item: SearchHashtagInput):
             account_uids=item.account_uids,
             rotate_every=item.rotate_every,
             pages_on_acc_start=item.pages_on_acc_start,
+            skip_existing=item.skip_existing,
         )
         return {
             "session_id": session_id,
@@ -670,6 +675,7 @@ async def list_scan_sessions(
            keyword, account_uid, source_type, status,
            stop_reason, max_results, total_seen, total_unique, total_duplicates,
            total_sponsored, batches_count, duration_seconds, error_message, settings,
+           COALESCE(total_skipped_existing, 0) AS total_skipped_existing,
            COALESCE(started_at, created_at)::timestamptz AS started_at,
            finished_at::timestamptz AS finished_at,
            created_at::timestamptz AS created_at
@@ -711,6 +717,8 @@ async def get_scan_session_detail(session_id: int):
     )
     pages_count = int(pages_count_row["count"]) if pages_count_row else 0
     row["pages_count"] = pages_count
+    # Tạm dừng: worker đã treo hẳn tại điểm an toàn chưa → UI mới mở nút "Tiếp tục"
+    row["pause_settled"] = row.get("status") == "PAUSED" and is_pause_settled(session_id)
 
     return row
 
@@ -983,7 +991,7 @@ async def list_scanned_pages(
         None, description="Lọc khu vực theo 34 tỉnh/thành mới hoặc NO_ADDRESS (khớp có/không dấu, tiếng Anh)"
     ),
     list_id: Optional[int] = Query(None, description="Lọc page trong danh mục đã lưu (page_list_categories.id)"),
-    no_list: bool = Query(False, description="Chỉ page CHƯA thuộc danh mục đã lưu nào"),
+    no_list: bool = Query(False, description="Chỉ page chưa thuộc danh mục đã lưu nào và không thuộc tag (từ khóa / hashtag)"),
     relevance_status: Optional[str] = Query(None, description="Lọc theo độ liên quan (RELEVANT, REVIEW, EXCLUDED)"),
     min_followers: Optional[int] = Query(None, ge=0, description="Lọc hiển thị: follower tối thiểu"),
     sort_by: str = Query("followers", description="followers | created | default"),
@@ -1149,7 +1157,20 @@ async def list_scanned_pages(
             where_conds.append(
                 "page_key NOT IN (SELECT page_key FROM page_list_category_pages WHERE owner_key = %s)"
             )
-            params.append(owner)
+            # Không thuộc tag nào — cùng điều kiện với danh sách tag (list_search_keywords)
+            where_conds.append(
+                """NOT EXISTS (
+                    SELECT 1 FROM page_scan_session_pages ssp
+                    JOIN page_scan_sessions s ON s.id = ssp.session_id
+                    WHERE ssp.page_key = scanned_pages.page_key
+                      AND s.owner_key = %s
+                      AND COALESCE(s.job_type, 'DISCOVERY') = 'DISCOVERY'
+                      AND s.source_type IN ('SEARCH', 'HASHTAG')
+                      AND s.keyword IS NOT NULL
+                      AND TRIM(s.keyword) <> ''
+                )"""
+            )
+            params.extend([owner, owner])
 
         f_conds, f_params = _build_page_filter_sql("", keyword, info_filter, region)
         where_conds.extend(f_conds)
@@ -1715,8 +1736,10 @@ async def list_page_followers(
     page_key: Optional[str] = Query(None),
     keyword: Optional[str] = Query(None),
     session_id: Optional[int] = Query(None),
+    list_id: Optional[int] = Query(None),
+    no_list: bool = Query(False),
 ):
-    """Danh sách người theo dõi đã lưu (DS followers)."""
+    """Danh sách người theo dõi đã lưu (DS followers). list_id / no_list: lọc theo danh mục follower."""
     owner = _get_owner()
     offset = (page - 1) * page_size
     params: List[Any] = [owner]
@@ -1727,6 +1750,15 @@ async def list_page_followers(
     if session_id:
         where.append("f.last_session_id = %s")
         params.append(int(session_id))
+    if list_id:
+        where.append(
+            "EXISTS (SELECT 1 FROM follower_list_category_items ci WHERE ci.follower_id = f.id AND ci.category_id = %s AND ci.owner_key = f.owner_key)"
+        )
+        params.append(int(list_id))
+    elif no_list:
+        where.append(
+            "NOT EXISTS (SELECT 1 FROM follower_list_category_items ci WHERE ci.follower_id = f.id AND ci.owner_key = f.owner_key)"
+        )
     if keyword:
         where.append(
             "(f.follower_name ILIKE %s OR f.profile_url ILIKE %s OR f.follower_key ILIKE %s OR COALESCE(f.location,'') ILIKE %s)"
@@ -2103,6 +2135,7 @@ class DeletePostsInput(BaseModel):
 
 class DeleteFollowersInput(BaseModel):
     follower_ids: List[int] = Field(default_factory=list)
+    page_key: Optional[str] = Field(None, max_length=255)  # xoá toàn bộ followers đã quét của 1 page
 
 
 @router.get("/followers/pages")
@@ -2202,8 +2235,17 @@ async def delete_scanned_posts(item: DeletePostsInput):
 
 @router.delete("/followers")
 async def delete_scanned_followers(item: DeleteFollowersInput):
-    """Xóa followers đã quét theo id (đúng owner)."""
+    """Xóa followers đã quét theo id, hoặc toàn bộ followers của 1 page (page_key) — đúng owner.
+    Page vẫn giữ trong kho Danh sách page; follower bị xoá tự rời khỏi các danh mục follower."""
     owner = _get_owner()
+    page_key = (item.page_key or "").strip()
+    if page_key:
+        deleted = _delete_returning(
+            "DELETE FROM scanned_page_followers WHERE owner_key = %s AND page_key = %s RETURNING id",
+            (owner, page_key),
+            "followers",
+        )
+        return {"deleted": deleted, "requested": deleted, "page_key": page_key}
     ids = sorted({int(f) for f in (item.follower_ids or [])})
     if not ids:
         return {"deleted": 0, "requested": 0}
@@ -2233,6 +2275,11 @@ class PageListSaveInput(BaseModel):
     page_keys: List[str] = Field(default_factory=list)
     deduplicate: bool = True
     color: Optional[str] = Field(None, pattern=_LIST_COLOR)  # chỉ dùng khi tạo mới theo tên
+    exclusive: bool = False  # True → "chuyển hẳn": gỡ page khỏi mọi danh mục khác, chỉ còn ở danh mục đích
+
+
+class PageKeysInput(BaseModel):
+    page_keys: List[str] = Field(default_factory=list)
 
 
 # Chỉ đếm page còn trong kho (page đã xoá khỏi scanned_pages thì không tính)
@@ -2282,6 +2329,27 @@ def list_page_lists():
     for r in rows:
         r["page_count"] = int(r.get("page_count") or 0)
     return {"items": rows}
+
+
+@router.post("/page-lists/memberships")
+def page_list_memberships(item: PageKeysInput):
+    """Các danh mục đang chứa những page này → cảnh báo trùng trước khi lưu / chuyển (giống danh mục profile)."""
+    owner = _get_owner()
+    keys = list(dict.fromkeys(str(k).strip() for k in (item.page_keys or []) if str(k).strip()))
+    if not keys:
+        return {"items": []}
+    rows = db.fetch_all(
+        """
+        SELECT c.id, c.name, c.color, ARRAY_AGG(cp.page_key ORDER BY cp.page_key) AS page_keys
+        FROM page_list_category_pages cp
+        JOIN page_list_categories c ON c.id = cp.category_id AND c.owner_key = cp.owner_key
+        WHERE cp.owner_key = %s AND cp.page_key = ANY(%s)
+        GROUP BY c.id, c.name, c.color
+        ORDER BY COUNT(*) DESC, c.name
+        """,
+        (owner, keys),
+    ) or []
+    return {"items": [{**dict(r), "page_keys": [str(x) for x in (r.get("page_keys") or [])]} for r in rows]}
 
 
 @router.post("/page-lists")
@@ -2393,6 +2461,18 @@ def save_pages_to_list(item: PageListSaveInput):
             src_count_row = cur.fetchone() or {}
             source_page_count = int(src_count_row.get("page_count") or 0)
 
+        removed_others = 0
+        if item.exclusive:
+            cur.execute(
+                "DELETE FROM page_list_category_pages WHERE owner_key = %s AND page_key = ANY(%s)"
+                " AND category_id <> %s RETURNING category_id",
+                (owner, keys, cat["id"]),
+            )
+            touched = {int(r["category_id"]) for r in (cur.fetchall() or [])}
+            removed_others = len(touched)
+            for cid in touched:
+                cur.execute("UPDATE page_list_categories SET updated_at = NOW() WHERE id = %s", (cid,))
+
         cur.execute(
             f"UPDATE page_list_categories c SET updated_at = NOW() WHERE c.id = %s"
             f" RETURNING ({_PAGE_LIST_COUNT_SQL}) AS page_count",
@@ -2406,18 +2486,20 @@ def save_pages_to_list(item: PageListSaveInput):
     not_found = len(keys) - found
     if source_cat is not None:
         moved = removed_from_source if removed_from_source > 0 else added
-        parts = [f"Đã chuyển {moved} page từ «{source_cat['name']}» sang «{cat['name']}»"]
+        parts = [f"Đã chuyển {moved} page từ \"{source_cat['name']}\" sang \"{cat['name']}\""]
         if existing and moved > 0:
-            parts.append(f"{existing} page đã có sẵn ở «{cat['name']}»")
+            parts.append(f"{existing} page đã có sẵn ở \"{cat['name']}\"")
         if not_found:
             parts.append(f"{not_found} page chưa có trong kho")
     else:
         moved = 0
-        parts = [f"Đã lưu {added} page vào danh mục «{cat['name']}»"]
+        parts = [f"Đã lưu {added} page vào danh mục \"{cat['name']}\""]
         if existing:
             parts.append(f"bỏ qua {existing} page đã có" if item.deduplicate else f"cập nhật {existing} page đã có")
         if not_found:
             parts.append(f"{not_found} page chưa có trong kho")
+    if item.exclusive and removed_others:
+        parts.append(f"đã gỡ khỏi {removed_others} danh mục khác")
     return {
         "category": {**cat, "page_count": int(count_row.get("page_count") or 0)},
         "source_category": (
@@ -2430,3 +2512,271 @@ def save_pages_to_list(item: PageListSaveInput):
         "not_found": not_found,
         "message": " · ".join(parts) + ".",
     }
+
+
+# ── DANH MỤC FOLLOWER ĐÃ LƯU (giống danh mục page; gắn theo id dòng scanned_page_followers) ──
+
+
+class FollowerListSaveInput(BaseModel):
+    category_id: Optional[int] = None
+    category_name: Optional[str] = Field(None, max_length=255)
+    source_category_id: Optional[int] = None  # != None → chuyển thật (thêm vào đích & gỡ khỏi nguồn)
+    follower_ids: List[int] = Field(default_factory=list)
+    deduplicate: bool = True
+    color: Optional[str] = Field(None, pattern=_LIST_COLOR)
+    exclusive: bool = False  # True → "chuyển hẳn": gỡ follower khỏi mọi danh mục khác, chỉ còn ở danh mục đích
+
+
+class FollowerIdsInput(BaseModel):
+    follower_ids: List[int] = Field(default_factory=list)
+
+
+_FOLLOWER_LIST_COUNT_SQL = "SELECT COUNT(*) FROM follower_list_category_items ci WHERE ci.category_id = c.id"
+
+
+def _find_or_create_follower_list(cur, owner: str, name: str, color: Optional[str] = None) -> tuple:
+    find_sql = "SELECT id, name, color FROM follower_list_categories WHERE owner_key = %s AND LOWER(name) = LOWER(%s)"
+    cur.execute(find_sql, (owner, name))
+    row = cur.fetchone()
+    if row:
+        return dict(row), False
+    cur.execute(
+        "INSERT INTO follower_list_categories (owner_key, name, color) VALUES (%s, %s, %s)"
+        " ON CONFLICT DO NOTHING RETURNING id, name, color",
+        (owner, name, color),
+    )
+    row = cur.fetchone()
+    if row:
+        return dict(row), True
+    cur.execute(find_sql, (owner, name))  # vừa bị tạo song song
+    return dict(cur.fetchone()), False
+
+
+def _get_follower_list(cur, owner: str, list_id: int, missing: str) -> dict:
+    cur.execute("SELECT id, name, color FROM follower_list_categories WHERE owner_key = %s AND id = %s", (owner, list_id))
+    row = cur.fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail=missing)
+    return dict(row)
+
+
+def _touch_follower_list(cur, list_id: int) -> int:
+    cur.execute(
+        f"UPDATE follower_list_categories c SET updated_at = NOW() WHERE c.id = %s"
+        f" RETURNING ({_FOLLOWER_LIST_COUNT_SQL}) AS item_count",
+        (list_id,),
+    )
+    return int((cur.fetchone() or {}).get("item_count") or 0)
+
+
+@router.get("/follower-lists")
+def list_follower_lists():
+    """Danh mục follower của owner + số follower mỗi danh mục + số follower chưa có danh mục."""
+    owner = _get_owner()
+    rows = db.fetch_all(
+        f"""
+        SELECT c.id, c.name, c.color, c.created_at, c.updated_at, ({_FOLLOWER_LIST_COUNT_SQL}) AS item_count
+        FROM follower_list_categories c
+        WHERE c.owner_key = %s
+        ORDER BY c.updated_at DESC, c.id DESC
+        """,
+        (owner,),
+    ) or []
+    for r in rows:
+        r["item_count"] = int(r.get("item_count") or 0)
+    unlisted = db.fetch_one(
+        """
+        SELECT COUNT(*) AS n FROM scanned_page_followers f
+        WHERE f.owner_key = %s
+          AND NOT EXISTS (SELECT 1 FROM follower_list_category_items ci WHERE ci.follower_id = f.id AND ci.owner_key = f.owner_key)
+        """,
+        (owner,),
+    ) or {}
+    return {"items": rows, "unlisted_count": int(unlisted.get("n") or 0)}
+
+
+@router.post("/follower-lists/memberships")
+def follower_list_memberships(item: FollowerIdsInput):
+    """Các danh mục đang chứa những follower này → cảnh báo trùng trước khi lưu / chuyển."""
+    owner = _get_owner()
+    ids = sorted({int(i) for i in (item.follower_ids or [])})
+    if not ids:
+        return {"items": []}
+    rows = db.fetch_all(
+        """
+        SELECT c.id, c.name, c.color, ARRAY_AGG(ci.follower_id ORDER BY ci.follower_id) AS follower_ids
+        FROM follower_list_category_items ci
+        JOIN follower_list_categories c ON c.id = ci.category_id AND c.owner_key = ci.owner_key
+        WHERE ci.owner_key = %s AND ci.follower_id = ANY(%s)
+        GROUP BY c.id, c.name, c.color
+        ORDER BY COUNT(*) DESC, c.name
+        """,
+        (owner, ids),
+    ) or []
+    return {"items": [{**dict(r), "follower_ids": [int(x) for x in (r.get("follower_ids") or [])]} for r in rows]}
+
+
+@router.post("/follower-lists")
+def create_follower_list(item: PageListCreateInput):
+    """Tạo danh mục follower (trùng tên → trả danh mục cũ)."""
+    owner = _get_owner()
+    name = _clean_list_name(item.name)
+    if not name:
+        raise HTTPException(status_code=422, detail="Tên danh mục không được để trống.")
+    with db.session() as cur:
+        cat, created = _find_or_create_follower_list(cur, owner, name, item.color)
+    return {**cat, "created": created}
+
+
+@router.delete("/follower-lists/{list_id}")
+def delete_follower_list(list_id: int):
+    """Xoá danh mục follower (follower trong kho vẫn giữ nguyên)."""
+    owner = _get_owner()
+    row = db.fetch_one(
+        "DELETE FROM follower_list_categories WHERE owner_key = %s AND id = %s RETURNING id, name",
+        (owner, list_id),
+    )
+    if not row:
+        raise HTTPException(status_code=404, detail="Không tìm thấy danh mục.")
+    return {"deleted": True, **row}
+
+
+@router.post("/follower-lists/save")
+def save_followers_to_list(item: FollowerListSaveInput):
+    """Lưu / chuyển follower (theo id) vào danh mục; có source_category_id thì gỡ khỏi đúng danh mục nguồn."""
+    owner = _get_owner()
+    ids = sorted({int(i) for i in (item.follower_ids or [])})
+    if not ids:
+        raise HTTPException(status_code=422, detail="Chưa có follower nào để lưu.")
+    name = _clean_list_name(item.category_name)
+    if item.category_id is None and not name:
+        raise HTTPException(status_code=422, detail="Vui lòng chọn hoặc nhập tên danh mục.")
+
+    conflict_sql = "DO NOTHING" if item.deduplicate else "DO UPDATE SET added_at = NOW()"
+    source_cat = None
+    source_count = None
+    removed = 0
+    with db.session() as cur:
+        if item.category_id is not None:
+            cat, created = _get_follower_list(cur, owner, item.category_id, "Không tìm thấy danh mục."), False
+        else:
+            cat, created = _find_or_create_follower_list(cur, owner, name, item.color)
+        if item.source_category_id is not None:
+            source_cat = _get_follower_list(cur, owner, item.source_category_id, "Không tìm thấy danh mục nguồn.")
+            if source_cat["id"] == cat["id"]:
+                raise HTTPException(status_code=422, detail="Danh mục đích trùng với danh mục hiện tại.")
+
+        cur.execute(
+            f"""
+            WITH found AS (
+                SELECT id FROM scanned_page_followers WHERE owner_key = %s AND id = ANY(%s)
+            ), ins AS (
+                INSERT INTO follower_list_category_items (category_id, owner_key, follower_id)
+                SELECT %s, %s, id FROM found
+                ON CONFLICT (category_id, follower_id) {conflict_sql}
+                RETURNING (xmax = 0) AS inserted
+            )
+            SELECT (SELECT COUNT(*) FROM found) AS found,
+                   (SELECT COUNT(*) FROM ins WHERE inserted) AS added
+            """,
+            (owner, ids, cat["id"], owner),
+        )
+        stats = cur.fetchone() or {}
+
+        if source_cat is not None:
+            cur.execute(
+                "DELETE FROM follower_list_category_items WHERE owner_key = %s AND category_id = %s"
+                " AND follower_id = ANY(%s) RETURNING follower_id",
+                (owner, source_cat["id"], ids),
+            )
+            removed = len(cur.fetchall() or [])
+            source_count = _touch_follower_list(cur, source_cat["id"])
+        removed_others = 0
+        if item.exclusive:
+            cur.execute(
+                "DELETE FROM follower_list_category_items WHERE owner_key = %s AND follower_id = ANY(%s)"
+                " AND category_id <> %s RETURNING category_id",
+                (owner, ids, cat["id"]),
+            )
+            touched = {int(r["category_id"]) for r in (cur.fetchall() or [])}
+            removed_others = len(touched)
+            for cid in touched:
+                _touch_follower_list(cur, cid)
+        count = _touch_follower_list(cur, cat["id"])
+
+    found = int(stats.get("found") or 0)
+    added = int(stats.get("added") or 0)
+    existing = found - added
+    not_found = len(ids) - found
+    if source_cat is not None:
+        moved = removed if removed > 0 else added
+        parts = [f"Đã chuyển {moved} follower từ \"{source_cat['name']}\" sang \"{cat['name']}\""]
+        if existing and moved > 0:
+            parts.append(f"{existing} follower đã có sẵn ở \"{cat['name']}\"")
+    else:
+        moved = 0
+        parts = [f"Đã lưu {added} follower vào danh mục \"{cat['name']}\""]
+        if existing:
+            parts.append(f"bỏ qua {existing} follower đã có" if item.deduplicate else f"cập nhật {existing} follower đã có")
+    if item.exclusive and removed_others:
+        parts.append(f"đã gỡ khỏi {removed_others} danh mục khác")
+    if not_found:
+        parts.append(f"{not_found} follower không còn trong kho")
+    return {
+        "category": {**cat, "item_count": count},
+        "source_category": ({**source_cat, "item_count": source_count} if source_cat is not None else None),
+        "created": created,
+        "added": added,
+        "moved": moved,
+        "skipped_existing": existing,
+        "not_found": not_found,
+        "message": " · ".join(parts) + ".",
+    }
+
+
+class ListUpdateInput(BaseModel):
+    name: Optional[str] = Field(None, max_length=255)
+    color: Optional[str] = Field(None, pattern=_LIST_COLOR)
+
+
+def _update_list(table: str, list_id: int, item: ListUpdateInput) -> dict:
+    """Đổi tên / màu danh mục (page hoặc follower). Trùng tên với danh mục khác → 409."""
+    owner = _get_owner()
+    sets, params = [], []
+    if item.name is not None:
+        name = _clean_list_name(item.name)
+        if not name:
+            raise HTTPException(status_code=422, detail="Tên danh mục không được để trống.")
+        dup = db.fetch_one(
+            f"SELECT id FROM {table} WHERE owner_key = %s AND LOWER(name) = LOWER(%s) AND id <> %s",
+            (owner, name, list_id),
+        )
+        if dup:
+            raise HTTPException(status_code=409, detail=f"Đã có danh mục \"{name}\".")
+        sets.append("name = %s")
+        params.append(name)
+    if item.color is not None:
+        sets.append("color = %s")
+        params.append(item.color)
+    if not sets:
+        raise HTTPException(status_code=422, detail="Không có gì để cập nhật.")
+    row = db.fetch_one(
+        f"UPDATE {table} SET {', '.join(sets)}, updated_at = NOW() WHERE owner_key = %s AND id = %s"
+        " RETURNING id, name, color",
+        tuple(params + [owner, list_id]),
+    )
+    if not row:
+        raise HTTPException(status_code=404, detail="Không tìm thấy danh mục.")
+    return dict(row)
+
+
+@router.patch("/page-lists/{list_id}")
+def update_page_list(list_id: int, item: ListUpdateInput):
+    """Sửa tên / màu danh mục page."""
+    return _update_list("page_list_categories", list_id, item)
+
+
+@router.patch("/follower-lists/{list_id}")
+def update_follower_list(list_id: int, item: ListUpdateInput):
+    """Sửa tên / màu danh mục follower."""
+    return _update_list("follower_list_categories", list_id, item)

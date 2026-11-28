@@ -15,6 +15,8 @@ import {
   X,
   BadgeCheck,
   ScrollText,
+  FolderPlus,
+  Inbox,
 } from "lucide-react";
 import { useRouter } from "next/navigation";
 
@@ -28,7 +30,10 @@ import { AVATAR_COLORS } from "@/modules/module_07_group_spam/shared/constants";
 import { LiveLogConsole, Pager, notifyExportResult } from "../_shared";
 import { askConfirm } from "../shared/askConfirm";
 import { useActionLock } from "../shared/useActionLock";
-import { saveBlobFile } from "../shared/saveFile.mjs";
+import { pickSaveTarget, writeSaveTarget } from "../shared/saveFile.mjs";
+import ExportFileModal from "../shared/ExportFileModal";
+import SavePageListModal from "../shared/SavePageListModal";
+import { AccountChips, DetailEmpty, DetailTabs, StatGrid, TimeRange, ToolbarButton, useAccountNames } from "../shared/SessionDetailParts";
 import {
   getScanSessions,
   getScanSessionDetail,
@@ -55,14 +60,48 @@ const STOP_REASONS = {
   BUSY_LOCKED:     { label: "Nick đang bận",         cls: "bg-amber-50 text-amber-700 border-amber-200" },
 };
 
-function StopReasonBadge({ reason }) {
-  const info = STOP_REASONS[reason] || { label: reason || "—", cls: "bg-slate-50 text-slate-500 border-slate-200" };
-  return (
-    <span className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold ${info.cls}`}>
-      {info.label}
-    </span>
-  );
+/** Lý do dừng ghép vào nhãn trạng thái ("Một phần · Hết kết quả") — bỏ khi trùng nghĩa / đang chạy */
+function stopNoteOf(s) {
+  if (!s?.stop_reason || s.status === "RUNNING" || s.status === "PAUSED") return "";
+  const label = STOP_REASONS[s.stop_reason]?.label || s.stop_reason;
+  return label === STATUS[s.status]?.label || s.stop_reason === "COMPLETED" ? "" : label;
 }
+
+/** Phiên cũ chưa có cột total_skipped_existing → đọc từ nhật ký "Đã bỏ qua N Page đã có…" */
+function skippedFromLogs(logs) {
+  for (const l of logs || []) {
+    const m = /Đã bỏ qua ([\d.,]+) Page đã có/.exec(l?.message || "");
+    if (m) return Number(m[1].replace(/[.,]/g, "")) || 0;
+  }
+  return 0;
+}
+
+/** Làm sạch category FB (bỏ đoạn " · N followers"). */
+function cleanCategory(raw) {
+  return String(raw || "")
+    .trim()
+    .replace(/\s*[·•]\s*\d[\d.,]*\s*(followers?|người theo dõi)\b/gi, "")
+    .replace(/^(Facebook\s*[·•]\s*)+/i, "")
+    .trim();
+}
+
+/** Bảng xuất file page của một phiên */
+const sessionPageTable = (rows) => ({
+  headers: ["STT", "Tên Page", "ID Page", "Link", "Danh mục FB", "SĐT", "Email", "Website", "Địa chỉ", "Followers"],
+  rows: rows.map((r, i) => [
+    i + 1,
+    r.page_name || "",
+    String(r.page_key || "").replace(/^id:|^user:/, ""),
+    r.page_url || "",
+    cleanCategory(r.category),
+    r.phone || "",
+    r.email || "",
+    r.website || "",
+    r.address || "",
+    r.follower_count ?? "",
+  ]),
+  widths: [6, 32, 20, 42, 20, 16, 28, 30, 40, 12],
+});
 
 const STATUS = {
   RUNNING:   { label: "Đang chạy",  cls: "bg-[#EFF6FF] border-[#BFDBFE] text-[#1D4ED8]", dot: "bg-[#3B82F6] animate-pulse" },
@@ -88,12 +127,13 @@ const DETAIL_PAGE_SIZE = 50;
 const EXPORT_PAGE_SIZE = 500;
 const POLL_MS = 5000;
 
-function StatusBadge({ status }) {
+function StatusBadge({ status, note }) {
   const info = STATUS[status] || { label: status, cls: "bg-slate-50 border-slate-200 text-slate-500", dot: "bg-slate-400" };
   return (
     <span className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-xs font-semibold ${info.cls}`}>
       <span className={`size-1.5 rounded-full ${info.dot}`} />
       {info.label}
+      {note ? <span className="font-medium opacity-80">· {note}</span> : null}
     </span>
   );
 }
@@ -109,6 +149,11 @@ const canContinue = (s) =>
   s.stop_reason !== "TARGET_REACHED";
 /** Trang quét theo dõi tiến độ phiên chạy tiếp (DETAIL = quét thông tin Page theo link / tệp) */
 const CONTINUE_ROUTES = { FOLLOW: "/scanner/followers", POST_SCAN: "/scanner/posts", DETAIL: "/scanner/search" };
+/** DETAIL mở đúng tab luồng của nó (Nhập link / Tải tệp) trên màn Quét thông tin page */
+const continueRouteOf = (jobType, sourceType) =>
+  jobType === "DETAIL"
+    ? `/scanner/search?tab=${sourceType === "UPLOAD" ? "file" : "link"}`
+    : CONTINUE_ROUTES[jobType] || "/scanner/search";
 const isPageJob = (s) => s.job_type !== "FOLLOW" && s.job_type !== "POST_SCAN";
 const unitOf = (s) => (s.job_type === "FOLLOW" ? "UID" : s.job_type === "POST_SCAN" ? "bài viết" : "Page");
 const typeLabel = (s) =>
@@ -229,6 +274,11 @@ export default function PageScannerHistoryModule() {
   const [detailTotal, setDetailTotal] = useState(0);
   const [detailTab, setDetailTab] = useState("data");
   const detailLogs = useMemo(() => (detail ? parseSessionLogs(detail) : []), [detail]);
+  const [detailCount, setDetailCount] = useState(0); // tổng số dòng dữ liệu của phiên (cho nhãn tab)
+  const [detailExportOpen, setDetailExportOpen] = useState(false);
+  const [detailSaveKeys, setDetailSaveKeys] = useState(null); // != null → mở modal lưu vào danh mục
+  const [detailSaveLoading, setDetailSaveLoading] = useState(false);
+  const accountNames = useAccountNames();
 
   const requestSeq = useRef(0);
   const detailSeq = useRef(0);
@@ -319,6 +369,20 @@ export default function PageScannerHistoryModule() {
   /* Xuất Excel: các dòng đã chọn, nếu không chọn thì toàn bộ kết quả lọc */
   const handleExport = async () => {
     try {
+      if (!selected.size && !total) {
+        toast.warning("Không có phiên quét nào để xuất.", { key: "m11-history-export" });
+        return;
+      }
+      // Mở hộp thoại "Lưu thành" NGAY khi bấm (trước khi tải dữ liệu) — chờ API xong mới mở thì trình duyệt chặn picker
+      const suffix = range.from || range.to ? `${range.from || "dau"}_${range.to || "nay"}` : "tat_ca";
+      const target = await pickSaveTarget({
+        suggestedName: `Lich_su_quet_page_${suffix}.xlsx`,
+        types: [{ description: "Tệp Excel", accept: { "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": [".xlsx"] } }],
+      });
+      if (target.cancelled) {
+        notifyExportResult({ status: "cancelled", fileName: target.fileName }, { key: "m11-history-export" });
+        return;
+      }
       let rows = [...selected.values()];
       if (!rows.length) {
         for (let p = 1; ; p += 1) {
@@ -354,20 +418,11 @@ export default function PageScannerHistoryModule() {
       sheet["!cols"] = [5, 9, 22, 34, 16, 18, 10, 18, 20, 20, 14, 14, 22, 40].map((wch) => ({ wch }));
       const book = XLSX.utils.book_new();
       XLSX.utils.book_append_sheet(book, sheet, "Lịch sử quét page");
-      const suffix = range.from || range.to ? `${range.from || "dau"}_${range.to || "nay"}` : "tat_ca";
       const wbout = XLSX.write(book, { bookType: "xlsx", type: "array" });
       const blob = new Blob([wbout], {
         type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
       });
-      const res = await saveBlobFile(blob, {
-        suggestedName: `Lich_su_quet_page_${suffix}.xlsx`,
-        types: [
-          {
-            description: "Tệp Excel",
-            accept: { "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": [".xlsx"] },
-          },
-        ],
-      });
+      const res = await writeSaveTarget(target, blob);
       notifyExportResult(res, {
         successMessage: `Đã xuất ${fmtNum(rows.length)} phiên quét ra file "${res.fileName}".`,
         key: "m11-history-export",
@@ -381,7 +436,7 @@ export default function PageScannerHistoryModule() {
   const fetchDetailPages = async (session, p) => {
     if (isPageJob(session)) {
       const res = await getScannedPages({ session_id: session.id, page: p, page_size: DETAIL_PAGE_SIZE });
-      return { items: res.items || [], pages: Math.ceil((res.total || 0) / DETAIL_PAGE_SIZE) };
+      return { items: res.items || [], pages: Math.ceil((res.total || 0) / DETAIL_PAGE_SIZE), count: Number(res.total || 0) };
     }
     const res = await (session.job_type === "FOLLOW" ? getSessionFollowerPages : getSessionPostPages)(session.id);
     const all = (res.items || []).map((r) => ({
@@ -392,6 +447,7 @@ export default function PageScannerHistoryModule() {
     return {
       items: all.slice((p - 1) * DETAIL_PAGE_SIZE, p * DETAIL_PAGE_SIZE),
       pages: Math.ceil(all.length / DETAIL_PAGE_SIZE),
+      count: all.length,
     };
   };
 
@@ -405,6 +461,7 @@ export default function PageScannerHistoryModule() {
       if (seq !== detailSeq.current) return;
       setDetailPages(res.items);
       setDetailTotal(res.pages);
+      setDetailCount(res.count);
     } catch (err) {
       if (seq === detailSeq.current) toast.error(`Lỗi tải chi tiết: ${err.message}`);
     } finally {
@@ -433,11 +490,102 @@ export default function PageScannerHistoryModule() {
     setDetailTab("data");
     setDetailPages([]);
     setDetailTotal(0);
+    setDetailCount(0);
+    setDetailExportOpen(false);
+    setDetailSaveKeys(null);
     loadDetailPages(1, session);
     refreshDetail(session);
   };
 
   const closeDetail = useCallback(() => setDetailOpen(false), []);
+
+  /* Toàn bộ page thu được của một phiên (xuất file / lưu danh mục) — tải theo lô 1000 */
+  const loadAllSessionPages = async (sessionId) => {
+    const out = [];
+    for (let p = 1; p <= 100; p += 1) {
+      const data = await getScannedPages({ session_id: sessionId, page: p, page_size: 1000 });
+      const chunk = data?.items || [];
+      out.push(...chunk);
+      if (chunk.length < 1000 || out.length >= Number(data?.total || 0)) break;
+    }
+    return out;
+  };
+  const openDetailSave = async () => {
+    if (!detail || detailSaveLoading) return;
+    setDetailSaveLoading(true);
+    try {
+      const rows = await loadAllSessionPages(detail.id);
+      const keys = [...new Set(rows.map((r) => r.page_key).filter(Boolean))];
+      if (!keys.length) toast.warning("Phiên này chưa có page nào để lưu.");
+      else setDetailSaveKeys(keys);
+    } catch (err) {
+      toast.error(`Không tải được page của phiên: ${err.message}`);
+    } finally {
+      setDetailSaveLoading(false);
+    }
+  };
+
+  /* Ô số liệu + nội dung trạng thái trống của modal chi tiết */
+  const detailSkipped = detail ? Number(detail.total_skipped_existing) || skippedFromLogs(detailLogs) : 0;
+  const detailStats = useMemo(() => {
+    if (!detail) return [];
+    const unit = unitOf(detail);
+    const done = Number(detail.total_unique || 0);
+    const goal = Number(detail.max_results || 0);
+    const hashtag = detail.source_type === "HASHTAG";
+    const items = [
+      {
+        key: "got",
+        label: `${unit} thu được`,
+        value: goal ? `${fmtNum(done)} / ${fmtNum(goal)}` : done,
+        color: goal && done >= goal ? "text-emerald-600" : "text-primary",
+        progress: goal ? done / goal : null,
+        hint: goal ? `Mục tiêu ${fmtNum(goal)} ${unit}` : undefined,
+      },
+      {
+        key: "seen",
+        label: hashtag ? "Bài viết đã xem" : isPageJob(detail) ? "Page đã gặp" : `${unit} đã gặp`,
+        value: Number(detail.total_seen || 0),
+        hint: hashtag ? "Số bài viết đã đọc trong feed hashtag" : "Tổng số mục bắt gặp khi quét (gồm cả trùng)",
+      },
+    ];
+    if (hashtag || detailSkipped > 0) {
+      items.push({
+        key: "exist",
+        label: "Đã có trong kho",
+        value: detailSkipped,
+        color: "text-amber-600",
+        hint: "Page đã có sẵn trong danh sách page nên được bỏ qua (không tính vào mục tiêu)",
+      });
+    }
+    if (!hashtag) {
+      items.push({
+        key: "dup",
+        label: "Trùng trong phiên",
+        value: Number(detail.total_duplicates || 0),
+        color: "text-slate-500",
+        hint: "Gặp lại nhiều lần trong cùng phiên — chỉ tính 1 lần",
+      });
+    }
+    return items;
+  }, [detail, detailSkipped]);
+
+  const detailEmptyText = useMemo(() => {
+    if (!detail) return {};
+    if (isLive(detail)) return { title: "Đang quét…", desc: "Dữ liệu sẽ hiện ở đây khi phiên thu được kết quả." };
+    const done = Number(detail.total_unique || 0);
+    if (isPageJob(detail) && detailSkipped > 0 && !done) {
+      return {
+        title: "Không có Page mới",
+        desc: `Phiên gặp ${fmtNum(detailSkipped)} Page nhưng tất cả đã có sẵn trong kho nên được bỏ qua. Thử hashtag / từ khóa khác, hoặc đổi tài khoản để có feed khác.`,
+      };
+    }
+    const reason = STOP_REASONS[detail.stop_reason]?.label;
+    return {
+      title: "Phiên này chưa thu được dữ liệu",
+      desc: detail.error_message ? `Lỗi: ${detail.error_message}` : reason ? `Lý do dừng: ${reason}.` : undefined,
+    };
+  }, [detail, detailSkipped]);
 
   /* Phiên đang chạy → cập nhật thống kê + nhật ký trong modal */
   const detailLive = detailOpen && detail && isLive(detail);
@@ -450,11 +598,11 @@ export default function PageScannerHistoryModule() {
 
   /* Esc đóng modal */
   useEffect(() => {
-    if (!detailOpen) return undefined;
+    if (!detailOpen || detailExportOpen || detailSaveKeys !== null) return undefined;
     const onKey = (e) => e.key === "Escape" && closeDetail();
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [detailOpen, closeDetail]);
+  }, [detailOpen, closeDetail, detailExportOpen, detailSaveKeys]);
 
   const handleStop = async (session) => {
     const ok = await askConfirm({
@@ -487,7 +635,7 @@ export default function PageScannerHistoryModule() {
       refreshMiniProgress(); // thẻ tiến độ góc màn hình hiện ngay
       // Ticket #39: ở lại Lịch sử thì không xem được tiến độ (log trực tiếp, Tạm dừng / Dừng, kết quả) → chuyển sang
       // trang quét đúng loại phiên; trang đó tự khôi phục phiên đang chạy (giống "Chạy tiếp" của Module 10)
-      router.push(CONTINUE_ROUTES[res?.job_type || session.job_type] || "/scanner/search");
+      router.push(continueRouteOf(res?.job_type || session.job_type, res?.source_type || session.source_type));
     } catch (err) {
       toast.error(`Không chạy tiếp được: ${err?.message || err}`, { key: "m11-history-continue" });
     }
@@ -684,18 +832,24 @@ export default function PageScannerHistoryModule() {
             role="dialog"
             aria-modal="true"
             aria-label={`Chi tiết phiên #${detail.id}`}
-            className="relative z-10 flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl"
+            className="relative z-10 flex max-h-[90vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl"
           >
-            {/* Header */}
+            {/* Header: mục tiêu · trạng thái (gộp lý do dừng) · loại tác vụ · thời gian */}
             <div className="flex items-start justify-between gap-4 border-b border-slate-100 px-6 py-4">
               <div className="min-w-0">
                 <h2 className="truncate text-base font-bold text-slate-800" title={targetText(detail)}>
-                  Chi tiết phiên #{detail.id}: <span className="text-primary">{targetText(detail)}</span>
+                  Phiên #{detail.id}: <span className="text-primary">{targetText(detail)}</span>
                 </h2>
-                <div className="mt-1 flex flex-wrap items-center gap-2">
-                  <StatusBadge status={detail.status} />
-                  <StopReasonBadge reason={detail.stop_reason} />
-                  <span className="text-[11px] text-slate-400">{formatDt(detail.started_at)}</span>
+                <div className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1">
+                  <StatusBadge status={detail.status} note={stopNoteOf(detail)} />
+                  <span className="text-[11px] font-medium text-slate-500">{typeLabel(detail)}</span>
+                  <span className="text-slate-300">·</span>
+                  <TimeRange
+                    start={detail.started_at}
+                    end={detail.finished_at}
+                    durationSeconds={detail.duration_seconds}
+                    live={isLive(detail)}
+                  />
                 </div>
               </div>
               <div className="flex shrink-0 items-center gap-2">
@@ -709,64 +863,49 @@ export default function PageScannerHistoryModule() {
                     <Play className="size-3.5" /> Chạy tiếp
                   </button>
                 )}
-                <button
-                  type="button"
-                  onClick={closeDetail}
-                  aria-label="Đóng"
-                  className="rounded-lg p-1.5 hover:bg-slate-100"
-                >
+                <button type="button" onClick={closeDetail} aria-label="Đóng" className="rounded-lg p-1.5 hover:bg-slate-100">
                   <X className="size-4 text-slate-500" />
                 </button>
               </div>
             </div>
 
-            {/* Stats row */}
-            <div className="grid grid-cols-4 divide-x divide-slate-100 border-b border-slate-100 bg-slate-50">
-              {[
-                { label: `${unitOf(detail)} duy nhất`, value: detail.total_unique ?? 0, color: "text-primary" },
-                { label: "Đã xem", value: detail.total_seen ?? 0, color: "text-slate-700" },
-                { label: "Trùng đã loại", value: detail.total_duplicates ?? 0, color: "text-amber-600" },
-                { label: "Batch đã cuộn", value: detail.batches_count ?? 0, color: "text-slate-600" },
-              ].map(({ label, value, color }) => (
-                <div key={label} className="px-5 py-4 text-center">
-                  <p className={`text-xl font-bold ${color}`}>{value}</p>
-                  <p className="text-[10px] text-slate-400 mt-0.5">{label}</p>
-                </div>
-              ))}
-            </div>
+            <StatGrid items={detailStats} />
 
-            {/* Meta info */}
-            <div className="flex flex-wrap gap-x-6 gap-y-1.5 border-b border-slate-100 px-6 py-3 text-[11px]">
-              <span className="text-slate-400">Tài khoản: <span className="font-semibold text-slate-600 font-mono">{detail.account_uid || "—"}</span></span>
-              <span className="text-slate-400">Nguồn: <span className="font-semibold text-slate-600">{detail.source_type}</span></span>
-              <span className="text-slate-400">Thời lượng: <span className="font-semibold text-slate-600">{formatDuration(detail.duration_seconds)}</span></span>
-              <span className="text-slate-400">Mục tiêu: <span className="font-semibold text-slate-600">{detail.max_results} {unitOf(detail)}</span></span>
+            {/* Tài khoản quét + lỗi */}
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-slate-100 px-6 py-2.5">
+              <span className="text-[11px] text-slate-400">Tài khoản</span>
+              <AccountChips uids={[detail.account_uid]} names={accountNames} />
               {detail.error_message && (
-                <span className="basis-full text-red-600">Lỗi: <span className="font-semibold">{detail.error_message}</span></span>
+                <span className="basis-full text-[11px] text-red-600">
+                  Lỗi: <span className="font-semibold">{detail.error_message}</span>
+                </span>
               )}
             </div>
 
-            {/* Tabs */}
-            <div className="flex gap-1 border-b border-slate-100 px-6">
-              {[
-                { key: "data", label: "Dữ liệu thu thập", Icon: BarChart2 },
+            <DetailTabs
+              tabs={[
+                {
+                  key: "data",
+                  label: `${isPageJob(detail) ? "Page thu được" : "Page đã quét"}${detailCount ? ` (${fmtNum(detailCount)})` : ""}`,
+                  Icon: BarChart2,
+                },
                 { key: "logs", label: `Nhật ký chạy${detailLogs.length ? ` (${fmtNum(detailLogs.length)})` : ""}`, Icon: ScrollText },
-              ].map(({ key, label, Icon }) => (
-                <button
-                  key={key}
-                  type="button"
-                  onClick={() => setDetailTab(key)}
-                  className={`-mb-px inline-flex items-center gap-1.5 border-b-2 px-3 py-2.5 text-xs font-semibold transition-colors ${
-                    detailTab === key
-                      ? "border-[#2563EB] text-[#2563EB]"
-                      : "border-transparent text-slate-500 hover:text-slate-700"
-                  }`}
-                >
-                  <Icon className="size-3.5" />
-                  {label}
-                </button>
-              ))}
-            </div>
+              ]}
+              value={detailTab}
+              onChange={setDetailTab}
+              right={
+                detailTab === "data" && isPageJob(detail) && detailCount > 0 ? (
+                  <>
+                    <ToolbarButton icon={detailSaveLoading ? Loader2 : FolderPlus} onClick={openDetailSave} disabled={detailSaveLoading}>
+                      Lưu vào danh mục
+                    </ToolbarButton>
+                    <ToolbarButton icon={Download} tone="emerald" onClick={() => setDetailExportOpen(true)}>
+                      Xuất file
+                    </ToolbarButton>
+                  </>
+                ) : null
+              }
+            />
 
             {detailTab === "logs" ? (
               <div className="flex-1 overflow-auto p-4">
@@ -780,100 +919,138 @@ export default function PageScannerHistoryModule() {
                 )}
               </div>
             ) : (
-            <>
-            {/* Pages list */}
-            <div className="min-h-[240px] flex-1 overflow-auto">
-              {detailPagesLoading ? (
-                <div className="flex h-full items-center justify-center text-slate-400">
-                  <div className="text-center">
-                    <Loader2 className="mx-auto mb-2 size-6 animate-spin text-primary" />
-                    <p className="text-xs">Đang tải danh sách Page...</p>
-                  </div>
-                </div>
-              ) : (
-                <table className="w-full text-left text-[11px]">
-                  <thead className="sticky top-0 bg-slate-50">
-                    <tr className="border-b border-slate-200">
-                      <th className="w-10 px-4 py-2.5 text-slate-500 font-semibold">STT</th>
-                      <th className="px-4 py-2.5 text-slate-500 font-semibold">TÊN PAGE</th>
-                      <th className="px-4 py-2.5 text-slate-500 font-semibold">LINK</th>
-                      {isPageJob(detail) ? (
-                        <>
-                          <th className="px-4 py-2.5 text-slate-500 font-semibold">FOLLOWERS</th>
-                          <th className="px-4 py-2.5 text-slate-500 font-semibold">BATCH</th>
-                        </>
-                      ) : (
-                        <th className="px-4 py-2.5 text-slate-500 font-semibold uppercase">Số {unitOf(detail)}</th>
-                      )}
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {detailPages.length === 0 && (
-                      <tr>
-                        <td colSpan={5} className="py-14 text-center text-slate-400">Phiên này chưa thu được dữ liệu.</td>
-                      </tr>
-                    )}
-                    {detailPages.map((p, idx) => (
-                      <tr key={p.page_key} className="hover:bg-slate-50">
-                        <td className="px-4 py-2 text-slate-400 font-mono">
-                          {(detailPage - 1) * DETAIL_PAGE_SIZE + idx + 1}
-                        </td>
-                        <td className="px-4 py-2">
-                          <div className="flex items-center gap-2">
-                            <Avatar className="size-6 shrink-0">
-                              {p.avatar_url && <AvatarImage src={p.avatar_url} />}
-                              <AvatarFallback className={AVATAR_COLORS[idx % AVATAR_COLORS.length]}>
-                                {initialsOf(p.page_name || "FB")}
-                              </AvatarFallback>
-                            </Avatar>
-                            <div>
-                              <div className="flex items-center gap-1">
-                                <span className="font-semibold text-slate-700 truncate max-w-[160px]">{p.page_name || bareKey(p.page_key) || "—"}</span>
-                                {p.is_verified === true && <BadgeCheck className="size-3 text-blue-500" />}
+              <>
+                <div className="min-h-[240px] flex-1 overflow-auto">
+                  {detailPagesLoading ? (
+                    <div className="flex h-full min-h-[240px] items-center justify-center text-slate-400">
+                      <div className="text-center">
+                        <Loader2 className="mx-auto mb-2 size-6 animate-spin text-primary" />
+                        <p className="text-xs">Đang tải danh sách Page...</p>
+                      </div>
+                    </div>
+                  ) : detailPages.length === 0 ? (
+                    <DetailEmpty
+                      icon={isLive(detail) ? Loader2 : Inbox}
+                      {...detailEmptyText}
+                      action={
+                        detailLogs.length ? (
+                          <ToolbarButton icon={ScrollText} onClick={() => setDetailTab("logs")}>
+                            Xem nhật ký chạy
+                          </ToolbarButton>
+                        ) : null
+                      }
+                    />
+                  ) : (
+                    <table className="w-full text-left text-[11px]">
+                      <thead className="sticky top-0 z-[1] bg-slate-50">
+                        <tr className="border-b border-slate-200 [&_th]:px-4 [&_th]:py-2.5 [&_th]:font-semibold [&_th]:uppercase [&_th]:text-slate-500">
+                          <th className="w-12">STT</th>
+                          <th>Page</th>
+                          {isPageJob(detail) ? (
+                            <>
+                              <th className="text-right">Followers</th>
+                              {detail.source_type === "HASHTAG" && <th className="text-right">Bài khớp hashtag</th>}
+                              <th>Liên hệ</th>
+                            </>
+                          ) : (
+                            <th className="text-right">Số {unitOf(detail)}</th>
+                          )}
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {detailPages.map((p, idx) => (
+                          <tr key={p.page_key} className="hover:bg-slate-50 [&_td]:px-4 [&_td]:py-2">
+                            <td className="font-mono text-slate-400">{(detailPage - 1) * DETAIL_PAGE_SIZE + idx + 1}</td>
+                            <td>
+                              <div className="flex min-w-0 items-center gap-2">
+                                <Avatar className="size-7 shrink-0">
+                                  {p.avatar_url && <AvatarImage src={p.avatar_url} />}
+                                  <AvatarFallback className={AVATAR_COLORS[idx % AVATAR_COLORS.length]}>
+                                    {initialsOf(p.page_name || "FB")}
+                                  </AvatarFallback>
+                                </Avatar>
+                                <div className="min-w-0">
+                                  <div className="flex min-w-0 items-center gap-1">
+                                    <span className="max-w-[420px] truncate font-semibold text-slate-700" title={p.page_name || bareKey(p.page_key)}>
+                                      {p.page_name || bareKey(p.page_key) || "—"}
+                                    </span>
+                                    {p.is_verified === true && <BadgeCheck className="size-3 shrink-0 text-blue-500" />}
+                                    {p.page_url && (
+                                      <a
+                                        href={p.page_url}
+                                        target="_blank"
+                                        rel="noreferrer"
+                                        title="Mở trang Facebook"
+                                        aria-label={`Mở ${p.page_name || "page"} trên Facebook`}
+                                        className="shrink-0 rounded p-0.5 text-slate-400 hover:bg-blue-50 hover:text-primary"
+                                      >
+                                        <ExternalLink className="size-3" />
+                                      </a>
+                                    )}
+                                  </div>
+                                  <span className="block max-w-[420px] truncate text-[10px] text-slate-400">
+                                    {[cleanCategory(p.category), `ID: ${bareKey(p.page_key)}`].filter(Boolean).join(" · ")}
+                                  </span>
+                                </div>
                               </div>
-                              <span className="text-[10px] text-slate-400 truncate block max-w-[160px]">{p.category}</span>
-                            </div>
-                          </div>
-                        </td>
-                        <td className="px-4 py-2">
-                          {p.page_url ? (
-                            <a href={p.page_url} target="_blank" rel="noreferrer"
-                               className="flex items-center gap-1 text-primary hover:underline truncate max-w-[180px]">
-                              <span className="truncate">
-                                {p.page_url.replace("https://www.facebook.com/", "fb.com/")}
-                              </span>
-                              <ExternalLink className="size-3 shrink-0" />
-                            </a>
-                          ) : "—"}
-                        </td>
-                        {isPageJob(detail) ? (
-                          <>
-                            <td className="px-4 py-2 text-slate-600">
-                              {p.follower_count ? p.follower_count.toLocaleString("vi-VN") : "—"}
                             </td>
-                            <td className="px-4 py-2 text-slate-400">
-                              {p.batch_index ? `Batch ${p.batch_index}` : "—"}
-                            </td>
-                          </>
-                        ) : (
-                          <td className="px-4 py-2 font-bold text-[#059669]">{fmtNum(p.item_count)}</td>
-                        )}
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              )}
-            </div>
+                            {isPageJob(detail) ? (
+                              <>
+                                <td className="text-right font-mono text-slate-600">
+                                  {p.follower_count ? fmtNum(p.follower_count) : "—"}
+                                </td>
+                                {detail.source_type === "HASHTAG" && (
+                                  <td className="text-right font-mono text-slate-600">{p.hashtag_post_count ? fmtNum(p.hashtag_post_count) : "—"}</td>
+                                )}
+                                <td className="max-w-[220px] truncate text-slate-500" title={[p.phone, p.email].filter(Boolean).join(" · ")}>
+                                  {[p.phone, p.email].filter(Boolean).join(" · ") || "—"}
+                                </td>
+                              </>
+                            ) : (
+                              <td className="text-right font-bold text-[#059669]">{fmtNum(p.item_count)}</td>
+                            )}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  )}
+                </div>
 
-            {/* Detail pages pagination */}
-            {detailTotal > 1 && (
-              <div className="flex items-center justify-end gap-1 border-t border-slate-100 px-6 py-3">
-                <Pager page={detailPage} totalPages={detailTotal} onChange={(p) => loadDetailPages(p)} />
-              </div>
-            )}
-            </>
+                {detailTotal > 1 && (
+                  <div className="flex items-center justify-end gap-1 border-t border-slate-100 px-6 py-3">
+                    <Pager page={detailPage} totalPages={detailTotal} onChange={(p) => loadDetailPages(p)} />
+                  </div>
+                )}
+              </>
             )}
           </div>
+
+          <ExportFileModal
+            open={detailExportOpen}
+            onClose={() => setDetailExportOpen(false)}
+            title={`Xuất page của phiên #${detail.id}`}
+            scopes={[
+              {
+                id: "session",
+                label: `Toàn bộ page thu được trong phiên #${detail.id}`,
+                count: detailCount || null,
+                fileName: `page_phien_${detail.id}`,
+                getRows: () => loadAllSessionPages(detail.id),
+              },
+            ]}
+            defaultScope="session"
+            toTable={sessionPageTable}
+            lineOf={(r) => bareKey(r.page_key)}
+            txtLabel="Danh sách ID Page (.txt)"
+            baseName={`page_phien_${detail.id}`}
+            sheetName="Page"
+            noun="page"
+          />
+          <SavePageListModal
+            isOpen={detailSaveKeys !== null}
+            onClose={() => setDetailSaveKeys(null)}
+            pageKeys={detailSaveKeys || []}
+          />
         </div>
       )}
     </div>

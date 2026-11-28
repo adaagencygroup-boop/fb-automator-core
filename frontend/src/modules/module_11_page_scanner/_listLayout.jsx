@@ -6,6 +6,7 @@ import {
   Download,
   ChevronLeft,
   ChevronRight,
+  ChevronDown,
   Loader2,
   FolderInput,
   Trash2,
@@ -18,9 +19,10 @@ import { Input } from "@/components/ui/input";
 import { Checkbox } from "@/components/ui/checkbox";
 
 /** Header trang DS theo Figma */
-export function ListPageHeader({ title, subtitle, actionHref, actionLabel }) {
+export function ListPageHeader({ title, subtitle, actionHref, actionLabel, actions }) {
   return (
-    <div className="mb-4">
+    <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
+      <div className="min-w-0">
       <h1 className="font-heading text-xl font-bold text-slate-900">{title}</h1>
       <p className="mt-1 text-xs text-slate-500">
         {subtitle}
@@ -33,6 +35,8 @@ export function ListPageHeader({ title, subtitle, actionHref, actionLabel }) {
           </>
         ) : null}
       </p>
+      </div>
+      {actions ? <div className="flex shrink-0 items-center gap-2">{actions}</div> : null}
     </div>
   );
 }
@@ -68,7 +72,7 @@ export function ListSidePanel({
           />
         </div>
       </div>
-      <div className="min-h-0 flex-1 space-y-1 overflow-y-auto overscroll-contain p-2">{children}</div>
+      <div className="min-h-0 flex-1 space-y-0.5 overflow-y-auto overscroll-contain p-2">{children}</div>
     </Card>
   );
 }
@@ -80,14 +84,15 @@ export function SideListItem({
   subtitle,
   badge,
   avatar,
+  menu, // tuỳ chọn: nút ⋮ (CategoryMenuButton) — đặt nổi bên phải, ngoài nút chọn
 }) {
-  return (
+  const item = (
     <button
       type="button"
       onClick={onClick}
       className={`flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left transition ${
         active ? "bg-primary/10 ring-1 ring-primary/30" : "hover:bg-slate-50"
-      }`}
+      } ${menu ? "pr-9" : ""}`}
     >
       {avatar}
       <div className="min-w-0 flex-1">
@@ -101,6 +106,74 @@ export function SideListItem({
       ) : null}
     </button>
   );
+  if (!menu) return item;
+  return (
+    <div className="relative">
+      {item}
+      <div className="absolute right-1 top-1/2 -translate-y-1/2">{menu}</div>
+    </div>
+  );
+}
+
+/**
+ * Mục cột trái dạng gọn (1 dòng ~36px): [icon nhỏ] Tên … [badge][⋮].
+ * Cột badge luôn thẳng hàng: chỗ của nút ⋮ (w-6) luôn được giữ, kể cả khi mục không có menu.
+ * menu: render-prop (active) => node — vd <CategoryMenuButton revealOnHover={!active} />.
+ */
+export function SideNavItem({ active, onClick, title, tooltip, badge, icon, menu }) {
+  return (
+    <div className="group relative">
+      <button
+        type="button"
+        onClick={onClick}
+        title={tooltip || (typeof title === "string" ? title : undefined)}
+        aria-current={active ? "true" : undefined}
+        className={`flex h-9 w-full items-center gap-2 rounded-md pl-2.5 pr-8 text-left transition ${
+          active
+            ? "bg-primary/10 text-slate-900"
+            : "text-slate-700 hover:bg-slate-50"
+        }`}
+      >
+        {active ? <span aria-hidden className="absolute inset-y-1.5 left-0 w-[3px] rounded-r bg-primary" /> : null}
+        {icon ? <span className="flex size-5 shrink-0 items-center justify-center">{icon}</span> : null}
+        <span className={`min-w-0 flex-1 truncate text-[12px] ${active ? "font-semibold" : "font-medium"}`}>{title}</span>
+        {badge != null ? (
+          <span
+            className={`shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-semibold tabular-nums ${
+              active ? "bg-primary/15 text-primary" : "bg-slate-100 text-slate-600"
+            }`}
+          >
+            {badge}
+          </span>
+        ) : null}
+      </button>
+      {menu ? <div className="absolute right-1 top-1/2 flex w-6 -translate-y-1/2 justify-center">{menu(active)}</div> : null}
+    </div>
+  );
+}
+
+/** Nhóm có tiêu đề thu gọn được: ▾ TÊN (số). Thu gọn → ẩn nội dung. */
+export function SideSection({ title, count, open = true, onToggle, children }) {
+  return (
+    <div className="pt-1.5">
+      <button
+        type="button"
+        onClick={onToggle}
+        aria-expanded={open}
+        className="flex w-full items-center gap-1 rounded px-1.5 py-1 text-[9px] font-bold uppercase tracking-wide text-slate-400 hover:text-slate-600"
+      >
+        <ChevronDown className={`size-3 transition-transform ${open ? "" : "-rotate-90"}`} />
+        <span>{title}</span>
+        {count != null ? <span className="font-semibold normal-case text-slate-400">({count})</span> : null}
+      </button>
+      {open ? <div className="mt-0.5 space-y-0.5">{children}</div> : null}
+    </div>
+  );
+}
+
+/** Đường kẻ chia nhóm trong cột trái */
+export function SideDivider() {
+  return <div className="mx-1 my-1.5 border-t border-slate-100" />;
 }
 
 /** Thanh chọn hàng (Figma: N đang tick · Chuyển danh mục · Xuất · Xóa (N)) */

@@ -364,14 +364,15 @@ def read_profile(
     check_account(driver)
     main = _read_main(driver, stop)
     check_account(driver)
-    name = (main.get("name") or "").strip()
+    name = " ".join((main.get("name") or "").split())  # gộp khoảng trắng lạ ( ) trong tên
     state = page_state(main.get("text") or "", bool(name))
     if state == "BLOCKED":
         raise AccountBlocked("Facebook chặn tạm thời tài khoản quét")
     if state == "UNAVAILABLE":
         raise ProfileSkipped("Trang không tồn tại hoặc không xem được")
-    if state == "LOCKED":
-        raise ProfileSkipped("Trang cá nhân đã khóa")
+    # Trang khóa bảo vệ: Facebook vẫn hiện tên, ảnh, số bạn bè và phần Giới thiệu công khai
+    # (quê quán, công việc, học vấn) → vẫn quét; chỉ thiếu những gì chủ trang để "Bạn bè".
+    locked = state == "LOCKED"
     if not name:
         text = " ".join((main.get("text") or "").split())[:200]
         logger.error(f"[Module 13] Không đọc được tên: url={driver.current_url} h1={main.get('h1_count')} text={text!r}")
@@ -390,6 +391,7 @@ def read_profile(
         "uid": uid or target_key, "username": username, "name": name, "url": key_to_url(f"user:{username}" if username else page_key),
         "avatar_url": main.get("avatar") or "", "bio": main.get("bio") or source_bio,
         "bio_source": "header" if main.get("bio") else "source" if source_bio else None,
+        "locked": locked,
     }
     data.update(parse_counts(header))
     data.update(parse_intro(clean_lines(intro)))
