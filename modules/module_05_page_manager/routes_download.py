@@ -17,7 +17,6 @@ from .runner import (
   run_tiktok_download_task,
   run_youtube_download_task,
 )
-_picker_lock = threading.Lock()
 router = APIRouter(prefix="/pages", tags=["Module 05: Media & Downloads"])
 class TikTokDownloadRequest(BaseModel):
   download_folder: str = ""
@@ -753,27 +752,9 @@ def get_job_status(job_id: int):
   return {"job": job, "items": items}
 @router.post("/select-folder")
 def select_folder_endpoint(req: Optional[SelectFolderRequest] = None):
+  from modules.module_05_page_manager.picker_helper import open_module05_folder_dialog
   init_dir = (req.initial_dir if req else None) or ""
-  clean_init = init_dir.strip().strip('"').strip("'") if init_dir else ""
-  dialog_init = clean_init if (clean_init and os.path.exists(clean_init) and os.path.isdir(clean_init)) else ""
-  if not _picker_lock.acquire(blocking=False):
-    return {"folder": "", "error": "Cửa sổ chọn thư mục đang mở, vui lòng thao tác trên cửa sổ đó!", "success": False}
-  selected = ""
-  error_msg = ""
-  try:
-    if sys.platform == "win32":
-      from modules.module_05_page_manager.picker_helper import pick_folder_powershell
-      selected = pick_folder_powershell(dialog_init, "Chọn thư mục lưu video")
-    else:
-      selected = ""
-  except Exception as e:
-    error_msg = f"Lỗi chọn thư mục: {str(e)}"
-    selected = ""
-  finally:
-    _picker_lock.release()
-  if selected:
-    selected = os.path.normpath(selected)
-  return {"folder": selected or "", "success": bool(selected), "error": error_msg}
+  return open_module05_folder_dialog(init_dir, "Chọn thư mục lưu video")
 @router.get("/tiktok/auth-status")
 def get_tiktok_auth_status_endpoint():
   from core.media.tiktok_browser import get_tiktok_auth_status

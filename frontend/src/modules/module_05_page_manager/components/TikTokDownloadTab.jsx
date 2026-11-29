@@ -8,6 +8,7 @@ import { Table, TableHeader, TableBody, TableHead, TableRow, TableCell } from "@
 import { Settings, FolderOpen, Search, Trash2, HelpCircle, Play, Square, Terminal, Video, Flag, LogIn, LogOut, CheckCircle2, Loader2, AlertTriangle, AlertCircle, Edit3, ExternalLink, Maximize2, Lock } from "lucide-react";
 import { startTikTokDownloadJob, getJobStatus, stopJob, selectFolder, clearPageVideos, clearAllVideos, updatePageKeywords, getTikTokAuthStatus, openTikTokLogin, disconnectTikTok, getTikTokConfig, saveTikTokConfig, setSharedVideoFolder, getSharedVideoFolder } from "../service";
 import Pagination from "@/components/ui/pagination";
+import { toast } from "@/lib/toast";
 import PageVideosModal from "./PageVideosModal";
 import EditSourceModal from "./EditSourceModal";
 function PageLogo({ avatar, name }) {
@@ -179,14 +180,26 @@ export default function TikTokDownloadTab({ pages = [], loading = false, onPageU
       saveTikTokConfig({ download_folder: downloadFolder, max_videos: numVideos });
     } catch { }
   }, [downloadFolder, delaySec, maxVideos, concurrency]);
+  const isMountedRef = useRef(true);
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
   const handleSelectFolder = async () => {
     if (isPickingFolder || isActionLockedRef.current) return;
     isActionLockedRef.current = true;
     setIsPickingFolder(true);
     try {
       const res = await selectFolder(downloadFolder);
-      if (res && res.error) {
-        alert(res.error);
+      if (!isMountedRef.current) return;
+      if (res?.busy) {
+        toast.warning(res.error || "Cửa sổ chọn thư mục đang mở, vui lòng thao tác trên cửa sổ đó!", "ĐANG MỞ HỘP THOẠI");
+        return;
+      }
+      if (res?.error) {
+        toast.error(`Lỗi chọn thư mục: ${res.error}`);
         return;
       }
       if (res && res.folder) {
@@ -199,7 +212,9 @@ export default function TikTokDownloadTab({ pages = [], loading = false, onPageU
     } catch (err) {
       console.warn("Lỗi chọn thư mục:", err);
     } finally {
-      setIsPickingFolder(false);
+      if (isMountedRef.current) {
+        setIsPickingFolder(false);
+      }
       isActionLockedRef.current = false;
     }
   };

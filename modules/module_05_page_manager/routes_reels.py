@@ -10,7 +10,6 @@ import asyncio
 import queue
 import threading
 
-_reels_picker_lock = threading.Lock()
 from typing import List, Dict, Any, Optional
 from pydantic import BaseModel
 from fastapi import APIRouter, HTTPException, Query, Request, Depends
@@ -162,34 +161,10 @@ def get_accounts_and_pages(request: Request):
 
 @router.post("/select-folder")
 def select_reels_folder(req: Optional[SelectFolderRequest] = None):
-    """
-    Mở hộp thoại Windows native FolderBrowserDialog độc lập qua PowerShell (STA thread).
-    Hoạt động 100% ổn định trên Windows cả khi chạy dev lẫn khi build đóng gói PyInstaller / Tauri.
-    """
+    """Mở hộp thoại chọn thư mục gốc video Reels (Win32 Explorer-style, fallback PowerShell)."""
+    from modules.module_05_page_manager.picker_helper import open_module05_folder_dialog
     init_dir = (req.initial_dir if req else None) or ""
-    clean_init = init_dir.strip().strip('"').strip("'") if init_dir else ""
-    dialog_init = clean_init if (clean_init and os.path.exists(clean_init) and os.path.isdir(clean_init)) else ""
-
-    if not _reels_picker_lock.acquire(blocking=False):
-        return {"folder": "", "error": "Cửa sổ chọn thư mục đang mở, vui lòng thao tác trên cửa sổ đó!", "success": False}
-
-    selected = ""
-    error_msg = ""
-    try:
-        if sys.platform == "win32":
-            from modules.module_05_page_manager.picker_helper import pick_folder_powershell
-            selected = pick_folder_powershell(dialog_init, "Chọn thư mục gốc video Reels")
-        else:
-            selected = ""
-    except Exception as e:
-        error_msg = f"Lỗi chọn thư mục: {str(e)}"
-        selected = ""
-    finally:
-        _reels_picker_lock.release()
-
-    if selected:
-        selected = os.path.normpath(selected)
-    return {"folder": selected or "", "success": bool(selected), "error": error_msg}
+    return open_module05_folder_dialog(init_dir, "Chọn thư mục gốc video Reels")
 
 
 @router.post("/scan-folders", dependencies=[Depends(scoped_owner)])

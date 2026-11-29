@@ -49,6 +49,14 @@ const DEFAULT_REELS_CONFIG = {
   selectedPageIds: null,
 };
 
+const normalizeDirKey = (dir) =>
+  String(dir || "")
+    .trim()
+    .replace(/^["']+|["']+$/g, "")
+    .replace(/[\\/]+$/g, "")
+    .replace(/\//g, "\\")
+    .toLowerCase();
+
 function renderLogMessage(text) {
   if (!text) return "";
   const urlRegex = /(https?:\/\/[^\s]+)/g;
@@ -109,6 +117,15 @@ export default function ReelsPoster() {
   const isInitializedRef = useRef(false);
   const savedSelectedPageIdsRef = useRef(null);
   const isPagesLoadedRef = useRef(false);
+  const isMountedRef = useRef(true);
+  const lastScannedRootRef = useRef("");
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   // Cập nhật phút hiện tại định kỳ để hiển thị đếm ngược chính xác
   useEffect(() => {
@@ -157,6 +174,8 @@ export default function ReelsPoster() {
       setSleepMin(DEFAULT_REELS_CONFIG.sleepMin);
       setSleepMax(DEFAULT_REELS_CONFIG.sleepMax);
       setPageFolderOverrides(DEFAULT_REELS_CONFIG.pageFolderOverrides);
+      setAvailableFolders([]);
+      lastScannedRootRef.current = "";
       const all = new Set();
       accounts.forEach((a) => (a.pages || []).forEach((p) => all.add(String(p.page_id))));
       setSelectedPageIds(all);
@@ -180,19 +199,24 @@ export default function ReelsPoster() {
     try {
       setIsScanningFolders(true);
       const res = await selectReelsFolder(rootDir);
+      if (!isMountedRef.current) return;
       if (res?.success && res.folder) {
         setRootDir(res.folder);
         setSharedVideoFolder(res.folder);
         await handleScanFolders(res.folder, true);
         return;
       }
-      if (res?.error) {
+      if (res?.busy) {
+        toast.warning(res.error || "Cửa sổ chọn thư mục đang mở, vui lòng thao tác trên cửa sổ đó!", "ĐANG MỞ HỘP THOẠI");
+      } else if (res?.error) {
         toast.error(`Lỗi chọn thư mục: ${res.error}`);
       }
     } catch (err) {
       console.warn("Lỗi mở hộp thoại chọn thư mục native:", err);
     } finally {
-      setIsScanningFolders(false);
+      if (isMountedRef.current) {
+        setIsScanningFolders(false);
+      }
     }
   };
 
@@ -272,6 +296,9 @@ export default function ReelsPoster() {
   const handleScanFolders = async (dirToScan, isManual = false) => {
     const targetDir = (dirToScan || rootDir || "").trim();
     if (!targetDir) {
+      setAvailableFolders([]);
+      setPageFolderOverrides({});
+      lastScannedRootRef.current = "";
       if (isManual) {
         toast.warning("Vui lòng nhập đường dẫn thư mục gốc", "CẢNH BÁO");
         setLogs((prev) => [
@@ -284,6 +311,15 @@ export default function ReelsPoster() {
         ]);
       }
       return;
+    }
+
+    const nextDirKey = normalizeDirKey(targetDir);
+    const isDirChanged = Boolean(
+      lastScannedRootRef.current && nextDirKey && lastScannedRootRef.current !== nextDirKey
+    );
+    if (isDirChanged) {
+      setAvailableFolders([]);
+      setPageFolderOverrides({});
     }
 
     setIsScanningFolders(true);
@@ -304,23 +340,37 @@ export default function ReelsPoster() {
         scanReelsFolders(targetDir),
         new Promise((resolve) => setTimeout(resolve, 400))
       ]);
+      if (!isMountedRef.current) return;
 
       if (data?.success && Array.isArray(data.folders) && data.folders.length > 0) {
         if (data.root_dir) {
           setRootDir(data.root_dir);
         }
+        lastScannedRootRef.current = normalizeDirKey(data.root_dir || targetDir);
         setAvailableFolders(data.folders);
         let matchedCount = 0;
+        const overrides = {};
         if (data.matches) {
-          const overrides = {};
           Object.entries(data.matches).forEach(([pid, match]) => {
             if (match.folder_name) {
               overrides[pid] = match.folder_name;
               matchedCount++;
             }
           });
-          // Ưu tiên giữ lại các gán thư mục thủ công người dùng đã lưu trong prev
-          setPageFolderOverrides((prev) => ({ ...overrides, ...prev }));
+        }
+        if (isDirChanged) {
+          setPageFolderOverrides(overrides);
+        } else {
+          const validNames = new Set(data.folders.map((f) => f.folder_name));
+          setPageFolderOverrides((prev) => {
+            const kept = {};
+            Object.entries(prev).forEach(([pid, fname]) => {
+              if (fname === "" || validNames.has(fname)) {
+                kept[pid] = fname;
+              }
+            });
+            return { ...overrides, ...kept };
+          });
         }
 
         const totalVideos = data.folders.reduce((acc, f) => acc + (f.video_count || 0), 0);
@@ -340,6 +390,12 @@ export default function ReelsPoster() {
           ]);
         }
       } else if (data?.success && Array.isArray(data.folders) && data.folders.length === 0) {
+        if (data.root_dir) {
+          setRootDir(data.root_dir);
+        }
+        lastScannedRootRef.current = normalizeDirKey(data.root_dir || targetDir);
+        setAvailableFolders([]);
+        setPageFolderOverrides({});
         if (isManual) {
           toast.warning("Không tìm thấy thư mục con hoặc video nào trong đường dẫn này.", "CẢNH BÁO");
           setLogs((prev) => [
@@ -352,7 +408,11 @@ export default function ReelsPoster() {
           ]);
         }
       } else {
+        lastScannedRootRef.current = nextDirKey;
         setAvailableFolders([]);
+        if (isDirChanged) {
+          setPageFolderOverrides({});
+        }
         const errMsg = data?.error || "Thư mục không tồn tại hoặc không thể truy cập.";
         if (isManual) {
           toast.error(errMsg, "QUÉT THẤT BẠI");
@@ -367,8 +427,12 @@ export default function ReelsPoster() {
         }
       }
     } catch (err) {
+      if (!isMountedRef.current) return;
       console.warn("Scan folders error:", err);
       setAvailableFolders([]);
+      if (isDirChanged) {
+        setPageFolderOverrides({});
+      }
       if (isManual) {
         const errMsg = err?.response?.data?.detail || err?.message || "Không thể kết nối đến máy chủ để quét thư mục.";
         toast.error(errMsg, "QUÉT THẤT BẠI");
@@ -382,7 +446,9 @@ export default function ReelsPoster() {
         ]);
       }
     } finally {
-      setIsScanningFolders(false);
+      if (isMountedRef.current) {
+        setIsScanningFolders(false);
+      }
     }
   };
 
@@ -1543,7 +1609,7 @@ export default function ReelsPoster() {
                               </option>
                               {availableFolders.map((f) => (
                                 <option key={f.folder_name} value={f.folder_name} className="text-slate-800 bg-white">
-                                  {f.folder_name} ({f.video_count || 1} video)
+                                  {f.folder_name} ({f.video_count ?? 0} video)
                                 </option>
                               ))}
                             </select>

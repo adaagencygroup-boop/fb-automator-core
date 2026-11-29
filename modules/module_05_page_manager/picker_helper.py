@@ -1,7 +1,12 @@
 import sys
 import os
 import ctypes
+import threading
+import logging
 from ctypes import wintypes, POINTER, c_void_p, c_wchar_p, byref
+
+logger = logging.getLogger(__name__)
+_module05_picker_lock = threading.Lock()
 
 # 1. Kích hoạt Per-Monitor V2 DPI Awareness cấp hệ điều hành Windows để chống mờ chữ
 try:
@@ -46,8 +51,10 @@ def pick_folder_win32(initial_dir="", title="Chọn thư mục video"):
     ole32 = ctypes.windll.ole32
     shell32 = ctypes.windll.shell32
     user32 = ctypes.windll.user32
+    user32.GetForegroundWindow.restype = wintypes.HWND
+    ole32.CoTaskMemFree.argtypes = [c_void_p]
 
-    ole32.CoInitialize(None)
+    hr_co = ole32.CoInitialize(None)
     try:
         clsid_dialog = _make_guid("{DC1C5A9C-E88A-4dde-A5A1-60F82A20AEF7}")
         iid_dialog = _make_guid("{D57C7288-D4AD-4768-BE02-9D969532D960}")
@@ -58,7 +65,7 @@ def pick_folder_win32(initial_dir="", title="Chọn thư mục video"):
             byref(clsid_dialog), None, 1, byref(iid_dialog), byref(p_dialog)
         )
         if hr != 0 or not p_dialog.value:
-            return ""
+            raise RuntimeError(f"CoCreateInstance failed: 0x{hr & 0xFFFFFFFF:08X}")
 
         vtable = ctypes.cast(p_dialog, POINTER(POINTER(c_void_p))).contents
 
@@ -117,10 +124,11 @@ def pick_folder_win32(initial_dir="", title="Chọn thư mục video"):
         fn_Release(p_dialog)
         return selected_path
     finally:
-        ole32.CoUninitialize()
+        if hr_co in (0, 1):
+            ole32.CoUninitialize()
 
 
-def pick_folder_powershell(initial_dir="", title="Chọn thư mục video") -> str:
+def pick_folder_powershell(initial_dir="", title="Chọn thư mục video", timeout_sec=300) -> str:
     """
     Mở hộp thoại FolderBrowserDialog native qua PowerShell độc lập (STA thread).
     Hoạt động 100% ổn định trên Windows cả khi chạy source dev lẫn khi build đóng gói (PyInstaller / Tauri).
@@ -161,7 +169,7 @@ if ($res -eq [System.Windows.Forms.DialogResult]::OK) {{
             text=True,
             encoding="utf-8",
             errors="replace",
-            timeout=180,
+            timeout=timeout_sec,
             creationflags=creation_flags,
         )
         out = (proc.stdout or "").strip()
@@ -172,14 +180,74 @@ if ($res -eq [System.Windows.Forms.DialogResult]::OK) {{
     return ""
 
 
+def _run_win32_on_sta_thread(initial_dir: str, title: str) -> str:
+    """Chạy pick_folder_win32 trên STA thread riêng để COM không đụng threadpool FastAPI."""
+    result = {"path": "", "error": None}
+
+    def _worker():
+        try:
+            result["path"] = pick_folder_win32(initial_dir, title) or ""
+        except Exception as exc:
+            result["error"] = exc
+
+    t = threading.Thread(target=_worker, name="m05-folder-dialog", daemon=True)
+    t.start()
+    t.join()
+    if result["error"] is not None:
+        raise result["error"]
+    return result["path"]
+
+
+def open_module05_folder_dialog(initial_dir: str = "", title: str = "Chọn thư mục video") -> dict:
+    """Mở hộp thoại chọn thư mục cho Module 5 (Win32 Explorer-style trên STA thread, fallback PowerShell)."""
+    clean_init = initial_dir.strip().strip('"').strip("'") if initial_dir else ""
+    dialog_init = clean_init if (clean_init and os.path.exists(clean_init) and os.path.isdir(clean_init)) else ""
+
+    if not _module05_picker_lock.acquire(blocking=False):
+        return {
+            "folder": "",
+            "success": False,
+            "busy": True,
+            "error": "Cửa sổ chọn thư mục đang mở, vui lòng thao tác trên cửa sổ đó!",
+        }
+
+    selected = ""
+    error_msg = ""
+    try:
+        if sys.platform == "win32":
+            try:
+                selected = _run_win32_on_sta_thread(dialog_init, title)
+            except Exception as e:
+                logger.warning(f"Win32 folder dialog failed, falling back to PowerShell: {e}")
+                try:
+                    selected = pick_folder_powershell(dialog_init, title, timeout_sec=300)
+                except Exception as ps_err:
+                    error_msg = f"Lỗi chọn thư mục: {str(ps_err)}"
+                    selected = ""
+        else:
+            selected = ""
+
+        if selected and os.path.isdir(selected):
+            selected = os.path.normpath(selected)
+        else:
+            selected = ""
+    except Exception as e:
+        error_msg = f"Lỗi chọn thư mục: {str(e)}"
+        selected = ""
+    finally:
+        _module05_picker_lock.release()
+
+    return {
+        "folder": selected or "",
+        "success": bool(selected),
+        "busy": False,
+        "error": error_msg,
+    }
+
+
 def pick_folder(initial_dir="", title="Chọn thư mục video"):
     try:
         if sys.platform == "win32":
-            selected = pick_folder_powershell(initial_dir, title)
-            if selected:
-                print(os.path.normpath(selected))
-                return
-            # Fallback sang Win32 COM nếu PowerShell không mở được
             try:
                 selected = pick_folder_win32(initial_dir, title)
                 if selected:
@@ -187,6 +255,10 @@ def pick_folder(initial_dir="", title="Chọn thư mục video"):
                     return
             except Exception:
                 pass
+            selected = pick_folder_powershell(initial_dir, title)
+            if selected:
+                print(os.path.normpath(selected))
+                return
     except Exception as e:
         sys.stderr.write(str(e))
         sys.exit(1)
