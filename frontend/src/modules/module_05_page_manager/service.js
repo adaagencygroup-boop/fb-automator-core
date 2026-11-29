@@ -61,18 +61,25 @@ export function setSharedVideoFolder(dir) {
     localStorage.setItem(SHARED_VIDEO_DIR_KEY, clean);
   } catch {}
 }
+const FOLDER_PICKER_TIMEOUT_MS = 300000;
+
 export async function selectReelsFolder(initialDir) {
   try {
-    const res = await api.post("/api/pages/reels/select-folder", { initial_dir: initialDir || "" });
+    const res = await api.post(
+      "/api/pages/reels/select-folder",
+      { initial_dir: initialDir || "" },
+      { timeout: FOLDER_PICKER_TIMEOUT_MS }
+    );
     const folder = res?.folder || res?.path || "";
     return {
       folder,
       success: Boolean(res?.success ?? folder),
+      busy: Boolean(res?.busy),
       error: res?.error || ""
     };
   } catch (err) {
     console.warn("Lỗi gọi selectReelsFolder:", err);
-    return { folder: "", success: false, error: err?.message || "" };
+    return { folder: "", success: false, busy: false, error: err?.message || "" };
   }
 }
 export async function getReelsAccountsPages() {
@@ -243,16 +250,21 @@ export async function getTerminalLogs(filterType, lines = 300) {
 }
 export async function selectFolder(initialDir) {
   try {
-    const res = await api.post("/api/pages/select-folder", { initial_dir: initialDir || "" });
+    const res = await api.post(
+      "/api/pages/select-folder",
+      { initial_dir: initialDir || "" },
+      { timeout: FOLDER_PICKER_TIMEOUT_MS }
+    );
     const folder = res?.folder || res?.path || "";
     return {
       folder,
       success: Boolean(res?.success ?? folder),
+      busy: Boolean(res?.busy),
       error: res?.error || ""
     };
   } catch (err) {
     console.warn("Lỗi gọi selectFolder:", err);
-    return { folder: "", success: false, error: err?.message || "" };
+    return { folder: "", success: false, busy: false, error: err?.message || "" };
   }
 }
 export async function clearPageVideos(pageId, source, folder = "") {
