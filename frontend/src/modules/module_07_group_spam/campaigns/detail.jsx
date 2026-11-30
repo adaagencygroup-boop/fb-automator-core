@@ -86,28 +86,12 @@ function useCampaignDetailState(campaignId, enabled = true) {
     setRerunLoading(true);
     try {
       toast.info(`Đang nạp cấu hình chạy lại cho "${campaign.name}"...`, "CHẠY LẠI");
-      let rerunData = null;
-      try {
-        rerunData = await getGroupCampaignRerunConfig(campaign.id);
-      } catch (errApi) {
-        console.warn("API rerun config error, using fallback rerun state:", errApi);
-        rerunData = {
-          campaign_id: campaign.id,
-          name: campaign.name,
-          description: campaign.description || "",
-          action_type: campaign.action_type || "POST",
-          config: {
-            account_uids: [...new Set(details.map((d) => d.account_uid).filter(Boolean))],
-            groups: [
-              ...new Map(
-                details
-                  .filter((d) => d.group_url || d.group_name)
-                  .map((d) => [d.group_url || d.group_name, { name: d.group_name, url: d.group_url }])
-              ).values(),
-            ],
-            media: [],
-          },
-        };
+      const rerunData = await getGroupCampaignRerunConfig(campaign.id);
+      const savedThreads = rerunData?.config?.settings?.threads;
+      if (savedThreads === null || savedThreads === undefined || savedThreads === "" ||
+          !Number.isInteger(Number(savedThreads)) || Number(savedThreads) < 1 || Number(savedThreads) > 10 ||
+          typeof rerunData.config.settings.headless !== "boolean") {
+        throw new Error("Cấu hình lượt chạy thiếu số luồng hoặc trạng thái trình duyệt. Không thể chạy lại chính xác.");
       }
       sessionStorage.setItem("fb_rerun_campaign", JSON.stringify(rerunData));
 

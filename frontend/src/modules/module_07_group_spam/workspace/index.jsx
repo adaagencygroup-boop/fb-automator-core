@@ -434,7 +434,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
       })
       .catch((error) => {
         if (cancelled) return;
-        setSettingsFeedback({ type: "error", title: "Lỗi nạp cấu hình", message: error.message || "Không đọc được cấu hình local" });
+        if (error.status) setSettingsFeedback({ type: "error", title: "Lỗi nạp cấu hình", message: error.message || "Không đọc được cấu hình local" });
       })
       .finally(() => {
         if (!cancelled) setSettingsLoading(false);

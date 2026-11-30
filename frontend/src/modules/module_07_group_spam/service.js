@@ -24,8 +24,15 @@ export const addAiCredential = (data) => api.post("/api/groups/credentials", dat
 export const updateAiCredential = (id, data) => api.put(`/api/groups/credentials/${encodeURIComponent(id)}`, data);
 export const deleteAiCredential = (id) => api.delete(`/api/groups/credentials/${encodeURIComponent(id)}`);
 
-export function getGroupSettings() {
-  return api.get("/api/groups/settings");
+export async function getGroupSettings() {
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      return await api.get("/api/groups/settings");
+    } catch (error) {
+      if (error.status || attempt === 2) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 500 * (attempt + 1)));
+    }
+  }
 }
 
 export function saveGroupSettings(data) {

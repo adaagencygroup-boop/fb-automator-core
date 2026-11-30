@@ -570,17 +570,14 @@ export default function GroupSourceSection({
         </div>
 
         {groupSource === "paste" && (
-          <div className="mt-3 rounded-lg border border-slate-200 p-3">
-            <label htmlFor="module7-group-links" className="mb-2 block text-xs font-semibold text-slate-700">
-              Danh sách link nhóm (mỗi dòng một link hoặc UID)
-            </label>
+          <div className="mt-3">
             <textarea
               id="module7-group-links"
               value={pastedLinks}
               onChange={(event) => setPastedLinks(event.target.value)}
               placeholder={"https://www.facebook.com/groups/123456789\nhttps://www.facebook.com/groups/ten-nhom"}
               rows={5}
-              className="w-full resize-y rounded-md border border-slate-200 p-2 text-sm outline-none focus:border-primary"
+              className="block w-full resize-y rounded-lg border border-slate-200 p-3 text-sm outline-none focus:border-primary"
             />
             <div className="mt-2 flex justify-end">
               <Button type="button" size="sm" disabled={isFileProcessing || !pastedLinks.trim()} onClick={() => processGroupLinks(pastedLinks, "Danh sách link đã dán", pastedLinks.length)}>

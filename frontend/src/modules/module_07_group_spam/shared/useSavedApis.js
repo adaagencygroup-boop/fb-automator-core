@@ -13,7 +13,10 @@ export default function useSavedApis() {
       setApis(data.credentials || []);
       setSelectedId((current) => current === null ? (data.credential_id || "") : current);
       setError("");
-    } catch (error) { setError(error.message); setApis([]); }
+    } catch (error) {
+      setError(error.status ? error.message : "Không kết nối được Engine. Kiểm tra Engine rồi thử tải lại.");
+      setApis([]);
+    }
     finally { setLoading(false); }
   }, []);
   useEffect(() => {

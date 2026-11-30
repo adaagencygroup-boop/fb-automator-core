@@ -14,6 +14,8 @@ import { toast } from "@/lib/toast";
 import { fetchGroupMediaBlobUrl } from "../../service";
 import { SectionCard, Field } from "../../shared/components";
 
+const MAX_MEDIA_FILES = 20;
+
 function LocalMediaPreviewItem({ file, index, onRemove, isLocked }) {
   const [objectUrl, setObjectUrl] = useState("");
 
@@ -197,11 +199,14 @@ export default function GroupMediaSection({
     const incoming = Array.from(fileList || []);
     if (!incoming.length) return;
 
-    const remainingSlots = Math.max(0, 10 - totalCount);
+    const remainingSlots = Math.max(0, MAX_MEDIA_FILES - totalCount);
     const toAdd = incoming.slice(0, remainingSlots);
     if (!toAdd.length) {
-      toast.warning("Đã đạt giới hạn tối đa 10 tệp media", "GIỚI HẠN MEDIA");
+      toast.warning(`Đã đạt giới hạn tối đa ${MAX_MEDIA_FILES} tệp media`, "GIỚI HẠN MEDIA");
       return;
+    }
+    if (toAdd.length < incoming.length) {
+      toast.warning(`Chỉ thêm ${toAdd.length} tệp để không vượt quá ${MAX_MEDIA_FILES} tệp media`, "GIỚI HẠN MEDIA");
     }
 
     if (!campaignId && onCampaignIdGenerated) {
@@ -276,7 +281,7 @@ export default function GroupMediaSection({
             event.preventDefault();
             handleFiles(event.dataTransfer.files);
           }}
-          disabled={isLocked || totalCount >= 10}
+          disabled={isLocked || totalCount >= MAX_MEDIA_FILES}
           className={`flex h-[360px] w-full flex-col items-center justify-center rounded-lg border border-dashed transition-colors text-center disabled:cursor-not-allowed disabled:opacity-60`}
         >
           <span className="flex size-10 items-center justify-center rounded-full bg-blue-100 text-primary">
@@ -286,7 +291,7 @@ export default function GroupMediaSection({
             {totalCount === 0 ? "Nhấp để tải ảnh/video lên hoặc kéo thả (Tuỳ chọn)" : "Nhấp để chọn thêm ảnh/video"}
           </span>
           <span className="mt-1 text-sm text-slate-400">
-            Hỗ trợ JPG, PNG, MP4 (tối đa 10 tệp) — Nếu không chọn ảnh, hệ thống sẽ tự động {actionLabel} thuần văn bản
+            Hỗ trợ JPG, PNG, MP4 (tối đa {MAX_MEDIA_FILES} tệp) — Nếu không chọn ảnh, hệ thống sẽ tự động {actionLabel} thuần văn bản
           </span>
         </button>
       )}
@@ -297,7 +302,7 @@ export default function GroupMediaSection({
         <div className="mt-4 space-y-3">
           <div className="flex items-center justify-between">
             <span className="text-sm font-semibold text-slate-700">
-              Tệp media đã chọn ({totalCount}/10):
+              Tệp media đã chọn ({totalCount}/{MAX_MEDIA_FILES}):
             </span>
             {!isLocked && (
               <button
@@ -312,7 +317,7 @@ export default function GroupMediaSection({
           </div>
 
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 md:grid-cols-5">
-            {!isLocked && totalCount < 10 && (
+            {!isLocked && totalCount < MAX_MEDIA_FILES && (
               <button
                 type="button"
                 onClick={() => mediaInputRef.current?.click()}
