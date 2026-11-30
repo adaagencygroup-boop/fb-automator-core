@@ -240,6 +240,7 @@ class FacebookGroupPoster:
         self.log = log
         self.driver = None
         self.profile_lock = None
+        self.headless = False
 
     def __enter__(self):
         from modules.module_02_account_manager.automation import create_driver, ensure_logged_in, get_profile_lock
@@ -251,7 +252,7 @@ class FacebookGroupPoster:
             raise RuntimeError("Profile đang được một tác vụ khác sử dụng")
         try:
             self.driver = create_driver(
-                uid=uid, proxy=self.account.get("proxy"), scope="group-spam",
+                uid=uid, proxy=self.account.get("proxy"), scope="group-spam", headless=self.headless,
                 on_log=lambda level, message: self.log(level, f"[{uid}] {message}"),
             )
             password = decrypt_data(self.account.get("password") or "")
@@ -1987,7 +1988,10 @@ class CampaignManager:
         completed_actions: set[int] = set()
 
         try:
-            with owner_scope(job.owner), self.poster_factory(account, job.cancel, job.log) as poster:
+            poster_session = self.poster_factory(account, job.cancel, job.log)
+            if isinstance(poster_session, FacebookGroupPoster):
+                poster_session.headless = bool(settings.get("headless", False))
+            with owner_scope(job.owner), poster_session as poster:
                 for index, group in enumerate(groups):
                     if job.cancel.is_set():
                         raise InterruptedError()

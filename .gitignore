@@ -32,7 +32,6 @@ venv/
 !.env.example
 !.env.test
 .eslintcache
-AGENTS.md
 CLAUDE.md
 ngrok.exe
 Thumbs.db
@@ -43,3 +42,6 @@ Thumbs.db
 *.py[cod]
 *.tsbuildinfo
 npm-debug.log*
+ai_reviews/
+!ai_review/.gitkeep
+AGENTS.md

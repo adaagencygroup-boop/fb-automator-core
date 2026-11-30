@@ -59,6 +59,7 @@ async def save_settings(item: SettingsInput):
             credential_id=item.credential_id,
             api_key=item.api_key,
             threads=item.threads,
+            headless=item.headless,
             rest_minutes=item.rest_minutes,
             max_posts=item.max_posts,
         )

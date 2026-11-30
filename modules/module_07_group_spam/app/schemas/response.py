@@ -14,6 +14,7 @@ class SettingsResponse(BaseModel):
     credential_id: str | None = None
     model: str
     threads: int
+    headless: bool = False
     rest_minutes: int
     max_posts: int
     api_key_configured: bool
@@ -52,6 +53,7 @@ class GroupResponse(BaseModel):
     members: str
     privacy: str
     already_posted: bool
+    verified: bool = True
     mem_num: float | None = None
     membership_status: str | None = None
 
@@ -62,6 +64,7 @@ class ParsedGroupsResponse(BaseModel):
     valid_count: int
     dedup_count: int
     invalid_count: int
+    unverified_count: int = 0
     already_posted_count: int
 
 

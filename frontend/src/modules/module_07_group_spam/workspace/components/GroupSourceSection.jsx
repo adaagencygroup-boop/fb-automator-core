@@ -2,6 +2,7 @@ import React, { useRef, useState, useMemo, useEffect } from "react";
 import {
   Search,
   FileUp,
+  ClipboardPaste,
   Download,
   FileText,
   Check,
@@ -31,7 +32,6 @@ import CustomSelect from "@/components/ui/custom-select";
 import { SectionCard } from "../../shared/components";
 import {
   parseGroupFileSource,
-  uploadGroupSourceFile,
   searchGroupSource,
   downloadGroupTemplate,
 } from "../../service";
@@ -92,6 +92,8 @@ export default function GroupSourceSection({
   const [frequencyFilter, setFrequencyFilter] = useState("all");
   const [membershipFilter, setMembershipFilter] = useState("all");
   const [isFileProcessing, setIsFileProcessing] = useState(false);
+  const [importProgress, setImportProgress] = useState(null);
+  const [pastedLinks, setPastedLinks] = useState("");
   const [isSearching, setIsSearching] = useState(false);
   const [hasSearched, setHasSearched] = useState(false);
   const [showSearchFilters, setShowSearchFilters] = useState(false);
@@ -108,7 +110,7 @@ export default function GroupSourceSection({
 
   // Danh sách nhóm đang hiển thị: dữ liệu thật từ Backend (file hoặc search/thủ công)
   const baseGroups = useMemo(() => {
-    if (groupSource === "file") {
+    if (groupSource === "file" || groupSource === "paste") {
       return groupFile?.groups || [];
     }
     return customGroups || [];
@@ -185,6 +187,7 @@ export default function GroupSourceSection({
   // Ở chế độ file, chưa tải/gắn link nhóm thì ẩn toàn bộ khung bảng trống.
   const shouldShowGroupTable =
     baseGroups.length > 0 ||
+    ((groupSource === "file" || groupSource === "paste") && Boolean(groupFile)) ||
     isFileProcessing ||
     isSearching ||
     (groupSource === "search" && hasSearched);
@@ -299,83 +302,84 @@ export default function GroupSourceSection({
   };
 
 
-  /**
-   * Xử lý file link nhóm: Gọi Backend Module 7 (/api/groups/source/upload & /api/groups/source/parse)
-   * Kế thừa nghiệp vụ FaceBook_Post_Group.py:
-   * 1. Upload file lên Backend hoặc parse text
-   * 2. Lọc link facebook.com/groups/..., tách '?', khử trùng lặp
-   * 3. Kiểm tra lịch sử đã đăng nhóm (group_session_logs)
-   */
-  const processGroupFile = async (file) => {
-    if (!file) return;
-    setIsFileProcessing(true);
-    const scrapeUid = activeScrapingAccount?.uid || accounts[0]?.uid;
-    try {
-      // 1. Thử upload trực tiếp file lên /api/groups/source/upload và quét thông tin thật
-      const formData = new FormData();
-      formData.append("file", file);
-      formData.append("filter_posted", "false");
-      if (scrapeUid) {
-        formData.append("account_uid", scrapeUid);
-      }
+  const processGroupLinks = async (content, name, size = 0) => {
+    const lines = content.split(/\r?\n/).map((line) => line.trim()).filter((line) => line && !line.startsWith("#"));
+    const seenEntries = new Set();
+    const entries = lines.filter((line) => {
+      const key = line.split(/[?#]/)[0].replace(/\/$/, "").toLowerCase();
+      if (seenEntries.has(key)) return false;
+      seenEntries.add(key);
+      return true;
+    });
+    if (!entries.length) {
+      toast.warning("Danh sách chưa có link nhóm.", "NGUỒN NHÓM");
+      return;
+    }
 
-      const res = await uploadGroupSourceFile(formData);
-      if (res && Array.isArray(res.groups)) {
-        const validGroups = res.groups;
-        setGroupFile({
-          name: file.name,
-          size: file.size,
-          status: "valid",
-          dedupCount: res.dedup_count ?? 0,
-          invalidCount: res.invalid_count ?? 0,
-          validGroupsCount: res.valid_count ?? validGroups.length,
-          alreadyPostedCount: res.already_posted_count ?? 0,
-          groups: validGroups,
-        });
-        setSelectedGroupKeys(validGroups.map((g) => g.key));
-        toast.success(
-          `Đã quét được ${validGroups.length} nhóm thật từ file "${file.name}" (Lọc bỏ ${res.dedup_count ?? 0} trùng lặp, ${res.invalid_count ?? 0} link hỏng)`,
-          "QUÉT NHÓM THÀNH CÔNG"
-        );
-        return;
-      }
-    } catch (uploadErr) {
-      console.warn("Backend upload error, trying parse text content:", uploadErr);
-      try {
-        const text = await file.text();
+    const batchSize = 3;
+    const totalBatches = Math.ceil(entries.length / batchSize);
+    const scrapeUid = activeScrapingAccount?.uid || accounts[0]?.uid;
+    const groups = [];
+    const seenGroups = new Set();
+    let invalidCount = 0;
+    let unverifiedCount = 0;
+    let alreadyPostedCount = 0;
+    let completedBatches = 0;
+    setIsFileProcessing(true);
+    setGroupFile(null);
+    setSelectedGroupKeys([]);
+    setImportProgress({ completed: 0, total: totalBatches });
+    try {
+      for (let offset = 0; offset < entries.length; offset += batchSize) {
         const res = await parseGroupFileSource({
-          content: text,
+          content: entries.slice(offset, offset + batchSize).join("\n"),
           filter_posted: false,
           account_uid: scrapeUid,
         });
-        if (res && Array.isArray(res.groups)) {
-          const validGroups = res.groups;
-          setGroupFile({
-            name: file.name,
-            size: file.size,
-            status: "valid",
-            dedupCount: res.dedup_count ?? 0,
-            invalidCount: res.invalid_count ?? 0,
-            validGroupsCount: res.valid_count ?? validGroups.length,
-            alreadyPostedCount: res.already_posted_count ?? 0,
-            groups: validGroups,
-          });
-          setSelectedGroupKeys(validGroups.map((g) => g.key));
-          toast.success(
-            `Đã quét được ${validGroups.length} nhóm thật từ file "${file.name}"`,
-            "QUÉT NHÓM THÀNH CÔNG"
-          );
-          return;
+        if (!Array.isArray(res?.groups)) throw new Error("Máy chủ không trả về danh sách nhóm hợp lệ.");
+        invalidCount += res.invalid_count ?? 0;
+        unverifiedCount += res.unverified_count ?? 0;
+        alreadyPostedCount += res.already_posted_count ?? 0;
+        for (const group of res.groups) {
+          if (seenGroups.has(group.key)) continue;
+          seenGroups.add(group.key);
+          groups.push(group);
         }
-      } catch (parseErr) {
-        console.error("Backend parse text failed:", parseErr);
-        toast.error(
-          `Không thể đọc dữ liệu file nhóm: ${parseErr.message || "Định dạng file không hỗ trợ"}`,
-          "LỖI ĐỌC FILE"
-        );
+        completedBatches += 1;
+        setImportProgress({ completed: completedBatches, total: totalBatches });
+        setGroupFile({ name, size, status: "valid", dedupCount: lines.length - entries.length, invalidCount, unverifiedCount, validGroupsCount: groups.length, alreadyPostedCount, groups: [...groups] });
+        setSelectedGroupKeys(groups.map((group) => group.key));
       }
+      if (groups.length) {
+        toast.success(`Đã nhận ${groups.length} link nhóm từ "${name}"${unverifiedCount ? `; ${unverifiedCount} nhóm chưa xác minh được thông tin` : ""}.`, "QUÉT NHÓM THÀNH CÔNG");
+      } else {
+        toast.info(`Không tìm thấy nhóm hợp lệ trong "${name}".`, "KẾT QUẢ QUÉT NHÓM");
+      }
+    } catch (error) {
+      console.error("Group import failed:", error);
+      toast.error(`Dừng tại lô ${completedBatches + 1}/${totalBatches}: ${error.message}. Đã giữ ${groups.length} nhóm quét được.`, "LỖI QUÉT NHÓM");
     } finally {
       setIsFileProcessing(false);
+      setImportProgress(null);
+    }
+  };
+
+  const processGroupFile = async (file) => {
+    if (!file) return;
+    try {
+      let content;
+      if (/\.xlsx$/i.test(file.name)) {
+        const XLSX = await import("xlsx");
+        const workbook = XLSX.read(await file.arrayBuffer(), { type: "array" });
+        content = workbook.SheetNames.flatMap((sheetName) =>
+          XLSX.utils.sheet_to_json(workbook.Sheets[sheetName], { header: 1 }).flat()
+        ).filter((cell) => typeof cell === "string" || typeof cell === "number").join("\n");
+      } else {
+        content = await file.text();
+      }
+      await processGroupLinks(content, file.name, file.size);
+    } catch (error) {
+      toast.error(`Không thể đọc file nhóm: ${error.message}`, "LỖI ĐỌC FILE");
     }
   };
 
@@ -532,6 +536,7 @@ export default function GroupSourceSection({
         <div className="inline-flex w-full rounded-lg bg-slate-100 p-1 sm:w-auto">
           <button
             type="button"
+            disabled={isFileProcessing}
             onClick={() => setGroupSource("search")}
             className={`flex flex-1 items-center justify-center gap-2 rounded-md px-4 py-2 text-sm font-semibold transition-colors sm:flex-none ${groupSource === "search"
               ? "bg-white text-primary shadow-xs"
@@ -542,6 +547,7 @@ export default function GroupSourceSection({
           </button>
           <button
             type="button"
+            disabled={isFileProcessing}
             onClick={() => setGroupSource("file")}
             className={`flex flex-1 items-center justify-center gap-2 rounded-md px-4 py-2 text-sm font-semibold transition-colors sm:flex-none ${groupSource === "file"
               ? "bg-white text-primary shadow-xs"
@@ -550,7 +556,46 @@ export default function GroupSourceSection({
           >
             <FileUp size={16} /> Nhập từ file
           </button>
+          <button
+            type="button"
+            disabled={isFileProcessing}
+            onClick={() => setGroupSource("paste")}
+            className={`flex flex-1 items-center justify-center gap-2 rounded-md px-4 py-2 text-sm font-semibold transition-colors sm:flex-none ${groupSource === "paste"
+              ? "bg-white text-primary shadow-xs"
+              : "text-slate-500 hover:text-slate-800"
+              }`}
+          >
+            <ClipboardPaste size={16} /> Dán link
+          </button>
         </div>
+
+        {groupSource === "paste" && (
+          <div className="mt-3 rounded-lg border border-slate-200 p-3">
+            <label htmlFor="module7-group-links" className="mb-2 block text-xs font-semibold text-slate-700">
+              Danh sách link nhóm (mỗi dòng một link hoặc UID)
+            </label>
+            <textarea
+              id="module7-group-links"
+              value={pastedLinks}
+              onChange={(event) => setPastedLinks(event.target.value)}
+              placeholder={"https://www.facebook.com/groups/123456789\nhttps://www.facebook.com/groups/ten-nhom"}
+              rows={5}
+              className="w-full resize-y rounded-md border border-slate-200 p-2 text-sm outline-none focus:border-primary"
+            />
+            <div className="mt-2 flex justify-end">
+              <Button type="button" size="sm" disabled={isFileProcessing || !pastedLinks.trim()} onClick={() => processGroupLinks(pastedLinks, "Danh sách link đã dán", pastedLinks.length)}>
+                {isFileProcessing ? <Loader2 className="mr-1.5 size-3.5 animate-spin" /> : <Search className="mr-1.5 size-3.5" />}
+                Quét nhóm
+              </Button>
+            </div>
+          </div>
+        )}
+
+        {importProgress && (
+          <p role="status" className="mt-2 text-xs font-medium text-primary">
+            Đang quét nhóm: lô {importProgress.completed}/{importProgress.total} đã hoàn tất
+          </p>
+        )}
 
         {groupSource === "file" && (
           <div className="mt-3">
@@ -559,7 +604,7 @@ export default function GroupSourceSection({
               type="file"
               accept=".txt,.csv,.xlsx"
               className="hidden"
-              onChange={handleGroupFileChange}
+              onChange={(event) => { handleGroupFileChange(event); event.target.value = ""; }}
             />
             <div
               onDragOver={(event) => event.preventDefault()}
@@ -571,7 +616,7 @@ export default function GroupSourceSection({
             >
               {isFileProcessing ? (
                 <div className="flex items-center justify-center gap-2 py-3 text-xs font-medium text-primary">
-                  <Loader2 className="size-4 animate-spin" /> Đang đọc file và quét thông tin nhóm thật từ Facebook...
+                  <Loader2 className="size-4 animate-spin" /> Đang quét thông tin nhóm từ Facebook theo từng lô...
                 </div>
               ) : groupFile ? (
                 <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -589,6 +634,11 @@ export default function GroupSourceSection({
                       <p className="mt-0.5 text-[10px] text-slate-400">
                         Đã bỏ {groupFile.dedupCount ?? 0} trùng lặp và {groupFile.invalidCount ?? 0} link lỗi
                       </p>
+                      {(groupFile.unverifiedCount ?? 0) > 0 && (
+                        <p className="mt-0.5 text-[10px] text-amber-600">
+                          {groupFile.unverifiedCount} nhóm chưa xác minh được thông tin Facebook
+                        </p>
+                      )}
                     </div>
                   </div>
                   <div className="flex shrink-0 items-center gap-1.5">
@@ -754,8 +804,8 @@ export default function GroupSourceSection({
                           <AlertCircle className="size-4" />
                         </div>
                         <p className="text-xs font-medium text-slate-500">
-                          {groupSource === "file"
-                            ? "File chưa có nhóm hợp lệ"
+                          {groupSource !== "search"
+                            ? "Danh sách chưa có nhóm hợp lệ"
                             : "Không có nhóm phù hợp"}
                         </p>
                       </TableCell>
@@ -790,6 +840,9 @@ export default function GroupSourceSection({
                                   {group.already_posted && (
                                     <span className="shrink-0 rounded bg-rose-50 px-1.5 py-0.5 text-[9px] text-rose-600">Đã đăng</span>
                                   )}
+                                  {group.verified === false && (
+                                    <span className="shrink-0 rounded bg-amber-50 px-1.5 py-0.5 text-[9px] text-amber-700">Chưa xác minh</span>
+                                  )}
                                 </div>
                                 {groupUrl && (
                                   <a
@@ -806,9 +859,9 @@ export default function GroupSourceSection({
                             </div>
                           </TableCell>
                           <TableCell className="px-3 py-2">
-                            <span className={`inline-flex items-center gap-1 text-sm ${isPublic ? "text-emerald-600" : "text-amber-600"}`}>
-                              {isPublic ? <Globe size={16} /> : <Lock size={16} />}
-                              {isPublic ? "Công khai" : "Kiểm duyệt"}
+                            <span className={`inline-flex items-center gap-1 text-sm ${group.verified === false ? "text-slate-500" : isPublic ? "text-emerald-600" : "text-amber-600"}`}>
+                              {group.verified === false ? null : isPublic ? <Globe size={16} /> : <Lock size={16} />}
+                              {group.verified === false ? "Chưa rõ" : isPublic ? "Công khai" : "Kiểm duyệt"}
                             </span>
                           </TableCell>
                           <TableCell className="whitespace-nowrap px-3 py-2 text-slate-500">{group.frequency || "—"}</TableCell>

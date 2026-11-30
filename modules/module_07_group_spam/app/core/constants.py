@@ -74,6 +74,7 @@ DEFAULT_DELAY_MAX = 30
 DEFAULT_SETTINGS: Dict[str, Any] = {
     "model": DEFAULT_MODEL,
     "threads": DEFAULT_THREADS,
+    "headless": False,
     "rest_minutes": DEFAULT_REST_MINUTES,
     "max_posts": DEFAULT_MAX_POSTS,
     "api_keys": {},

@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import { Sparkles, Layers } from "lucide-react";
+import { Sparkles, Layers, Eye, EyeOff } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { SectionCard, Field } from "../../shared/components";
 import SavedApiSelector from "../../shared/SavedApiSelector";
@@ -10,6 +10,8 @@ export default function GroupSettingsSection({
   apiSource,
   threads,
   setThreads,
+  browserMode,
+  setBrowserMode,
   selectedAccountCount = 0,
   settingsLoading,
   settingsFeedback,
@@ -34,7 +36,7 @@ export default function GroupSettingsSection({
                 <Sparkles className="size-4" />
               </span>
               <div className="min-w-0">
-                <p className="text-base font-semibold text-slate-700">Mô hìn và API AI</p>
+                <p className="text-base font-semibold text-slate-700">Mô hình và API AI</p>
                 <p className="text-xs text-slate-400">Chọn API để tự động sinh nội dung bài viết và bình luận</p>
               </div>
             </div>
@@ -76,7 +78,33 @@ export default function GroupSettingsSection({
                   className="h-9 bg-white text-xs font-medium"
                 />
               </Field>
-
+              <div>
+                <p className="mb-2 text-xs font-semibold text-slate-700">Trạng thái trình duyệt</p>
+                <div className="grid grid-cols-2 gap-2" role="group" aria-label="Trạng thái trình duyệt">
+                  {[
+                    { value: "hidden", label: "Ẩn trình duyệt", Icon: EyeOff },
+                    { value: "visible", label: "Mở trình duyệt", Icon: Eye },
+                  ].map(({ value, label, Icon }) => (
+                    <button
+                      key={value}
+                      type="button"
+                      aria-pressed={browserMode === value}
+                      disabled={busy}
+                      onClick={() => setBrowserMode(value)}
+                      className={`flex min-h-10 items-center justify-center gap-2 rounded-xl border px-2 py-2 text-xs font-semibold transition-colors disabled:opacity-50 sm:text-sm ${browserMode === value
+                        ? "border-primary bg-primary text-white shadow-sm"
+                        : "border-primary/70 bg-white text-primary hover:bg-blue-50"
+                        }`}
+                    >
+                      <Icon className="size-4 shrink-0" aria-hidden="true" />
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                <p className="mt-2 text-[11px] text-slate-500">
+                  {browserMode === "hidden" ? "Chrome chạy nền trong lúc thực hiện chiến dịch." : "Hiển thị Chrome để theo dõi từng tài khoản đang chạy."}
+                </p>
+              </div>
             </div>
           </div>
         </div>

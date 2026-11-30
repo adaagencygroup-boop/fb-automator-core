@@ -33,6 +33,7 @@ export default function GroupSummarySection({
   minMedia = "0",
   maxMedia = "0",
   threads = "1",
+  browserMode = "visible",
   delayMin = "30",
   delayMax = "60",
   delayUnit = "seconds",
@@ -87,7 +88,7 @@ export default function GroupSummarySection({
         ? `${mediaFilesCount} tệp đã chọn (${minMedia} – ${maxMedia} ảnh/${itemLabel})`
         : "Không kèm media (Văn bản thuần)",
     ],
-    [<RefreshCw key="g" className="size-3.5" />, "Luồng chạy", `${threads} luồng`],
+    [<RefreshCw key="g" className="size-3.5" />, "Luồng chạy", `${threads} luồng · ${browserMode === "hidden" ? "Ẩn trình duyệt" : "Mở trình duyệt"}`],
     [
       <Clock3 key="h" className="size-3.5" />,
       `Giãn cách ${isComment ? "bình luận" : "đăng"}`,

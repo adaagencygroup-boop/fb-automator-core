@@ -22,6 +22,13 @@ from typing import Any, Dict, List, Optional, Set
 
 logger = logging.getLogger(__name__)
 
+GROUP_REFERENCE_RE = re.compile(
+    r"^(?:(?:https?://)?(?:(?:www|m|web|touch|mbasic)\.)?(?:facebook|fb)\.com/)?"
+    r"groups/([a-z0-9._-]+)/?(?:[?#].*)?$",
+    re.IGNORECASE,
+)
+NON_GROUP_PATHS = {"search", "feed", "discover", "create", "joins", "notifications", "about"}
+
 
 def parse_group_activity(text: str) -> str | None:
     """Read today's post count from a Facebook group's About activity section."""
@@ -83,6 +90,7 @@ def clean_group_url(raw_url: str) -> str:
     text = text.split("?")[0].strip()
     text = text.split("#")[0].strip()
     text = re.sub(r"^https?://", "", text, flags=re.IGNORECASE)
+    text = re.sub(r"^(?:www\.)?fb\.com/", "facebook.com/", text, flags=re.IGNORECASE)
     # Loại bỏ m.facebook.com, web.facebook.com thành facebook.com
     text = re.sub(r"^(m|web|touch|mbasic)\.facebook\.com", "facebook.com", text, flags=re.IGNORECASE)
     # Nếu là dãy số thuần UID
@@ -121,20 +129,11 @@ def is_valid_group_entry(line: str) -> bool:
     """Kiểm tra 1 dòng có phải là link nhóm hoặc UID nhóm hợp lệ."""
     if not line:
         return False
-    lower = line.lower().strip()
-    if any(bad in lower for bad in ["/groups/search", "/groups/feed", "/groups/discover", "/groups/create"]):
-        return False
-    if "facebook.com/groups/" in lower or "fb.com/groups/" in lower:
+    value = line.strip()
+    if re.fullmatch(r"\d{6,25}", value):
         return True
-    if "facebook.com" in lower and ("/groups" in lower or "/permalink" in lower):
-        return True
-    # Dãy số UID nhóm
-    if re.match(r"^\d{6,25}$", line.strip()):
-        return True
-    # Đường dẫn rút gọn groups/abc
-    if lower.startswith("groups/") and len(lower) > 8:
-        return True
-    return False
+    match = GROUP_REFERENCE_RE.fullmatch(value)
+    return bool(match and match.group(1).lower() not in NON_GROUP_PATHS)
 
 
 def get_posted_group_keys(owner: str | None = None) -> Set[str]:
@@ -500,13 +499,9 @@ def parse_group_file_content(
         scraped_groups = scrape_real_groups_via_browser(
             uncached_groups, account_uid=account_uid, owner=owner
         )
-    # Khi đã có tài khoản để kiểm tra Facebook, chỉ giữ nhóm có dữ liệu xác minh
-    # (từ cache hoặc lần quét vừa chạy). Trước đây nhóm không đọc được thường bị
-    # gán tên dự phòng từ slug và hiển thị như thể hợp lệ.
-    require_verified_group = bool(account_uid)
-
     # 5. Tổng hợp dữ liệu thật vào kết quả trả về
     parsed_groups: List[Dict[str, Any]] = []
+    unverified_count = 0
     for idx, it in enumerate(items_meta, 1):
         url = it["url"]
         identifier = it["uid"]
@@ -529,14 +524,6 @@ def parse_group_file_content(
             or cached_groups.get(url_key)
         )
 
-        if real_data and real_data.get("unavailable"):
-            invalid_count += 1
-            continue
-
-        if require_verified_group and not (real_data and real_data.get("name")):
-            invalid_count += 1
-            continue
-
         if real_data and real_data.get("name"):
             lowered_name = real_data["name"].strip().lower()
             if any(
@@ -556,19 +543,14 @@ def parse_group_file_content(
             frequency = real_data.get("frequency") or "Hoạt động"
             membership_status = real_data.get("membership_status") or "unknown"
         else:
-            # Fallback tên thân thiện nếu chưa thể quét
-            if identifier.isdigit():
-                group_name = f"Nhóm Facebook [ID: {identifier}]"
-            else:
-                pretty = identifier.replace("_", " ").replace("-", " ").strip().title()
-                if pretty.lower().startswith(("hội", "nhóm", "cộng đồng", "diễn đàn", "chợ")):
-                    group_name = pretty
-                else:
-                    group_name = f"Hội {pretty}"
-            privacy = "public"
-            members = "Công khai"
-            frequency = "Hoạt động"
+            # URL hợp lệ vẫn được giữ khi tài khoản quét không xem được nhóm.
+            # Không gán tên, quyền riêng tư hay số thành viên giả.
+            group_name = identifier
+            privacy = "unknown"
+            members = "—"
+            frequency = "—"
             membership_status = "unknown"
+            unverified_count += 1
 
         parsed_groups.append({
             "id": f"{idx:02d}",
@@ -581,6 +563,7 @@ def parse_group_file_content(
             "privacy": privacy,
             "membership_status": membership_status,
             "already_posted": is_already_posted,
+            "verified": bool(real_data and real_data.get("name")),
         })
 
     return {
@@ -589,6 +572,7 @@ def parse_group_file_content(
         "valid_count": len(parsed_groups),
         "dedup_count": dedup_count,
         "invalid_count": invalid_count,
+        "unverified_count": unverified_count,
         "already_posted_count": already_posted_count,
     }
 

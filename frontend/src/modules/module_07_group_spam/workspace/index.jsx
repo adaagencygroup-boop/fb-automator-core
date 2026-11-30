@@ -74,6 +74,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
   const apiSignature = JSON.stringify(apiSource.selected);
   const settingsConfirmed = isSettingsLocked && confirmedApi === apiSignature;
   const [threads, setThreads] = useState("1");
+  const [browserMode, setBrowserMode] = useState("visible");
   const [restMinutes, setRestMinutes] = useState("10");
   const [maxPosts, setMaxPosts] = useState("10");
 
@@ -226,6 +227,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
               if (cfg.settings.credential_id !== undefined) selectApi(cfg.settings.credential_id);
               if (cfg.settings.max_posts !== undefined) setMaxPosts(String(cfg.settings.max_posts));
               if (cfg.settings.threads) setThreads(String(cfg.settings.threads));
+              if (cfg.settings.headless !== undefined) setBrowserMode(cfg.settings.headless ? "hidden" : "visible");
               if (cfg.settings.rest_minutes !== undefined) setRestMinutes(String(cfg.settings.rest_minutes));
               if (cfg.settings.delay_min !== undefined) setDelayMin(String(cfg.settings.delay_min));
               if (cfg.settings.delay_max !== undefined) setDelayMax(String(cfg.settings.delay_max));
@@ -255,6 +257,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
           if (draft.isAccountLocked !== undefined) setIsAccountLocked(draft.isAccountLocked);
           if (draft.credentialId !== undefined) selectApi(draft.credentialId);
           if (draft.threads !== undefined) setThreads(draft.threads);
+          if (draft.browserMode === "hidden" || draft.browserMode === "visible") setBrowserMode(draft.browserMode);
           if (draft.restMinutes !== undefined) setRestMinutes(draft.restMinutes);
           if (draft.maxPosts !== undefined) setMaxPosts(draft.maxPosts);
           if (draft.isSettingsLocked !== undefined) setIsSettingsLocked(draft.isSettingsLocked);
@@ -309,6 +312,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
       isAccountLocked,
       credentialId: apiSource.selectedId,
       threads,
+      browserMode,
       restMinutes,
       maxPosts,
       isSettingsLocked,
@@ -355,7 +359,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
   }, [
     draftReady, settingsLoading, accountsLoading, apiSource.loading, isRerun,
     campaignId, campaignName, campaignDescription, campaignLocked, draftScope,
-    selectedAccountKeys, isAccountLocked, apiSource.selectedId, threads, restMinutes, maxPosts, isSettingsLocked,
+    selectedAccountKeys, isAccountLocked, apiSource.selectedId, threads, browserMode, restMinutes, maxPosts, isSettingsLocked,
     confirmedApi, groupSource, groupFile, customGroups, groupSearch, groupFilter,
     selectedGroupKeys, isGroupSourceLocked, savedMedia, minMedia, maxMedia, isMediaLocked,
     prompt, aiCount, posts, activePost, hasGeneratedContent, isContentLocked, delayMin,
@@ -424,6 +428,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
         const rerun = JSON.parse(sessionStorage.getItem("fb_rerun_campaign") || "null");
         if (String(rerun?.action_type || "").toUpperCase() === actionType || readGroupPostDraft(draftScope)) return;
         setThreads(String(data.threads));
+        setBrowserMode(data.headless ? "hidden" : "visible");
         setRestMinutes(String(data.rest_minutes));
         setMaxPosts(String(data.max_posts));
       })
@@ -510,8 +515,8 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
   }, [jobId, resetCompletedRun]);
 
   const currentGroupPool = useMemo(() => {
-    if (groupSource === "file" && groupFile?.groups?.length) {
-      return groupFile.groups;
+    if (groupSource === "file" || groupSource === "paste") {
+      return groupFile?.groups || [];
     }
     return customGroups || [];
   }, [groupSource, groupFile, customGroups]);
@@ -553,6 +558,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
       model,
       credential_id: apiSource.selectedId,
       threads: Number(threads),
+      headless: browserMode === "hidden",
       rest_minutes: Number(restMinutes),
       max_posts: Number(maxPosts),
     };
@@ -659,7 +665,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
     const activeGroups = selectedGroups;
     // Keep a restorable copy of the selected file groups while the campaign
     // runs. The job snapshot owns execution; this draft supports page navigation.
-    if (groupSource === "file") {
+    if (groupSource === "file" || groupSource === "paste") {
       const fileSnapshot = {
         ...(groupFile || { name: "Danh sách nhóm", size: 0, status: "valid" }),
         groups: activeGroups,
@@ -798,6 +804,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
           model,
           credential_id: apiSource.selectedId,
           threads: Number(threads),
+          headless: browserMode === "hidden",
           rest_minutes: Number(restMinutes),
           delay_min: Math.round(Number(delayMin) * (delayUnit === "minutes" ? 60 : 1)),
           delay_max: Math.round(Number(delayMax) * (delayUnit === "minutes" ? 60 : 1)),
@@ -930,6 +937,8 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
             apiSource={apiSource}
             threads={threads}
             setThreads={setThreads}
+            browserMode={browserMode}
+            setBrowserMode={setBrowserMode}
             selectedAccountCount={selectedAccountCount}
             settingsLoading={settingsLoading}
             settingsFeedback={settingsFeedback}
@@ -1045,6 +1054,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
           minMedia={minMedia}
           maxMedia={maxMedia}
           threads={threads}
+          browserMode={browserMode}
           delayMin={delayMin}
           delayMax={delayMax}
           delayUnit={delayUnit}

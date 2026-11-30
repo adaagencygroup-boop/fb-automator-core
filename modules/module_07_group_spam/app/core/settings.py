@@ -148,6 +148,7 @@ class GroupSettingsStore:
             return {
                 "model": data["model"],
                 "threads": int(data["threads"]),
+                "headless": bool(data.get("headless", False)),
                 "rest_minutes": int(data["rest_minutes"]),
                 "max_posts": int(data["max_posts"]),
                 "api_key_configured": selected["configured"] if selected else providers[current_provider]["configured"],
@@ -157,7 +158,7 @@ class GroupSettingsStore:
                 "credential_id": data.get("credential_id"),
             }
 
-    def save(self, *, model: str, threads: int, rest_minutes: int, max_posts: int,
+    def save(self, *, model: str, threads: int, headless: bool = False, rest_minutes: int, max_posts: int,
              api_key: str | None = None, credential_id: str | None = None) -> dict[str, Any]:
         provider = model_spec(model)["provider"]
         with self._lock:
@@ -169,6 +170,7 @@ class GroupSettingsStore:
                 "credential_id": credential_id,
                 "model": model,
                 "threads": threads,
+                "headless": headless,
                 "rest_minutes": rest_minutes,
                 "max_posts": max_posts,
             })

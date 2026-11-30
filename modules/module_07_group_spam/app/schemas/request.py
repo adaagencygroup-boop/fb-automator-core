@@ -22,6 +22,7 @@ class SettingsInput(BaseModel):
     model: str
     api_key: str | None = Field(default=None, max_length=512)
     threads: int = Field(ge=MIN_THREADS, le=MAX_THREADS)
+    headless: bool = False
     rest_minutes: int = Field(ge=MIN_REST_MINUTES, le=MAX_REST_MINUTES)
     max_posts: int = Field(ge=MIN_MAX_POSTS, le=MAX_MAX_POSTS)
 

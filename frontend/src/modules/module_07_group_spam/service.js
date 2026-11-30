@@ -63,7 +63,7 @@ export function stopGroupCampaign(jobId) {
 }
 
 export function parseGroupFileSource(data) {
-  return api.post("/api/groups/source/parse", data);
+  return api.post("/api/groups/source/parse", data, { timeout: 120000 });
 }
 
 export function uploadGroupSourceFile(formData) {
