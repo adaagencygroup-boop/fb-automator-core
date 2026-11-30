@@ -66,7 +66,9 @@ export default function SeedingPostPage() {
           );
           const validCount = validLiveLoggedIn.length;
           setLiveAccountsCount(validCount);
-          setChromeThreads((current) => Math.min(current, Math.max(1, Math.min(20, validCount))));
+          setChromeThreads((current) => current === ""
+            ? current
+            : Math.min(current, Math.max(1, Math.min(20, validCount))));
           setLiveAccountList(validLiveLoggedIn);
           // Giữ đúng tài khoản đã chọn lần trước (bỏ tài khoản không còn khả dụng)
           const { uids: initialUids, restored, dropped } = resolveInitialUids(
@@ -92,13 +94,15 @@ export default function SeedingPostPage() {
 
   useEffect(() => {
     const maxThreads = Math.min(20, liveAccountsCount, accountCount);
-    if (maxThreads > 0) setChromeThreads((current) => Math.min(current, maxThreads));
+    if (maxThreads > 0) setChromeThreads((current) => current === "" ? current : Math.min(current, maxThreads));
   }, [liveAccountsCount, accountCount]);
 
   useEffect(() => {
-    setCommentsPerPost((current) => commentsPerPostTouched.current
-      ? Math.min(current, Math.max(1, accountCount))
-      : Math.max(1, accountCount));
+    setCommentsPerPost((current) => current === ""
+      ? current
+      : commentsPerPostTouched.current
+        ? Math.min(current, Math.max(1, accountCount))
+        : Math.max(1, accountCount));
   }, [accountCount]);
 
   // Realtime logs: local UI notifications + SSE backend stream
@@ -462,6 +466,16 @@ export default function SeedingPostPage() {
         "Vui lòng chọn ít nhất 1 tài khoản để chạy seeding!",
         "CHƯA CHỌN TÀI KHOẢN"
       );
+      return;
+    }
+
+    if (chromeThreads === "" || Number(chromeThreads) < 1) {
+      toast.warning("Vui lòng nhập số luồng chạy song song (tối thiểu 1).", "THIẾU SỐ LUỒNG");
+      return;
+    }
+
+    if (doComment && (commentsPerPost === "" || Number(commentsPerPost) < 1)) {
+      toast.warning("Vui lòng nhập số bình luận cho mỗi bài (tối thiểu 1).", "THIẾU SỐ BÌNH LUẬN");
       return;
     }
 
