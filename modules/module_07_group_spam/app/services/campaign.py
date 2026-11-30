@@ -1881,6 +1881,17 @@ class CampaignManager:
             if not accounts or not groups or not posts:
                 raise ValueError("Chiến dịch cần ít nhất một tài khoản, một nhóm và một nội dung")
 
+            raw_schedule_times = settings.get("schedule_times")
+            if raw_schedule_times is None:
+                raw_schedule_times = [settings["schedule_at"]] if settings.get("schedule_at") else []
+            if not isinstance(raw_schedule_times, list) or len(raw_schedule_times) > 12:
+                raise ValueError("Danh sách khung giờ chạy không hợp lệ")
+            schedule_times = sorted(datetime.fromisoformat(value) for value in raw_schedule_times)
+            if len(set(schedule_times)) != len(schedule_times):
+                raise ValueError("Các khung giờ chạy không được trùng nhau")
+            if not schedule_times:
+                schedule_times = [None]
+
             # Keep each account's work together so its browser completes every
             # selected group before the next account is opened.
             tasks = [(uid, group) for uid in uids for group in groups]
@@ -1888,26 +1899,8 @@ class CampaignManager:
             for uid, group in tasks:
                 per_account[uid].append(group)
             per_account = {uid: items for uid, items in per_account.items() if items}
-            job.total = len(tasks)
-            job.total_steps = len(tasks) * 2
-            self._sync_run(job)
-
-            schedule_at = settings.get("schedule_at")
-            if schedule_at:
-                target = datetime.fromisoformat(schedule_at)
-                seconds = (target - datetime.now(target.tzinfo)).total_seconds()
-                if seconds > 0:
-                    job.status = "SCHEDULED"
-                    self._sync_run(job)
-                    job.log("INFO", f"Đã lên lịch chạy lúc {target.strftime('%d/%m/%Y %H:%M')}")
-                    while seconds > 0:
-                        wait_chunk = min(seconds, 60)
-                        if self._wait(job.cancel, wait_chunk):
-                            raise InterruptedError()
-                        seconds = (target - datetime.now(target.tzinfo)).total_seconds()
-
-            job.status = "RUNNING"
-            job.started_at = datetime.now().isoformat(timespec="seconds")
+            job.total = len(tasks) * len(schedule_times)
+            job.total_steps = job.total * 2
             self._sync_run(job)
             action_type = str(payload.get("action_type") or "POST").upper()
             action_label = "bình luận" if action_type == "COMMENT" else "đăng bài"
@@ -1928,21 +1921,39 @@ class CampaignManager:
                     if not job.cancel.is_set():
                         job.log("SUCCESS", f"[{uid}] Đã xử lý xong")
 
-            job.log(
-                "INFO",
-                f"Bắt đầu {job.total} lượt với {worker_count} luồng Chrome song song; "
-                f"mỗi tài khoản xử lý tuần tự các nhóm của mình rồi đăng bài ngay",
-            )
-            with ThreadPoolExecutor(
-                max_workers=worker_count,
-                thread_name_prefix=f"group-chrome-{job.id[:8]}",
-            ) as executor:
-                futures = [
-                    executor.submit(run_account, uid, items)
-                    for uid, items in per_account.items()
-                ]
-                for future in as_completed(futures):
-                    future.result()
+            for slot_number, target in enumerate(schedule_times, start=1):
+                if job.cancel.is_set():
+                    raise InterruptedError()
+                if target is not None:
+                    seconds = (target - datetime.now(target.tzinfo)).total_seconds()
+                    if seconds > 0:
+                        job.status = "SCHEDULED"
+                        self._sync_run(job)
+                        job.log("INFO", f"Khung giờ {slot_number}/{len(schedule_times)}: chờ đến {target.strftime('%d/%m/%Y %H:%M')}")
+                        while seconds > 0:
+                            if self._wait(job.cancel, min(seconds, 60)):
+                                raise InterruptedError()
+                            seconds = (target - datetime.now(target.tzinfo)).total_seconds()
+
+                job.status = "RUNNING"
+                if not job.started_at:
+                    job.started_at = datetime.now().isoformat(timespec="seconds")
+                self._sync_run(job)
+                job.log(
+                    "INFO",
+                    f"Bắt đầu khung giờ {slot_number}/{len(schedule_times)} với {worker_count} luồng Chrome song song; "
+                    "mỗi tài khoản xử lý tuần tự các nhóm của mình",
+                )
+                with ThreadPoolExecutor(
+                    max_workers=worker_count,
+                    thread_name_prefix=f"group-chrome-{job.id[:8]}",
+                ) as executor:
+                    futures = [
+                        executor.submit(run_account, uid, items)
+                        for uid, items in per_account.items()
+                    ]
+                    for future in as_completed(futures):
+                        future.result()
 
             if job.cancel.is_set():
                 job.status = "FAILED"

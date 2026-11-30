@@ -26,9 +26,15 @@ import GroupSettingsSection from "./components/GroupSettingsSection";
 import GroupSourceSection from "./components/GroupSourceSection";
 import GroupMediaSection from "./components/GroupMediaSection";
 import GroupContentSection, { editorHtml } from "./components/GroupContentSection";
+import { POST_SEPARATOR, splitPostContent } from "./contentPosts";
 import GroupPostingSettingsSection from "./components/GroupPostingSettingsSection";
 import GroupSummarySection from "./components/GroupSummarySection";
 import GroupProgressSection from "./components/GroupProgressSection";
+
+const localToday = () => {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+};
 import GroupActionBar from "./components/GroupActionBar";
 import {
   clearGroupPostDraft,
@@ -115,8 +121,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
   const [delayMax, setDelayMax] = useState("60");
   const [delayUnit, setDelayUnit] = useState("seconds");
   const [scheduleEnabled, setScheduleEnabled] = useState(false);
-  const [scheduleDate, setScheduleDate] = useState("");
-  const [scheduleTime, setScheduleTime] = useState("08:00");
+  const [scheduleTimes, setScheduleTimes] = useState(["08:00"]);
   const [isPostingSettingsLocked, setIsPostingSettingsLocked] = useState(false);
 
   // Bước 9: Tiến trình thực thi
@@ -170,8 +175,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
     setDelayMax("60");
     setDelayUnit("seconds");
     setScheduleEnabled(false);
-    setScheduleDate("");
-    setScheduleTime("08:00");
+    setScheduleTimes(["08:00"]);
     setIsPostingSettingsLocked(false);
     setCampaignProgress(null);
     setRunState("idle");
@@ -217,8 +221,9 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
             }
             if (cfg.posts?.length) {
               setPosts(cfg.posts);
-              setAiCount(String(cfg.posts.length));
-              setHasGeneratedContent(true);
+              setAiCount(isComment ? String(cfg.posts.length) : cfg.posts.length > 1 ? "multiple" : "1");
+              if (!isComment) setPrompt(cfg.posts.join(`\n${POST_SEPARATOR}\n`));
+              setHasGeneratedContent(isComment);
             }
             if (Array.isArray(cfg.media) && cfg.media.length > 0) {
               setSavedMedia(cfg.media);
@@ -237,7 +242,6 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
             }
             // Theo SRS: "Hẹn giờ cũ đã qua phải chọn lại"
             setScheduleEnabled(false);
-            setScheduleDate("");
 
             toast.info(
               `Đã nạp lại cấu hình từ chiến dịch "${data.name}". Vui lòng rà soát lại các bước trước khi bắt đầu.`,
@@ -282,8 +286,8 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
           if (draft.delayMax !== undefined) setDelayMax(draft.delayMax);
           if (draft.delayUnit !== undefined) setDelayUnit(draft.delayUnit);
           if (draft.scheduleEnabled !== undefined) setScheduleEnabled(draft.scheduleEnabled);
-          if (draft.scheduleDate !== undefined) setScheduleDate(draft.scheduleDate);
-          if (draft.scheduleTime !== undefined) setScheduleTime(draft.scheduleTime);
+          if (Array.isArray(draft.scheduleTimes)) setScheduleTimes(draft.scheduleTimes);
+          else if (draft.scheduleTime) setScheduleTimes([draft.scheduleTime]);
           if (draft.isPostingSettingsLocked !== undefined) setIsPostingSettingsLocked(draft.isPostingSettingsLocked);
           setMediaFiles(await readGroupPostDraftMedia(draftScope));
         }
@@ -338,8 +342,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
       delayMax,
       delayUnit,
       scheduleEnabled,
-      scheduleDate,
-      scheduleTime,
+      scheduleTimes,
       isPostingSettingsLocked,
     };
     const draftSnapshot = JSON.stringify(draft);
@@ -363,7 +366,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
     confirmedApi, groupSource, groupFile, customGroups, groupSearch, groupFilter,
     selectedGroupKeys, isGroupSourceLocked, savedMedia, minMedia, maxMedia, isMediaLocked,
     prompt, aiCount, posts, activePost, hasGeneratedContent, isContentLocked, delayMin,
-    delayMax, delayUnit, scheduleEnabled, scheduleDate, scheduleTime, isPostingSettingsLocked,
+    delayMax, delayUnit, scheduleEnabled, scheduleTimes, isPostingSettingsLocked,
     setUnsavedChanges,
   ]);
 
@@ -535,8 +538,9 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
 
   const selectedGroups = currentGroupPool.filter((group) => selectedGroupKeys.includes(group.key));
   const activeGroupsCount = selectedGroups.length;
-  const generatedCount = posts.filter((post) => post.trim()).length;
-  const totalPlanned = activeGroupsCount * selectedAccounts.length;
+  const postContentCount = aiCount === "multiple" || Number(aiCount) > 1 ? splitPostContent(prompt).length : Number(Boolean(prompt.trim()));
+  const generatedCount = isComment ? posts.filter((post) => post.trim()).length : postContentCount;
+  const totalPlanned = activeGroupsCount * selectedAccounts.length * (scheduleEnabled ? scheduleTimes.length : 1);
   const hasApiKey = Boolean(apiSource.selected) && !apiSource.loading;
 
   const liveAccountsCount = useMemo(() => {
@@ -679,7 +683,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
         selectedGroupKeys: activeGroups.map((group) => group.key),
       }, draftScope);
     }
-    const hasPostContent = hasGeneratedContent
+    const hasPostContent = !isComment ? (aiCount === "multiple" || Number(aiCount) > 1 ? splitPostContent(prompt).length > 0 : Boolean(prompt.trim())) : hasGeneratedContent
       ? posts.some((post) => String(post || "").replace(/<[^>]*>/g, "").trim())
       : Boolean(prompt.trim());
     const missingSteps = [];
@@ -688,13 +692,24 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
     if (!selectedAccounts.length) missingSteps.push({ step: 2, message: "chọn ít nhất một tài khoản", target: "step-2-accounts" });
     if (!activeGroups.length) missingSteps.push({ step: 4, message: "chọn ít nhất một nhóm", target: "step-4-group-source" });
     if (!hasPostContent) missingSteps.push({ step: 6, message: `nhập nội dung ${contentLabel}`, target: "step-6-content" });
-    if (scheduleEnabled && !scheduleDate) missingSteps.push({ step: 7, message: "chọn ngày bắt đầu", target: "step-7-posting" });
-    if (scheduleEnabled && !scheduleTime) missingSteps.push({ step: 7, message: "chọn giờ bắt đầu", target: "step-7-posting" });
+    if (scheduleEnabled && (!scheduleTimes.length || scheduleTimes.some((time) => !time))) missingSteps.push({ step: 7, message: "chọn đầy đủ khung giờ chạy", target: "step-7-posting" });
 
     if (missingSteps.length > 0) {
       const details = missingSteps.map((item) => `Bước ${item.step}: ${item.message}`).join("; ");
       toast.warning(details, "VUI LÒNG BỔ SUNG CÁC BƯỚC CÒN THIẾU");
       document.getElementById(missingSteps[0].target)?.scrollIntoView({ behavior: "smooth", block: "start" });
+      return;
+    }
+
+    if (scheduleEnabled && new Set(scheduleTimes).size !== scheduleTimes.length) {
+      toast.warning("Mỗi khung giờ chỉ được chọn một lần.", "KHUNG GIỜ TRÙNG NHAU");
+      document.getElementById("step-7-posting")?.scrollIntoView({ behavior: "smooth", block: "start" });
+      return;
+    }
+    const scheduleAt = scheduleEnabled ? scheduleTimes.map((time) => `${localToday()}T${time}`).sort() : [];
+    if (scheduleAt.some((time) => new Date(time) <= new Date())) {
+      toast.warning("Có khung giờ đã qua trong hôm nay. Hãy chọn giờ muộn hơn.", "GIỜ HẸN CHƯA HỢP LỆ");
+      document.getElementById("step-7-posting")?.scrollIntoView({ behavior: "smooth", block: "start" });
       return;
     }
 
@@ -786,7 +801,9 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
       const validPosts = isDup
         ? [contentPool[0] || prompt.trim()]
         : contentPool.slice(0, targetCount).map((p) => p?.trim()).filter(Boolean);
-      const finalPosts = validPosts.length > 0 ? validPosts : [contentPool[0] || prompt.trim()];
+      const finalPosts = !isComment
+        ? (aiCount === "multiple" || Number(aiCount) > 1 ? splitPostContent(prompt) : [prompt.trim()])
+        : validPosts.length > 0 ? validPosts : [contentPool[0] || prompt.trim()];
 
       appendCampaignLog("INFO", `Đang gửi chiến dịch ${selectedAccounts.length} tài khoản × ${activeGroups.length} nhóm tới worker...`);
       const campaign = await runGroupCampaign({
@@ -813,7 +830,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
           avoid_duplicate: false,
           shuffle_content: false,
           auto_like: isComment,
-          schedule_at: scheduleEnabled && scheduleDate ? `${scheduleDate}T${scheduleTime}` : null,
+          schedule_times: scheduleAt,
         },
       });
       setJobId(campaign.job_id);
@@ -1024,10 +1041,8 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
             setDelayMax={setDelayMax}
             delayUnit={delayUnit}
             setDelayUnit={setDelayUnit}
-            scheduleDate={scheduleDate}
-            setScheduleDate={setScheduleDate}
-            scheduleTime={scheduleTime}
-            setScheduleTime={setScheduleTime}
+            scheduleTimes={scheduleTimes}
+            setScheduleTimes={setScheduleTimes}
             isLocked={false}
           />
         </div>
@@ -1045,7 +1060,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
           hasApiKey={hasApiKey}
           modelDisplayName={modelDisplayName}
           generatedCount={generatedCount}
-          postsCount={posts.length}
+          postsCount={isComment ? posts.length : postContentCount}
           groupSource={groupSource}
           groupSearch={groupSearch}
           groupFileName={groupFile?.name}
@@ -1059,8 +1074,8 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
           delayMax={delayMax}
           delayUnit={delayUnit}
           scheduleEnabled={scheduleEnabled}
-          scheduleDate={scheduleDate}
-          scheduleTime={scheduleTime}
+          scheduleDate={localToday()}
+          scheduleTimes={scheduleTimes}
         />
       </div>
 

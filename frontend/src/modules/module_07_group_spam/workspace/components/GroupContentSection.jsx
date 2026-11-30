@@ -20,6 +20,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { SectionCard, Field, SelectField } from "../../shared/components";
+import { POST_SEPARATOR, splitPostContent } from "../contentPosts";
 
 // Nút toolbar dùng chung, giữ vùng chọn trong editor khi bấm.
 function EditorButton({ label, onClick, children }) {
@@ -308,6 +309,55 @@ export default function GroupContentSection({
     };
     reader.readAsDataURL(file);
   };
+
+  if (!isComment) {
+    const multiple = aiCount === "multiple" || Number(aiCount) > 1;
+    const recognizedPosts = splitPostContent(prompt);
+    const visiblePosts = multiple ? recognizedPosts : prompt.trim() ? [prompt.trim()] : [];
+    const changeMode = (nextMultiple) => {
+      if (nextMultiple === multiple) return;
+      const nextPrompt = nextMultiple ? prompt : recognizedPosts[0] || "";
+      setAiCount(nextMultiple ? "multiple" : "1");
+      setPrompt(nextPrompt);
+      setPosts(nextPrompt.trim() ? (nextMultiple ? splitPostContent(nextPrompt) : [nextPrompt.trim()]) : []);
+      setHasGeneratedContent(false);
+    };
+
+    return (
+      <SectionCard number={stepNumber} title="Tạo nội dung bài viết">
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <label htmlFor="group-post-content" className="text-sm font-semibold text-slate-700">Nội dung gốc bài viết</label>
+            <span className="rounded-full border border-blue-200 bg-blue-50 px-3 py-0.5 text-xs font-semibold text-blue-600">
+              Đã nhận diện {visiblePosts.length} nội dung
+            </span>
+          </div>
+          <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5" role="group" aria-label="Chế độ nội dung bài viết">
+            <button type="button" disabled={isLocked} aria-pressed={!multiple} onClick={() => changeMode(false)} className={`rounded-md px-3 py-1 text-sm font-semibold ${!multiple ? "bg-primary text-white" : "text-slate-600 hover:bg-white"}`}>
+              1 nội dung
+            </button>
+            <button type="button" disabled={isLocked} aria-pressed={multiple} onClick={() => changeMode(true)} className={`rounded-md px-3 py-1 text-sm font-semibold ${multiple ? "bg-primary text-white" : "text-slate-600 hover:bg-white"}`}>
+              Nhiều nội dung
+            </button>
+          </div>
+          <Textarea
+            id="group-post-content"
+            value={prompt}
+            onChange={(event) => {
+              const value = event.target.value;
+              setPrompt(value);
+              setPosts(value.trim() ? (multiple ? splitPostContent(value) : [value.trim()]) : []);
+              setHasGeneratedContent(false);
+            }}
+            disabled={isLocked}
+            placeholder={multiple ? `Nhập bài viết thứ nhất\n${POST_SEPARATOR}\nNhập bài viết thứ hai` : "Nhập nội dung bài viết tại đây..."}
+            className="min-h-44 resize-y text-sm leading-6"
+          />
+          {multiple && <p className="text-xs text-slate-500">Đặt ít nhất 3 dấu gạch ngang trên một dòng riêng để ngăn cách các bài viết (ví dụ: <code>{POST_SEPARATOR}</code>).</p>}
+        </div>
+      </SectionCard>
+    );
+  }
 
   return (
     <>

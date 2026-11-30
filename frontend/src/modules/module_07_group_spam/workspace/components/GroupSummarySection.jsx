@@ -40,7 +40,7 @@ export default function GroupSummarySection({
   restMinutes = "10",
   scheduleEnabled = false,
   scheduleDate = "",
-  scheduleTime = "",
+  scheduleTimes = [],
   stepNumber = "8",
   contentType = "post",
 }) {
@@ -71,8 +71,8 @@ export default function GroupSummarySection({
     ],
     [
       <Sparkles key="d" className="size-3.5" />,
-      `Số ${itemLabel} AI`,
-      `${generatedCount} / ${postsCount} ${itemLabel}`,
+      isComment ? `Số ${itemLabel} AI` : "Nội dung bài viết",
+      isComment ? `${generatedCount} / ${postsCount} ${itemLabel}` : `${postsCount} nội dung`,
     ],
     [
       <Search key="e" className="size-3.5" />,
@@ -97,7 +97,7 @@ export default function GroupSummarySection({
     [
       <CalendarDays key="j" className="size-3.5" />,
       "Hẹn giờ",
-      scheduleEnabled ? (scheduleDate ? `${scheduleDate} ${scheduleTime}` : "Đã kích hoạt") : "Đã tắt",
+      scheduleEnabled ? `${scheduleDate} · ${scheduleTimes.filter(Boolean).sort().join(", ") || "Chưa chọn giờ"}` : "Đã tắt",
     ],
   ];
 
