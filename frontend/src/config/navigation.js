@@ -209,7 +209,7 @@ export const NAV_ITEMS = [
   },
   {
     id: "seeding",
-    label: "Seeding Bài & Page",
+    label: "Seeding",
     icon: icon("icon_nav_seeding", 30, 11.9251),
     children: [
       {
