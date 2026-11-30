@@ -486,10 +486,17 @@ export default function TikTokDownloadView() {
               </div>
             </div>
             <div>
-              <span className={LABEL}>Số lượng video / từ khóa</span>
+              <span className={LABEL}>Số video mỗi tài khoản / từ khóa</span>
               <div className="flex items-center gap-2 text-xs text-[#64748B]">
-                <NumberInput value={perKeyword} onChange={setPerKeyword} min={1} max={500} disabled={running} className="w-20" /> video
+                <NumberInput value={perKeyword} onChange={setPerKeyword} min={1} max={500} disabled={running} className="w-20" /> video / tài khoản
               </div>
+              <p className="mt-1.5 text-[11px] text-[#94A3B8]">
+                {selected.size > 0 && keywords.length > 0
+                  ? `Mỗi tài khoản nhận ${clampNumber(perKeyword, 1, 500)} video cho mỗi từ khóa — tổng ${(
+                      clampNumber(perKeyword, 1, 500) * selected.size * keywords.length
+                    ).toLocaleString("vi-VN")} video (${selected.size} tài khoản × ${keywords.length} từ khóa).`
+                  : "Mỗi tài khoản đã chọn nhận đủ số video này cho mỗi từ khóa (không chia đều cho các tài khoản)."}
+              </p>
             </div>
           </div>
         </section>

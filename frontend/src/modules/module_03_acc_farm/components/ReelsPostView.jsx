@@ -604,7 +604,8 @@ export function ReelsPostView({ mode, initialState = "config" }) {
     try {
       const res = await api.post("/api/post/folders/scan", {
         master_folder_path: masterFolder,
-        accounts: accounts,
+        // Chỉ gửi uid + tên (đủ để khớp thư mục) — gửi cả object nick làm payload 300 nick rất nặng
+        accounts: accounts.map((a) => ({ uid: a.uid, name: a.name })),
         post_type: isReels ? "reels" : "story",
       });
       const raw = res?.data ?? res;
@@ -654,8 +655,11 @@ export function ReelsPostView({ mode, initialState = "config" }) {
           );
         }
         if (mappedCount > 0 || missingNames.length > 0) {
+          // 300 nick: liệt kê hết tên làm toast cực dài → chỉ nêu 5 tên đầu
           const missingLine = missingNames.length
-            ? ` Không tìm thấy thư mục cho: ${missingNames.join(", ")}.`
+            ? ` Không tìm thấy thư mục cho ${missingNames.length} nick: ${missingNames.slice(0, 5).join(", ")}${
+                missingNames.length > 5 ? ` và ${missingNames.length - 5} nick khác` : ""
+              }.`
             : "";
           toast.success(
             `Đã quét xong! Map thành công ${mappedCount} tài khoản.${missingLine}`,

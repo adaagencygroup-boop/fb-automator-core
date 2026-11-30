@@ -193,21 +193,14 @@ def scan_and_map_folders(payload: ScanFolderPayload):
         posted_hashes_map=posted_hashes_map
     )
 
-    # Lưu vào database: chỉ lưu các tài khoản đã được gán thư mục hợp lệ
-    for m in mappings:
-        if m.get('subfolder_path') and m.get('mapping_status') in ('MAPPED', 'SOURCE_ERROR'):
-            post_repository.upsert_folder_mapping(
-                account_uid=m['account_uid'],
-                post_type=m['post_type'],
-                subfolder_path=m['subfolder_path'],
-                available_media_count=m['available_media_count'],
-                mapping_status=m['mapping_status']
-            )
-        else:
-            try:
-                post_repository.delete_folder_mapping(m['account_uid'], m['post_type'])
-            except Exception:
-                pass
+    # Lưu vào database: chỉ lưu các tài khoản đã được gán thư mục hợp lệ (1 giao dịch cho cả lô)
+    upserts = [
+        m for m in mappings
+        if m.get('subfolder_path') and m.get('mapping_status') in ('MAPPED', 'SOURCE_ERROR')
+    ]
+    keep = {m['account_uid'] for m in upserts}
+    delete_uids = [m['account_uid'] for m in mappings if m['account_uid'] not in keep]
+    post_repository.save_folder_mappings_batch(payload.post_type, upserts, delete_uids)
 
     return {"success": True, "data": mappings}
 
@@ -718,6 +711,7 @@ def start_posting(payload: StartPostPayload):
 
     # ── Bước 2: Insert toàn bộ bài viết vào CSDL TRƯỚC ──
     inserted_count = 0
+    media_check_dup = None  # đọc cài đặt chống trùng 1 lần cho cả lượt (Reels / Story)
     for acc in payload.accounts:
         uid = str(acc.get('uid', ''))
         name = str(acc.get('name', ''))
@@ -753,14 +747,13 @@ def start_posting(payload: StartPostPayload):
                 continue
 
             # Chống trùng lặp (Anti-duplicate): Lọc ra các video chưa từng đăng thành công bởi nick này
-            settings = post_repository.get_post_settings(payload.post_type) or {}
-            check_dup = settings.get('check_duplicate', True)
+            if media_check_dup is None:
+                media_settings = post_repository.get_post_settings(payload.post_type) or {}
+                media_check_dup = media_settings.get('check_duplicate', True)
+            check_dup = media_check_dup
+            posted = post_repository.get_posted_media_hashes(uid) if check_dup else set()
 
-            unposted_clips = []
-            for c in clips:
-                h = c.get('hash')
-                if not check_dup or not (h and post_repository.check_media_hash_exists(uid, h)):
-                    unposted_clips.append(c)
+            unposted_clips = [c for c in clips if not (check_dup and c.get('hash') and c['hash'] in posted)]
 
             # Nếu tất cả đã đăng và không bật check_duplicate thì lấy toàn bộ
             target_clips = unposted_clips if unposted_clips else (clips if not check_dup else [])

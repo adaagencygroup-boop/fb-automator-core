@@ -222,6 +222,42 @@ def upsert_folder_mapping(
     return res or {}
 
 
+def save_folder_mappings_batch(post_type: str, upserts: List[Dict[str, Any]], delete_uids: List[str]) -> None:
+    """Ghi kết quả Gán thư mục hàng loạt trong 1 giao dịch (trước đây 1 lượt DB / nick → 300 nick rất chậm)."""
+    from psycopg2.extras import execute_values
+
+    rows = []
+    for m in upserts:
+        count = int(m.get('available_media_count') or 0)
+        status = m.get('mapping_status')
+        if status not in ('MAPPED', 'SOURCE_ERROR'):
+            status = 'MAPPED' if count > 0 else 'SOURCE_ERROR'
+        rows.append((str(m['account_uid']), post_type, m['subfolder_path'], count, status))
+    with db.session() as cur:
+        if rows:
+            execute_values(
+                cur,
+                """
+                INSERT INTO account_folder_mappings
+                    (account_uid, post_type, subfolder_path, available_media_count, mapping_status, updated_at)
+                VALUES %s
+                ON CONFLICT (account_uid, post_type) DO UPDATE SET
+                    subfolder_path = EXCLUDED.subfolder_path,
+                    available_media_count = EXCLUDED.available_media_count,
+                    mapping_status = EXCLUDED.mapping_status,
+                    updated_at = NOW()
+                """,
+                rows,
+                template="(%s, %s, %s, %s, %s, NOW())",
+                page_size=500,
+            )
+        if delete_uids:
+            cur.execute(
+                "DELETE FROM account_folder_mappings WHERE post_type = %s AND account_uid = ANY(%s)",
+                (post_type, [str(u) for u in delete_uids]),
+            )
+
+
 def delete_folder_mapping(account_uid: str, post_type: str) -> None:
     sql = "DELETE FROM account_folder_mappings WHERE account_uid = %s AND post_type = %s;"
     db.execute(sql, (account_uid, post_type))

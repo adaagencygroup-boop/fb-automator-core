@@ -15,6 +15,9 @@ from core.media.tiktok_scraper import (
   download_tiktok_video,
   convert_tiktok_hashtags_to_facebook,
   fetch_tiktok_user_videos,
+  TIKTOK_MAX_VIDEO_SECONDS,
+  mp4_duration_seconds,
+  video_too_long,
 )
 from core.media.youtube_scraper import (
   build_youtube_ydl_opts,
@@ -268,6 +271,7 @@ def run_tiktok_download_task(job_id: int, config: dict):
                   driver=driver,
                   exclude_ids=existing_ids | seen_fallback,
                   stop_check=is_tiktok_stopped,
+                  max_duration=TIKTOK_MAX_VIDEO_SECONDS,
                 )
                 if search_res.get("code") == 0 and search_res.get("data", {}).get("videos"):
                   for sv in search_res["data"]["videos"]:
@@ -290,6 +294,7 @@ def run_tiktok_download_task(job_id: int, config: dict):
                 driver=driver,
                 exclude_ids=existing_ids,
                 stop_check=is_tiktok_stopped,
+                max_duration=TIKTOK_MAX_VIDEO_SECONDS,
               )
               if s_res.get("code") == 0 and s_res.get("data", {}).get("videos"):
                 channel_vids = s_res["data"]["videos"]
@@ -308,6 +313,7 @@ def run_tiktok_download_task(job_id: int, config: dict):
             driver=driver,
             exclude_ids=existing_ids | seen_candidate_ids,
             stop_check=is_tiktok_stopped,
+            max_duration=TIKTOK_MAX_VIDEO_SECONDS,
           )
           if search_res.get("code") == 0 and search_res.get("data", {}).get("videos"):
             for sv in search_res["data"]["videos"]:
@@ -322,11 +328,16 @@ def run_tiktok_download_task(job_id: int, config: dict):
       dl_mode = _resolve_download_mode(raw_kw, raw_link, is_direct_url)
       success_count = 0
       skipped_count = 0
+      too_long_count = 0
+      limit_min = TIKTOK_MAX_VIDEO_SECONDS // 60
       for idx, v in enumerate(videos):
         if is_tiktok_stopped():
           break
         if success_count >= max_videos:
           break
+        if video_too_long(v.get("duration")):
+          too_long_count += 1
+          continue
         v_id = str(v.get("video_id") or v.get("id") or "")
         author = v.get("author", {}).get("unique_id", "user") if isinstance(v.get("author"), dict) else "user"
         if target_channel and not _is_channel_match(v, target_channel):
@@ -347,7 +358,16 @@ def run_tiktok_download_task(job_id: int, config: dict):
           stop_check=is_tiktok_stopped,
           prefetched_meta=v,
         )
-        if download_ok:
+        seconds = mp4_duration_seconds(f_path) if download_ok else None
+        if download_ok and video_too_long(seconds):
+          # Lúc tìm chưa biết độ dài → đo trên file vừa tải; quá giới hạn thì xoá, không tính vào số đã tải
+          too_long_count += 1
+          _cleanup_failed_subfolder(video_sub_folder)
+          _log_download_event(
+            page_id, "TIKTOK", "FAILED", title=raw_title, video_id=temp_vid,
+            error_message=f"Video dài {int(seconds) // 60}:{int(seconds) % 60:02d}, vượt giới hạn {limit_min} phút — đã bỏ",
+          )
+        elif download_ok:
           final_vid = str(resolved_meta.get("video_id") or temp_vid)
           if final_vid != temp_vid:
             renamed_path = os.path.join(video_sub_folder, f"{final_vid}.mp4")
@@ -372,8 +392,10 @@ def run_tiktok_download_task(job_id: int, config: dict):
         if delay_sec > 0 and idx < len(videos) - 1 and not is_tiktok_stopped():
           time.sleep(delay_sec)
       stopped_now = is_tiktok_stopped()
+      long_note = f"Bỏ {too_long_count} Video Dài Quá {limit_min} Phút" if too_long_count else ""
       if success_count > 0:
-        msg = f"Đã Tải {success_count} Video TikTok" + (f" (Đã Bỏ Qua {skipped_count} Video Trùng)" if skipped_count else "")
+        notes = [n for n in (f"Đã Bỏ Qua {skipped_count} Video Trùng" if skipped_count else "", long_note) if n]
+        msg = f"Đã Tải {success_count} Video TikTok" + (f" ({'; '.join(notes)})" if notes else "")
         st = "SUCCESS"
       elif skipped_count > 0:
         msg = f"Đã Có Sẵn {skipped_count} Video Trong Thư Mục (Đã Bỏ Qua Trùng Lặp)"
@@ -383,7 +405,9 @@ def run_tiktok_download_task(job_id: int, config: dict):
         st = "PENDING"
       else:
         st = "FAILED"
-        if raw_link and raw_kw and len(videos) == 0:
+        if too_long_count and too_long_count >= len(videos):
+          msg = f"Tất Cả {too_long_count} Video Tìm Được Đều Dài Quá {limit_min} Phút"
+        elif raw_link and raw_kw and len(videos) == 0:
           msg = f"Kênh '{raw_link}' Không Có Video Nào Khớp Từ Khóa '{raw_kw}'"
         elif len(videos) > 0:
           msg = f"Tìm Thấy {len(videos)} Video Nhưng Không Thể Tải File Về Máy"

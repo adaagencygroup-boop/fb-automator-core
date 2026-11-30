@@ -9,6 +9,7 @@ Bao gồm:
 import os
 import hashlib
 import logging
+import threading
 import random
 import urllib.request
 import urllib.parse
@@ -1176,8 +1177,37 @@ IMAGE_EXTENSIONS = {'.jpg', '.jpeg', '.png', '.webp'}
 # Sử dụng cơ chế Explicit Wait thông minh để đợi Facebook transcoding video xong mới bấm chia sẻ.
 STORY_EXTENSIONS = REELS_EXTENSIONS | IMAGE_EXTENSIONS
 
+# Cache hash theo (đường dẫn, kích thước, mtime): quét lại thư mục (Gán thư mục / Đăng ngay / chiến dịch) không phải
+# đọc lại file chưa đổi. 300 nick × vài chục video trước đây đọc lại hàng GB mỗi lần bấm "Gán thư mục tự động".
+_HASH_CACHE: Dict[str, Any] = {}
+_HASH_CACHE_LOCK = threading.Lock()
+_HASH_CACHE_MAX = 50000
+# Số thư mục nick quét song song khi gán thư mục hàng loạt (đọc đĩa là chính → thread)
+MAP_SCAN_WORKERS = 8
+
+
 def calculate_file_hash(file_path: str, chunk_size: int = 65536) -> str:
-    """Tính mã MD5 nhanh của video để kiểm tra trùng lặp."""
+    """Tính mã MD5 nhanh của video để kiểm tra trùng lặp (có cache khi file không đổi)."""
+    try:
+        st = os.stat(file_path)
+        sig = (st.st_size, st.st_mtime_ns)
+    except OSError:
+        sig = None
+    if sig is not None:
+        with _HASH_CACHE_LOCK:
+            hit = _HASH_CACHE.get(file_path)
+        if hit and hit[0] == sig:
+            return hit[1]
+    value = _calculate_file_hash_uncached(file_path, chunk_size)
+    if sig is not None and value:
+        with _HASH_CACHE_LOCK:
+            if len(_HASH_CACHE) >= _HASH_CACHE_MAX:
+                _HASH_CACHE.clear()
+            _HASH_CACHE[file_path] = (sig, value)
+    return value
+
+
+def _calculate_file_hash_uncached(file_path: str, chunk_size: int = 65536) -> str:
     hasher = hashlib.md5()
     try:
         with open(file_path, 'rb') as f:
@@ -1265,37 +1295,49 @@ def auto_map_accounts_to_subfolders(
     if not os.path.isdir(master_folder):
         return []
 
-    subdirs = [
-        os.path.join(master_folder, d)
-        for d in os.listdir(master_folder)
-        if os.path.isdir(os.path.join(master_folder, d))
-    ]
+    # Chuẩn hoá tên thư mục con 1 lần (trước đây chuẩn hoá lại cho từng nick: 300 nick × 300 thư mục)
+    subdirs = []
+    with os.scandir(master_folder) as it:
+        for entry in it:
+            try:
+                if entry.is_dir():
+                    subdirs.append((entry.path, normalize_string_key(entry.name)))
+            except OSError:
+                continue
 
-    posted_map = posted_hashes_map or {}
-    mappings = []
+    def _match(uid: str, name: str) -> Optional[str]:
+        norm_name = normalize_string_key(name)
+        norm_uid = normalize_string_key(uid)
+        # BR-M03-PUB-01: Tìm thư mục con khớp tên hoặc UID (giữ đúng thứ tự ưu tiên cũ)
+        for path, norm_base in subdirs:
+            if norm_name and norm_name == norm_base:
+                return path
+            if norm_uid and (norm_uid == norm_base or norm_uid in norm_base):
+                return path
+        return None
+
+    matched = []
     for acc in accounts:
         uid = str(acc.get('uid', '')).strip()
         name = str(acc.get('name', '')).strip()
-        norm_name = normalize_string_key(name)
-        norm_uid = normalize_string_key(uid)
+        matched.append((uid, name, _match(uid, name)))
 
-        matched_dir = None
-        # BR-M03-PUB-01: Tìm thư mục con khớp tên hoặc UID
-        for d in subdirs:
-            base = os.path.basename(d)
-            norm_base = normalize_string_key(base)
+    # Quét các thư mục đã khớp song song (mỗi thư mục chỉ quét 1 lần dù nhiều nick trùng thư mục)
+    unique_dirs = list(dict.fromkeys(d for _, _, d in matched if d))
+    scanned: Dict[str, List[Dict[str, Any]]] = {}
+    if unique_dirs:
+        from concurrent.futures import ThreadPoolExecutor
 
-            # Khớp chính xác tên (bỏ khoảng trắng và case)
-            if norm_name and norm_name == norm_base:
-                matched_dir = d
-                break
-            # Khớp UID
-            if norm_uid and (norm_uid == norm_base or norm_uid in norm_base):
-                matched_dir = d
-                break
+        workers = max(1, min(MAP_SCAN_WORKERS, len(unique_dirs)))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            for d, files in zip(unique_dirs, pool.map(lambda p: scan_folder_media(p, post_type=post_type), unique_dirs)):
+                scanned[d] = files
 
+    posted_map = posted_hashes_map or {}
+    mappings = []
+    for uid, name, matched_dir in matched:
         if matched_dir:
-            media_files = scan_folder_media(matched_dir, post_type=post_type)
+            media_files = scanned.get(matched_dir, [])
             total_count = len(media_files)
 
             # Lọc theo anti-duplicate
