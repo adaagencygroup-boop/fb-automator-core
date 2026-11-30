@@ -110,19 +110,19 @@ def _decrypt_pixabay_key(raw: Any) -> str:
 
 
 def _normalize_settings_row(row: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
-    """Trả settings cho API: gắn pixabay_api_key plaintext, ẩn bản mã hóa."""
+    """Trả settings cho API: gắn pixabay_api_key / gemini_api_keys plaintext, ẩn bản mã hóa."""
     if not row:
         return row
     out = dict(row)
-    enc = out.pop("pixabay_api_key_enc", None)
-    out["pixabay_api_key"] = _decrypt_pixabay_key(enc)
+    out["pixabay_api_key"] = _decrypt_pixabay_key(out.pop("pixabay_api_key_enc", None))
+    out["gemini_api_keys"] = _decrypt_pixabay_key(out.pop("gemini_api_keys_enc", None))
     return out
 
 
 def get_post_settings(post_type: str) -> Optional[Dict[str, Any]]:
     sql = """
         SELECT post_type, api_key_file_path, gemini_model, prompt_template,
-               pixabay_api_key_enc,
+               pixabay_api_key_enc, gemini_api_keys_enc,
                master_folder_path, check_duplicate, schedule_enabled,
                schedule_time, min_delay, max_delay, thread_count, updated_at
         FROM post_settings
@@ -139,74 +139,47 @@ def upsert_post_settings(post_type: str, data: Dict[str, Any]) -> Dict[str, Any]
     elif isinstance(sched_time, str):
         sched_time = sched_time.strip()
 
-    # Chỉ ghi Pixabay khi payload chủ động gửi (tránh Reels/Story xóa key Status)
-    touch_pixabay = ("pixabay_api_key" in data) or ("pixabay_key" in data)
-    if touch_pixabay:
+    columns: List[str] = [
+        "post_type", "api_key_file_path", "gemini_model", "prompt_template",
+        "master_folder_path", "check_duplicate", "schedule_enabled",
+        "schedule_time", "min_delay", "max_delay", "thread_count",
+    ]
+    params: List[Any] = [
+        post_type,
+        data.get('api_key_file_path'),
+        data.get('gemini_model', 'gemini-3.8-flash'),
+        data.get('prompt_template'),
+        data.get('master_folder_path'),
+        data.get('check_duplicate', True),
+        sched_enabled,
+        sched_time,
+        data.get('min_delay', 600),
+        data.get('max_delay', 900),
+        data.get('thread_count', 1),
+    ]
+
+    # Chỉ ghi key mã hóa khi payload chủ động gửi (tránh Reels/Story xóa key của Status)
+    if ("pixabay_api_key" in data) or ("pixabay_key" in data):
         pixabay_plain = data.get("pixabay_api_key")
         if pixabay_plain is None:
             pixabay_plain = data.get("pixabay_key")
-        pixabay_enc = _encrypt_pixabay_key(pixabay_plain)
-        pixabay_sql = "%s"
-        pixabay_conflict = "pixabay_api_key_enc = EXCLUDED.pixabay_api_key_enc,"
-    else:
-        pixabay_enc = None
-        pixabay_sql = "NULL"
-        pixabay_conflict = "pixabay_api_key_enc = post_settings.pixabay_api_key_enc,"
+        columns.append("pixabay_api_key_enc")
+        params.append(_encrypt_pixabay_key(pixabay_plain))
+    if "gemini_api_keys" in data:
+        columns.append("gemini_api_keys_enc")
+        params.append(_encrypt_pixabay_key(data.get("gemini_api_keys")))
 
+    placeholders = ", ".join(["%s"] * len(columns))
+    updates = ",\n            ".join(f"{c} = EXCLUDED.{c}" for c in columns if c != "post_type")
     sql = f"""
-        INSERT INTO post_settings (
-            post_type, api_key_file_path, gemini_model, prompt_template,
-            pixabay_api_key_enc,
-            master_folder_path, check_duplicate, schedule_enabled,
-            schedule_time, min_delay, max_delay, thread_count, updated_at
-        )
-        VALUES (%s, %s, %s, %s, {pixabay_sql}, %s, %s, %s, %s, %s, %s, %s, NOW())
+        INSERT INTO post_settings ({", ".join(columns)}, updated_at)
+        VALUES ({placeholders}, NOW())
         ON CONFLICT (post_type) DO UPDATE SET
-            api_key_file_path = EXCLUDED.api_key_file_path,
-            gemini_model = EXCLUDED.gemini_model,
-            prompt_template = EXCLUDED.prompt_template,
-            {pixabay_conflict}
-            master_folder_path = EXCLUDED.master_folder_path,
-            check_duplicate = EXCLUDED.check_duplicate,
-            schedule_enabled = EXCLUDED.schedule_enabled,
-            schedule_time = EXCLUDED.schedule_time,
-            min_delay = EXCLUDED.min_delay,
-            max_delay = EXCLUDED.max_delay,
-            thread_count = EXCLUDED.thread_count,
+            {updates},
             updated_at = NOW()
         RETURNING *;
     """
-
-    if touch_pixabay:
-        params = (
-            post_type,
-            data.get('api_key_file_path'),
-            data.get('gemini_model', 'gemini-3.8-flash'),
-            data.get('prompt_template'),
-            pixabay_enc,
-            data.get('master_folder_path'),
-            data.get('check_duplicate', True),
-            sched_enabled,
-            sched_time,
-            data.get('min_delay', 600),
-            data.get('max_delay', 900),
-            data.get('thread_count', 1),
-        )
-    else:
-        params = (
-            post_type,
-            data.get('api_key_file_path'),
-            data.get('gemini_model', 'gemini-3.8-flash'),
-            data.get('prompt_template'),
-            data.get('master_folder_path'),
-            data.get('check_duplicate', True),
-            sched_enabled,
-            sched_time,
-            data.get('min_delay', 600),
-            data.get('max_delay', 900),
-            data.get('thread_count', 1),
-        )
-    res = db.fetch_one(sql, params)
+    res = db.fetch_one(sql, tuple(params))
     return _normalize_settings_row(res) or {}
 
 
@@ -326,7 +299,9 @@ def create_post(
     status: str = 'PENDING',
     session_id: Optional[str] = None,
     account_id: Optional[str] = None,
-    schedule_time: Optional[str] = None
+    schedule_time: Optional[str] = None,
+    campaign_id: Optional[str] = None,
+    slot_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     post_id = str(uuid.uuid4())
     paths = normalize_image_paths(image_paths, image_path)
@@ -337,15 +312,16 @@ def create_post(
             id, session_id, account_id, account_uid, account_name,
             post_type, content, hashtags, image_path, image_paths, media_path,
             thumbnail_path, media_hash, schedule_time, status, owner_key,
-            created_at, updated_at
+            campaign_id, slot_id, created_at, updated_at
         )
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, NOW(), NOW())
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, NOW(), NOW())
         RETURNING *;
     """
     params = (
         post_id, session_id, account_id, account_uid, account_name,
         post_type, content, hashtags, primary, paths_json, media_path,
-        thumbnail_path, media_hash, schedule_time, status, owner_context.get()
+        thumbnail_path, media_hash, schedule_time, status, owner_context.get(),
+        campaign_id, slot_id,
     )
     res = db.fetch_one(sql, params)
     return res or {}
@@ -773,10 +749,20 @@ def get_post_history(
     date: Optional[str] = None,
     account_uid: Optional[str] = None,
     limit: int = 50,
-    offset: int = 0
+    offset: int = 0,
+    campaign_id: Optional[str] = None,
+    slot_id: Optional[str] = None,
 ) -> tuple:
     conditions = ["owner_key = %s", "status IN ('PUBLISHED', 'FAILED', 'STOPPED', 'BLOCKED', 'DIE')"]
     params = [owner]
+
+    # Bài của 1 chiến dịch / 1 khung giờ (Quản lý chiến dịch → Xem bài đã đăng)
+    if campaign_id:
+        conditions.append("campaign_id = %s")
+        params.append(campaign_id)
+    if slot_id:
+        conditions.append("slot_id = %s")
+        params.append(slot_id)
 
     if post_type and post_type != "all":
         conditions.append("post_type = %s")
@@ -821,8 +807,33 @@ def get_post_history(
         ORDER BY created_at DESC
         LIMIT %s OFFSET %s;
     """
-    rows = db.fetch_all(data_sql, tuple(params + [limit, offset]))
-    return rows or [], total
+    rows = db.fetch_all(data_sql, tuple(params + [limit, offset])) or []
+    _attach_campaign_info(rows)
+    return rows, total
+
+
+def _attach_campaign_info(rows: List[Dict[str, Any]]) -> None:
+    """Gắn tên chiến dịch + giờ khung cho bài thuộc chiến dịch (chiến dịch đã xoá → campaign_name None)."""
+    campaign_ids = sorted({str(r["campaign_id"]) for r in rows if r.get("campaign_id")})
+    slot_ids = sorted({str(r["slot_id"]) for r in rows if r.get("slot_id")})
+    if not campaign_ids:
+        return
+    try:
+        names = {
+            str(r["id"]): r["name"]
+            for r in db.fetch_all("SELECT id, name FROM post_campaigns WHERE id::text = ANY(%s)", (campaign_ids,))
+        }
+        slots = {
+            str(r["id"]): r["run_at"]
+            for r in db.fetch_all("SELECT id, run_at FROM post_campaign_slots WHERE id::text = ANY(%s)", (slot_ids,))
+        } if slot_ids else {}
+    except Exception as e:  # bảng chiến dịch chưa có: vẫn trả lịch sử
+        logger.debug("Không đọc được tên chiến dịch cho lịch sử: %s", e)
+        return
+    for r in rows:
+        if r.get("campaign_id"):
+            r["campaign_name"] = names.get(str(r["campaign_id"]))
+            r["slot_run_at"] = slots.get(str(r.get("slot_id") or ""))
 
 
 def list_post_history_accounts(owner: str) -> list:
