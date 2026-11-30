@@ -8,6 +8,7 @@ export default function PostSummaryCards({
   accountCount,
   doLike,
   doComment,
+  commentsPerPost = 1,
   doShare,
   selectedReactions,
   minDelay,
@@ -15,25 +16,19 @@ export default function PostSummaryCards({
 }) {
   const targetCount = targets.length;
 
-  // Phân bổ dự kiến (cùng quy tắc với backend create_seeding_campaign):
-  // cảm xúc = mọi nick trên mỗi bài, bình luận = random 1 nửa số nick trên mỗi bài,
-  // chia sẻ = tổng bằng số nick, chia ngẫu nhiên cho các bài trong khoảng ±20% mức chia đều.
+  // Phân bổ dự kiến: cảm xúc và chia sẻ = mọi nick trên mỗi bài; bình luận theo số lượt đã nhập.
   const reactPerPost = doLike ? accountCount : 0;
-  const halfAccounts = accountCount > 0 ? Math.max(1, Math.floor(accountCount / 2)) : 0;
-  const commentPerPost = doComment ? halfAccounts : 0;
-
-  // Giống share_range_per_post() ở backend (vd 50 nick / 4 bài -> 10–15)
-  // Mỗi bài luôn có ít nhất 1 lượt; ít nick hơn số bài thì mỗi bài đúng 1 lượt (1 nick share nhiều bài)
-  const fewerAccountsThanPosts = targetCount > 1 && accountCount > 0 && accountCount < targetCount;
-  const shareMin = targetCount <= 1 ? accountCount
-    : fewerAccountsThanPosts ? 1 : Math.max(1, Math.floor((4 * accountCount) / (5 * targetCount)));
-  const shareMax = targetCount <= 1 ? accountCount
-    : fewerAccountsThanPosts ? 1 : Math.ceil((6 * accountCount) / (5 * targetCount));
-  const sharePerPostLabel = !doShare ? 0 : shareMin === shareMax ? shareMin : `${shareMin}–${shareMax}`;
+  const commentPerPost = doComment ? commentsPerPost : 0;
+  const sharePerPost = doShare ? accountCount : 0;
+  const activeAllocation = [
+    doLike && `${accountCount} cảm xúc`,
+    doComment && `${commentsPerPost} bình luận`,
+    doShare && `${accountCount} lượt chia sẻ`,
+  ].filter(Boolean).join(", ");
 
   const totalReacts = targetCount * reactPerPost;
   const totalComments = targetCount * commentPerPost;
-  const totalShares = doShare && targetCount > 0 && accountCount > 0 ? Math.max(accountCount, targetCount) : 0;
+  const totalShares = targetCount * sharePerPost;
 
   return (
     <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
@@ -150,7 +145,7 @@ export default function PostSummaryCards({
                       </td>
                       <td className="py-2 px-2 font-semibold">{doLike ? reactPerPost : 0}</td>
                       <td className="py-2 px-2 font-semibold">{commentPerPost}</td>
-                      <td className="py-2 px-2 font-semibold">{sharePerPostLabel}</td>
+                      <td className="py-2 px-2 font-semibold">{sharePerPost}</td>
                     </tr>
                   ))
                 )}
@@ -208,9 +203,9 @@ export default function PostSummaryCards({
                 <span className="text-blue-600 font-medium">
                   tự động random phân bổ
                 </span>{" "}
-                mỗi bài {accountCount} cảm xúc và {halfAccounts} bình luận (1 nửa số tài khoản);{" "}
-                {accountCount} lượt chia sẻ chia cho {targetCount || 1} bài
-                {targetCount > 1 ? ` (mỗi bài ${shareMin}–${shareMax} lượt)` : ""}.
+                {activeAllocation || "Chưa chọn tương tác"} mỗi bài
+                {doShare ? "; mỗi tài khoản chia sẻ một lần trên từng bài" : ""}
+                {doComment ? "; mỗi bình luận được chọn ngẫu nhiên từ danh sách mẫu" : ""}.
               </p>
             </div>
 

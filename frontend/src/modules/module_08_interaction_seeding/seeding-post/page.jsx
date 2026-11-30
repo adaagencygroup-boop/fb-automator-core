@@ -30,6 +30,8 @@ export default function SeedingPostPage() {
 
   // Comments pool
   const [comments, setComments] = useState([]);
+  const [commentsPerPost, setCommentsPerPost] = useState(2);
+  const commentsPerPostTouched = useRef(false);
 
   // Account config
   const [accountCount, setAccountCount] = useState(2);
@@ -92,6 +94,12 @@ export default function SeedingPostPage() {
     const maxThreads = Math.min(20, liveAccountsCount, accountCount);
     if (maxThreads > 0) setChromeThreads((current) => Math.min(current, maxThreads));
   }, [liveAccountsCount, accountCount]);
+
+  useEffect(() => {
+    setCommentsPerPost((current) => commentsPerPostTouched.current
+      ? Math.min(current, Math.max(1, accountCount))
+      : Math.max(1, accountCount));
+  }, [accountCount]);
 
   // Realtime logs: local UI notifications + SSE backend stream
   const { logs: sseLogs } = useLocalSSE(true);
@@ -369,8 +377,8 @@ export default function SeedingPostPage() {
 
   // Số lượt mỗi bài (cùng cách chia với backend) — dùng cho kho bình luận
   const totals = useMemo(
-    () => planTotals({ accountCount, targetCount: targets.length, doLike, doComment, doShare, mode: distributionMode }),
-    [accountCount, targets.length, doLike, doComment, doShare, distributionMode],
+    () => planTotals({ accountCount, commentsPerPost, targetCount: targets.length, doLike, doComment, doShare, mode: distributionMode }),
+    [accountCount, commentsPerPost, targets.length, doLike, doComment, doShare, distributionMode],
   );
 
   /** Payload tạo chiến dịch Seeding Bài viết. */
@@ -385,6 +393,7 @@ export default function SeedingPostPage() {
       actions,
       reactions: doLike ? selectedReactions : [],
       comments: doComment ? comments : [],
+      comments_per_post: doComment ? commentsPerPost : 0,
       // Backend tự lấy các bài đang chờ trong danh sách (có thể hàng nghìn bài lấy từ page) — không gửi cả danh sách
       use_saved_targets: true,
       uids: selectedUids.length > 0 ? selectedUids : undefined,
@@ -576,7 +585,6 @@ export default function SeedingPostPage() {
           onRemoveComment={handleRemoveComment}
           onClearAllComments={handleClearAllComments}
           isRunning={isRunning}
-          commentPerPost={totals.comment}
         />
       )}
 
@@ -593,6 +601,12 @@ export default function SeedingPostPage() {
         selectedReactionsCount={selectedReactions.length}
         doLike={doLike}
         doComment={doComment}
+        commentsPerPost={commentsPerPost}
+        maxCommentsPerPost={accountCount}
+        onCommentsPerPostChange={(value) => {
+          commentsPerPostTouched.current = true;
+          setCommentsPerPost(value);
+        }}
         doShare={doShare}
         minDelay={delayMin}
         maxDelay={delayMax}
@@ -611,6 +625,7 @@ export default function SeedingPostPage() {
         accountCount={accountCount}
         doLike={doLike}
         doComment={doComment}
+        commentsPerPost={commentsPerPost}
         doShare={doShare}
         selectedReactions={selectedReactions}
         minDelay={delayMin}
