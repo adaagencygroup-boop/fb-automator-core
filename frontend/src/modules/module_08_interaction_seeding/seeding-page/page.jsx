@@ -75,8 +75,12 @@ export default function SeedingPageMain() {
   }, [liveAccountsCount, accountCount]);
 
   // Realtime logs: local UI notifications + SSE backend stream
-  const { logs: sseLogs } = useLocalSSE(true);
+  const { logs: sseLogs, clearLogs: clearSseLogs } = useLocalSSE(true);
   const [localLogs, setLocalLogs] = useState([]);
+  const clearProgressLogs = () => {
+    setLocalLogs([]);
+    clearSseLogs();
+  };
 
   const addLog = (text, type = "info") => {
     const time = new Date().toLocaleTimeString("vi-VN");
@@ -453,7 +457,7 @@ export default function SeedingPageMain() {
       />
 
       {/* Live Terminal */}
-      <PageProgressTerminal logs={combinedLogs} isRunning={isRunning} />
+      <PageProgressTerminal logs={combinedLogs} isRunning={isRunning} onClearLogs={clearProgressLogs} />
 
       {/* Bottom Action Bar */}
       <PageActionBar

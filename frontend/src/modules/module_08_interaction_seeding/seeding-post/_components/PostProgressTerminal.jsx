@@ -1,21 +1,24 @@
 "use client";
 
-import React, { useRef, useEffect } from "react";
-import { Activity, CheckCircle, AlertTriangle } from "lucide-react";
+import React, { useRef, useEffect, useState } from "react";
+import { Activity, CheckCircle, AlertTriangle, Pause, Play, Trash2 } from "lucide-react";
 
 export default function PostProgressTerminal({
   logs,
   isRunning,
+  onClearLogs,
 }) {
   const terminalContainerRef = useRef(null);
+  const [autoScroll, setAutoScroll] = useState(true);
 
   useEffect(() => {
+    if (!autoScroll) return;
     // Chỉ cuộn riêng khung chứa terminal, tuyệt đối không cuộn toàn bộ trang web
     const container = terminalContainerRef.current;
     if (container) {
       container.scrollTop = container.scrollHeight;
     }
-  }, [logs]);
+  }, [logs, autoScroll]);
 
   return (
     <div className="bg-white rounded-2xl border border-gray-200/90 shadow-sm p-6 space-y-3">
@@ -30,9 +33,35 @@ export default function PostProgressTerminal({
             </span>
           )}
         </div>
-        <span className="text-[11px] text-gray-400 font-mono">
-          {logs.length} dòng nhật ký
-        </span>
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={onClearLogs}
+            disabled={!logs.length || isRunning}
+            title="Xóa log trên màn hình"
+            aria-label="Xóa log trên màn hình"
+            className="inline-flex items-center justify-center w-7 h-7 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setAutoScroll((enabled) => !enabled)}
+            title={autoScroll ? "Dừng cuộn tự động" : "Tiếp tục cuộn xuống cuối"}
+            aria-label={autoScroll ? "Dừng cuộn tự động" : "Tiếp tục cuộn xuống cuối"}
+            className={`inline-flex items-center gap-1.5 h-7 px-2.5 rounded-lg text-[10px] font-semibold border transition-colors ${
+              autoScroll
+                ? "bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100"
+                : "bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200"
+            }`}
+          >
+            {autoScroll ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+            <span>{autoScroll ? "Dừng cuộn" : "Cuộn tiếp"}</span>
+          </button>
+          <span className="text-[11px] text-gray-400 font-mono">
+            {logs.length} dòng nhật ký
+          </span>
+        </div>
       </div>
 
       <div
