@@ -39,10 +39,6 @@ class SeedingTarget(Base):
     campaign_targets = relationship("SeedingCampaignTarget", back_populates="target", cascade="all, delete-orphan")
     tasks = relationship("SeedingTask", back_populates="target", cascade="all, delete-orphan")
 
-    __table_args__ = (
-        Index("uq_seeding_targets_user", "target_type", "fb_id", "created_by", unique=True),
-    )
-
 
 # 2. Chiến dịch seeding (mỗi lần bấm "Bắt đầu seeding") + cấu hình + bộ đếm cho trang Lịch sử
 class SeedingCampaign(Base):

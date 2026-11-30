@@ -2,8 +2,8 @@
  * Kế hoạch chạy Seeding Bài viết: phân bổ lượt, ước tính thời gian, kiểm tra trước khi chạy.
  * Phân bổ GIỐNG backend create_seeding_campaign (seeding_routes.py):
  *   - cảm xúc: mọi nick trên mỗi bài
- *   - bình luận: 1 nửa số nick trên mỗi bài (tối thiểu 1)
- *   - chia sẻ: tổng = số nick, chia ngẫu nhiên cho các bài trong khoảng ±20% (share_range_per_post), mỗi bài ≥ 1
+ *   - bình luận: số lượt cấu hình cho mỗi bài, mỗi nick chọn ngẫu nhiên một mẫu
+ *   - chia sẻ: mọi nick trên mỗi bài
  * Hàm thuần (không React) để test bằng `node --test`.
  */
 
@@ -60,15 +60,15 @@ export function sharePerPostRange(accountCount, targetCount) {
   ];
 }
 
-export function planTotals({ accountCount, targetCount, doLike, doComment, doShare, mode = DISTRIBUTION_ALL }) {
+export function planTotals({ accountCount, commentsPerPost = accountCount, targetCount, doLike, doComment, doShare, mode = DISTRIBUTION_ALL }) {
   const acc = Math.max(0, Number(accountCount) || 0);
   const posts = Math.max(0, Number(targetCount) || 0);
   if (mode === DISTRIBUTION_ROTATION) {
-    // Mỗi bài đúng 1 nick làm mỗi loại đã chọn 1 lần
+    // Cảm xúc theo nick chủ bài; bình luận theo quota và chia sẻ bởi toàn bộ tài khoản.
     const one = acc > 0 ? 1 : 0;
     const react = doLike ? one : 0;
-    const comment = doComment ? one : 0;
-    const share = doShare ? one : 0;
+    const comment = doComment ? Math.min(acc, Math.max(0, Number(commentsPerPost) || 0)) : 0;
+    const share = doShare ? acc : 0;
     return {
       react,
       comment,
@@ -81,11 +81,11 @@ export function planTotals({ accountCount, targetCount, doLike, doComment, doSha
     };
   }
   const react = doLike ? acc : 0;
-  const comment = doComment && acc > 0 ? Math.max(1, Math.floor(acc / 2)) : 0;
-  const [shareMin, shareMax] = doShare && acc > 0 ? sharePerPostRange(acc, posts) : [0, 0];
+  const comment = doComment ? Math.min(acc, Math.max(0, Number(commentsPerPost) || 0)) : 0;
+  const [shareMin, shareMax] = doShare && acc > 0 ? [acc, acc] : [0, 0];
   const totalReacts = posts * react;
   const totalComments = posts * comment;
-  const totalShares = doShare && posts > 0 && acc > 0 ? Math.max(acc, posts) : 0;
+  const totalShares = posts * (doShare ? acc : 0);
   return {
     react,
     comment,
@@ -165,8 +165,6 @@ export function preRunChecks({
   delayMax,
   fetchRunning,
   otherRunningLabel,
-  commentVariants = Infinity,
-  commentPerPost = 0,
   scheduleMissing = false,
   mode = DISTRIBUTION_ALL,
   perAccount = DEFAULT_POSTS_PER_ACCOUNT,
@@ -183,12 +181,6 @@ export function preRunChecks({
   if (doLike && !reactionCount) checks.push({ key: "reactions", ok: false, text: "Chưa chọn cảm xúc Facebook nào" });
   if (doComment && !commentCount) {
     checks.push({ key: "comments", ok: false, text: "Chưa có câu bình luận mẫu" });
-  } else if (doComment && commentPerPost > 0 && commentVariants < commentPerPost) {
-    checks.push({
-      key: "comments",
-      ok: false,
-      text: `Bình luận chưa đủ: mỗi bài cần ${commentPerPost} câu khác nhau, mới có ${commentVariants}`,
-    });
   }
   if (scheduleMissing) checks.push({ key: "schedule", ok: false, text: "Chưa chọn giờ hẹn chạy (hoặc giờ hẹn đã qua)" });
   if (!liveAccounts) {

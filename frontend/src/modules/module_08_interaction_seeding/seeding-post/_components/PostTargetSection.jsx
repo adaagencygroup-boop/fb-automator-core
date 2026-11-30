@@ -64,15 +64,12 @@ export default function PostTargetSection({
     setTargetsVersion((v) => v + 1);
   }, [targets]);
 
-  // Tải danh sách toàn bộ mục tiêu trong DB (bao gồm cả các link đã chạy) để kiểm tra trùng lặp thời gian thực
+  // Kiểm tra trùng theo danh sách đang hoạt động từ server; bỏ qua state props có thể còn giữ target vừa chạy xong.
   useEffect(() => {
-    if (!textInput.trim()) {
-      setDbHistoryTargets([]);
-      return undefined;
-    }
     let active = true;
+    setDbHistoryTargets([]);
     seedingApi
-      .getSeedingTargets("POST", true)
+      .getSeedingTargets("POST", false, true)
       .then((res) => {
         if (active) setDbHistoryTargets(res?.targets || []);
       })
@@ -80,11 +77,11 @@ export default function PostTargetSection({
     return () => {
       active = false;
     };
-  }, [targets, textInput]);
+  }, [targets]);
 
   const allKnownTargets = useMemo(() => {
-    return [...dbHistoryTargets, ...(targets || [])];
-  }, [dbHistoryTargets, targets]);
+    return dbHistoryTargets;
+  }, [dbHistoryTargets]);
 
   // Dialog states
   const [confirmAddOpen, setConfirmAddOpen] = useState(false);

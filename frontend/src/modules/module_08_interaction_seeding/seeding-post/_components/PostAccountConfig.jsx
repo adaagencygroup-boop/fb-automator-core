@@ -14,6 +14,9 @@ export default function PostAccountConfig({
   selectedReactionsCount,
   doLike,
   doComment,
+  commentsPerPost = 1,
+  maxCommentsPerPost = 1,
+  onCommentsPerPostChange,
   doShare,
   onOpenAccountModal,
   selectedUids = [],
@@ -117,6 +120,34 @@ export default function PostAccountConfig({
               className="w-24 rounded-lg border border-gray-200 bg-white px-3 py-2 text-center text-sm font-semibold text-gray-800 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20 disabled:cursor-not-allowed disabled:bg-gray-100 disabled:text-gray-400"
             />
           </div>
+
+          {doComment && (
+            <div className="flex items-center justify-between gap-3 bg-gray-50/70 p-3.5 rounded-xl border border-gray-100">
+              <label htmlFor="post-seeding-comments-per-post" className="text-xs font-semibold text-gray-700">
+                Số bình luận/bài
+                <span className="block text-[11px] font-normal text-gray-500 mt-0.5">
+                  Tối đa {maxCommentsPerPost} theo số tài khoản đã chọn
+                </span>
+              </label>
+              <input
+                id="post-seeding-comments-per-post"
+                type="number"
+                min={1}
+                max={maxCommentsPerPost}
+                step={1}
+                value={commentsPerPost}
+                disabled={isRunning || maxCommentsPerPost < 1}
+                onChange={(event) => {
+                  const parsed = Number.parseInt(event.target.value, 10);
+                  if (Number.isFinite(parsed)) {
+                    onCommentsPerPostChange?.(Math.max(1, Math.min(maxCommentsPerPost, parsed)));
+                  }
+                }}
+                aria-label="Số bình luận cho mỗi bài viết"
+                className="w-24 rounded-lg border border-gray-200 bg-white px-3 py-2 text-center text-sm font-semibold text-gray-800 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20 disabled:cursor-not-allowed disabled:bg-gray-100 disabled:text-gray-400"
+              />
+            </div>
+          )}
 
           {availableAccounts > 0 && accountCount > 0 && (
             <p className="text-[11px] text-gray-500 px-1 flex items-center gap-1.5">

@@ -139,14 +139,36 @@ export default function SeedingProfilePage() {
   // Poll campaign status while running
   useEffect(() => {
     if (!isRunning || !currentCampaignId) return;
-
-    const interval = setInterval(async () => {
+    let cancelled = false;
+    let inFlight = false;
+    let lastSuccessCount = -1;
+    const refreshTargets = async () => {
+      const res = await seedingApi.getSeedingTargets("PROFILE", false, true);
+      if (cancelled) return;
+      const nextTargets = res?.targets || [];
+      setTargets((current) =>
+        current.length === nextTargets.length &&
+        current.every((target, index) => target.id === nextTargets[index]?.id)
+          ? current
+          : nextTargets,
+      );
+    };
+    const pollStatus = async () => {
+      if (cancelled || inFlight) return;
+      inFlight = true;
       try {
-        const detail =
-          await seedingApi.getSeedingCampaignDetail(currentCampaignId);
-        if (detail) {
-          const status = detail.status || detail.campaign?.status;
-          const isBatchActive = detail.is_batch_active;
+        const progress = await seedingApi.getBatchProgress(currentCampaignId);
+        if (!cancelled && progress) {
+          const status =
+            progress.posts?.find((post) => post.campaign_id === currentCampaignId)?.status ||
+            progress.posts?.[0]?.status;
+          const isBatchActive = progress.running;
+          const successCount = Number(progress.totals?.success || 0);
+          const successChanged = successCount !== lastSuccessCount;
+          if (successChanged) {
+            lastSuccessCount = successCount;
+            await refreshTargets();
+          }
           if (
             !isBatchActive &&
             (status === "COMPLETED" ||
@@ -155,24 +177,24 @@ export default function SeedingProfilePage() {
           ) {
             setIsRunning(false);
             addLog(
-              `Chiến dịch hoàn tất với trạng thái: ${detail.status_display || status}.`,
+              `Chiến dịch hoàn tất với trạng thái: ${status}.`,
               status === "COMPLETED" ? "success" : "warn",
             );
-            // Tải lại danh sách trang cá nhân chưa chạy để loại bỏ các link đã hoàn tất
-            seedingApi
-              .getSeedingTargets("PROFILE")
-              .then((res) => {
-                setTargets(res?.targets || []);
-              })
-              .catch(() => {});
+            if (!successChanged) await refreshTargets();
           }
         }
       } catch (err) {
         // Ignore polling error
+      } finally {
+        inFlight = false;
       }
-    }, 4000);
-
-    return () => clearInterval(interval);
+    };
+    pollStatus();
+    const interval = setInterval(pollStatus, 2000);
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+    };
   }, [isRunning, currentCampaignId]);
 
   // Load saved targets from database on mount
