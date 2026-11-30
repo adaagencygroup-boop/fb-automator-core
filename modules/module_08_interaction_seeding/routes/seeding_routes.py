@@ -84,7 +84,7 @@ _batch_start_at: dict[int, datetime] = {}
 # Chiến dịch thuộc lô chia xoay vòng (mỗi bài 1 nick, mỗi nick 1 khối N bài): chạy theo khối, mở Chrome 1 lần / khối
 _batch_rotation: dict[int, bool] = {}
 DEFAULT_CHROME_THREADS = 2
-MAX_CHROME_THREADS = 5
+MAX_CHROME_THREADS = 20
 
 
 def _batch_id(campaign_id: int) -> int:
@@ -1419,9 +1419,9 @@ def create_seeding_campaign(
         created_campaigns.append(camp)
 
     threads = (
-        max(1, min(MAX_CHROME_THREADS, int(req.chrome_threads)))
+        max(1, min(MAX_CHROME_THREADS, actual_account_count, int(req.chrome_threads)))
         if req.chrome_threads
-        else DEFAULT_CHROME_THREADS
+        else min(DEFAULT_CHROME_THREADS, max(1, actual_account_count))
     )
     if req.spread_hours and req.spread_hours > 0:
         # Rải đều: tự tính thời gian nghỉ cho cả lô (ghi đè cấu hình nghỉ)
@@ -1746,6 +1746,20 @@ def _logged_in_bot(driver, uid: str, account_record):
     return FacebookSeedingBot(driver)
 
 
+def _is_facebook_session_expired(message: str | None) -> bool:
+    """Chỉ nhận diện lỗi xác thực rõ ràng để tránh chạy lặp thao tác đã gửi thành công."""
+    text = (message or "").strip().lower()
+    return any(
+        marker in text
+        for marker in (
+            "chưa đăng nhập facebook",
+            "phiên đăng nhập hết hạn",
+            "not logged in",
+            "session expired",
+        )
+    )
+
+
 def _execute_task(
     bot,
     uid: str,
@@ -1754,6 +1768,7 @@ def _execute_task(
     target_info: dict[str, Any],
     comments_by_id: dict[int, str],
     fallback_comments: list[str],
+    relogin=None,
 ) -> bool | None:
     """Làm 1 tác vụ: đặt RUNNING → thao tác trên Facebook → kiểm tra Facebook có giữ lại không → SUCCESS / FAILED.
     Trả về None khi tác vụ không còn PENDING (bỏ qua), ngược lại True (thành công) / False (thất bại)."""
@@ -1765,39 +1780,49 @@ def _execute_task(
         ut.status = "RUNNING"
         ut.started_at = vn_now()
 
-    success = False
-    msg = ""
     comment_text = None
 
-    if info["action"] in ("FOLLOW", "LIKE_PAGE"):
-        success, msg = bot.execute_follow(
-            target_info["url"],
-            target_type=target_info["target_type"] or "PAGE",
-            account_name=acc_label,
-            callback=lambda m: broadcast("info", f"[{uid}] {m}"),
-        )
-    elif info["action"] == "REACT":
-        success, msg = bot.execute_react(
-            target_info["url"],
-            reaction_type=info["reaction"] or "LIKE",
-            callback=lambda m: broadcast("info", f"[{uid}] {m}"),
-        )
-    elif info["action"] == "COMMENT":
-        comment_text = "Tuyệt vời!"
-        if info["comment_id"] and info["comment_id"] in comments_by_id:
-            comment_text = comments_by_id[info["comment_id"]]
-        elif fallback_comments:
-            comment_text = random.choice(fallback_comments)
+    def perform(current_bot):
+        if info["action"] in ("FOLLOW", "LIKE_PAGE"):
+            return current_bot.execute_follow(
+                target_info["url"],
+                target_type=target_info["target_type"] or "PAGE",
+                account_name=acc_label,
+                callback=lambda m: broadcast("info", f"[{uid}] {m}"),
+            )
+        if info["action"] == "REACT":
+            return current_bot.execute_react(
+                target_info["url"],
+                reaction_type=info["reaction"] or "LIKE",
+                callback=lambda m: broadcast("info", f"[{uid}] {m}"),
+            )
+        if info["action"] == "COMMENT":
+            nonlocal comment_text
+            comment_text = "Tuyệt vời!"
+            if info["comment_id"] and info["comment_id"] in comments_by_id:
+                comment_text = comments_by_id[info["comment_id"]]
+            elif fallback_comments:
+                comment_text = random.choice(fallback_comments)
+            return current_bot.execute_comment(
+                target_info["url"],
+                content=comment_text,
+                callback=lambda m: broadcast("info", f"[{uid}] {m}"),
+            )
+        if info["action"] == "SHARE":
+            return current_bot.execute_share(
+                target_info["url"], callback=lambda m: broadcast("info", f"[{uid}] {m}")
+            )
+        return False, "Loại thao tác không được hỗ trợ"
 
-        success, msg = bot.execute_comment(
-            target_info["url"],
-            content=comment_text,
-            callback=lambda m: broadcast("info", f"[{uid}] {m}"),
-        )
-    elif info["action"] == "SHARE":
-        success, msg = bot.execute_share(
-            target_info["url"], callback=lambda m: broadcast("info", f"[{uid}] {m}")
-        )
+    success, msg = perform(bot)
+    if not success and relogin and _is_facebook_session_expired(msg):
+        broadcast("warning", f"[{uid}] Phiên Facebook đã hết hạn; đang đăng nhập lại bằng luồng Module 2.")
+        refreshed_bot = relogin()
+        if refreshed_bot is not None:
+            bot = refreshed_bot
+            success, msg = perform(bot)
+        else:
+            msg = f"{msg}; đăng nhập lại Facebook không thành công"
 
     # Bấm xong chưa chắc Facebook đã ghi nhận: có lúc Facebook hiện cảnh báo rồi hoàn tác thao tác.
     # Đợi một lúc rồi kiểm tra lại; bị cảnh báo / hoàn tác thì ghi thất bại thay vì thành công.
@@ -1939,7 +1964,8 @@ def _process_account_tasks(
                 continue
 
             result = _execute_task(
-                bot, uid, acc_label, info, target_info, plan["comments_by_id"], plan["fallback_comments"]
+                bot, uid, acc_label, info, target_info, plan["comments_by_id"], plan["fallback_comments"],
+                relogin=lambda: _logged_in_bot(driver, uid, account_record),
             )
             if result is None:
                 continue
@@ -2468,7 +2494,8 @@ def _process_account_block(
                 if not info or not target_info:
                     continue
                 result = _execute_task(
-                    bot, uid, acc_label, info, target_info, plan["comments_by_id"], plan["fallback_comments"]
+                    bot, uid, acc_label, info, target_info, plan["comments_by_id"], plan["fallback_comments"],
+                    relogin=lambda: _logged_in_bot(driver, uid, account_record),
                 )
                 if result is None:
                     continue
