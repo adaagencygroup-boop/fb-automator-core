@@ -1568,6 +1568,32 @@ def _handle_group_dialog(driver) -> str:
     return "skipped"
 
 
+def _dismiss_leftover_dialog(driver, ctl: FarmControl, list_url: Optional[str] = None) -> Optional[str]:
+    """
+    Đóng hộp thoại còn sót trên trang danh sách nhóm (tester gặp 2026-11-30: pop-up "Chào mừng bạn đến với <nhóm>"
+    sau khi vào nhóm không tự tắt, che các nút Tham gia nhóm phía sau → bấm hụt tới khi bỏ cả từ khóa).
+    Bấm Đóng / Close (không có thì ESC), còn thì ESC thêm 1 lần, vẫn còn thì tải lại list_url.
+    Trả None (không có hộp thoại), "closed" hoặc "reloaded".
+    """
+    if not _find_visible(driver, FARM_COMMON["any_dialog"]):
+        return None
+    _close_dialogs(driver)
+    ctl.sleep(random.uniform(1.0, 1.8))
+    if _find_visible(driver, FARM_COMMON["any_dialog"]):
+        try:
+            ActionChains(driver).send_keys(Keys.ESCAPE).perform()
+        except WebDriverException:
+            pass
+        ctl.sleep(random.uniform(1.0, 1.8))
+    if _find_visible(driver, FARM_COMMON["any_dialog"]) and list_url:
+        _open(driver, ctl, list_url)
+        return "reloaded"
+    return "closed"
+
+
+DIALOG_MAX_RELOADS = 2  # Số lần tải lại trang danh sách nhóm khi hộp thoại còn sót không đóng được
+
+
 # Bỏ qua liên tiếp chừng này nhóm (đã thuộc nick khác / form phức tạp / không bấm được) mà chưa vào được nhóm nào
 # thì thôi trang kết quả này, sang từ khóa kế: tránh cuộn mãi khi phần lớn nhóm đã có nick khác trong dàn vào
 KEYWORD_MAX_MISSES = 15
@@ -1605,12 +1631,24 @@ def run_join_groups(driver, ctl: FarmControl, target: int, keywords: Optional[li
             _open(driver, ctl, list_url)
             _wait_for_any(driver, ctl, FARM_GROUP["join_buttons"])
             clicked_ids = set()
-            empty_rounds = misses = 0
+            empty_rounds = misses = reloads = 0
+
+            def dismiss():
+                # Tải lại tối đa DIALOG_MAX_RELOADS lần / trang: hộp thoại không đóng được thì thôi, không tải lại mãi
+                nonlocal reloads
+                done = _dismiss_leftover_dialog(driver, ctl, list_url if reloads < DIALOG_MAX_RELOADS else None)
+                if done == "reloaded":
+                    reloads += 1
+                    clicked_ids.clear()
+                return done
+
             while joined < target:
                 ctl.checkpoint()
                 if misses >= KEYWORD_MAX_MISSES:
                     report(f"Tham gia nhóm: bỏ qua liên tiếp {misses} nhóm, thôi danh sách này")
                     break
+                # Hộp thoại còn sót (pop-up chào mừng, form vừa đóng chưa hết...) che nút: dọn trước khi chọn
+                dismiss()
                 button = _pick_button(driver, ctl, FARM_GROUP["join_buttons"], clicked_ids)
                 if button is None:
                     empty_rounds += 1
@@ -1663,6 +1701,12 @@ def run_join_groups(driver, ctl: FarmControl, target: int, keywords: Optional[li
                 targets.append({**group, "status": status})
                 _count(progress, joined)
                 report(f"Tham gia nhóm: {joined}/{target} nhóm")
+                # Pop-up "Chào mừng bạn đến với <nhóm>" không tự tắt: đóng ngay, không để che nhóm kế tiếp
+                dismissed = dismiss()
+                if dismissed:
+                    logger.warning("Tham gia nhóm: đã đóng pop-up còn sót sau khi vào '%s' (%s)",
+                                   group["name"] or group["url"], dismissed)
+                    report(f"Tham gia nhóm: đã đóng pop-up chào mừng của nhóm {group['name'] or group['url']}")
                 # Một số nhóm công khai tự chuyển sang trang nhóm sau khi tham gia: quay lại danh sách
                 if (driver.current_url or "").split("?")[0].rstrip("/") != list_url.split("?")[0].rstrip("/"):
                     _open(driver, ctl, list_url)
