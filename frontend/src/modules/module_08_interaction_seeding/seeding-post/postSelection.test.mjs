@@ -33,7 +33,7 @@ test("estimate: more Chrome threads is faster, spread = chosen hours", () => {
   assert.equal(estimateSeconds({ accountCount: 20, targetCount: 10, totals, spreadHours: 3 }), 3 * 3600);
 });
 
-test("pre-run checks: not enough distinct comments, missing schedule", () => {
+test("pre-run checks allow repeated comment templates and still require a schedule", () => {
   const base = {
     targetCount: 4, doLike: false, doComment: true, doShare: false, reactionCount: 0, commentCount: 6,
     accountCount: 10, liveAccounts: 20, delayMin: 30, delayMax: 60, fetchRunning: false, otherRunningLabel: null,
@@ -41,7 +41,7 @@ test("pre-run checks: not enough distinct comments, missing schedule", () => {
   assert.ok(preRunChecks({ ...base, commentVariants: 25, commentPerPost: 25 }).every((c) => c.ok));
   assert.deepEqual(
     preRunChecks({ ...base, commentVariants: 20, commentPerPost: 25, scheduleMissing: true }).filter((c) => !c.ok).map((c) => c.key),
-    ["comments", "schedule"],
+    ["schedule"],
   );
 });
 
@@ -85,18 +85,18 @@ test("'choose first N' selection keeps unique ids", () => {
   assert.deepEqual(selectIds([3, 3, 4]).ids, [3, 4]);
 });
 
-test("allocation matches backend: react all, comment half, shares spread ±20%", () => {
-  const t = planTotals({ accountCount: 50, targetCount: 4, doLike: true, doComment: true, doShare: true });
+test("allocation matches backend: configured comments and all accounts share each post", () => {
+  const t = planTotals({ accountCount: 50, commentsPerPost: 7, targetCount: 4, doLike: true, doComment: true, doShare: true });
   assert.equal(t.react, 50);
-  assert.equal(t.comment, 25);
-  assert.deepEqual([t.shareMin, t.shareMax], [10, 15]);
+  assert.equal(t.comment, 7);
+  assert.deepEqual([t.shareMin, t.shareMax], [50, 50]);
   assert.equal(t.totalReacts, 200);
-  assert.equal(t.totalComments, 100);
-  assert.equal(t.totalShares, 50);
-  assert.equal(t.total, 350);
+  assert.equal(t.totalComments, 28);
+  assert.equal(t.totalShares, 200);
+  assert.equal(t.total, 428);
   assert.deepEqual(sharePerPostRange(3, 10), [1, 1]);
   assert.deepEqual(sharePerPostRange(5, 1), [5, 5]);
-  assert.equal(planTotals({ accountCount: 3, targetCount: 10, doShare: true }).totalShares, 10);
+  assert.equal(planTotals({ accountCount: 3, targetCount: 10, doShare: true }).totalShares, 30);
 });
 
 test("time estimate grows with posts and is shown in a readable unit", () => {

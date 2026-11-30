@@ -14,6 +14,9 @@ export default function PostAccountConfig({
   selectedReactionsCount,
   doLike,
   doComment,
+  commentsPerPost = 1,
+  maxCommentsPerPost = 1,
+  onCommentsPerPostChange,
   doShare,
   onOpenAccountModal,
   selectedUids = [],
@@ -22,6 +25,8 @@ export default function PostAccountConfig({
   maxChromeThreads = 20,
   isRunning = false,
 }) {
+  const chromeThreadsEmpty = chromeThreads === "" || chromeThreads === null || chromeThreads === undefined;
+  const commentsPerPostEmpty = commentsPerPost === "" || commentsPerPost === null || commentsPerPost === undefined;
   const delayErrorMessage = useMemo(() => {
     if (
       minDelay === "" ||
@@ -101,22 +106,86 @@ export default function PostAccountConfig({
             <label htmlFor="post-seeding-chrome-threads" className="text-xs font-semibold text-gray-700">
               Số luồng chạy song song
               <span className="block text-[11px] font-normal text-gray-500 mt-0.5">Tối đa {maxChromeThreads} theo số tài khoản đã chọn (không quá 20)</span>
+              {chromeThreadsEmpty && maxChromeThreads > 0 && (
+                <span className="block mt-0.5 text-[11px] font-medium text-rose-600">Vui lòng nhập số luồng chạy song song.</span>
+              )}
             </label>
-            <input
-              id="post-seeding-chrome-threads"
-              type="number"
-              min={1}
-              max={maxChromeThreads}
-              step={1}
-              value={maxChromeThreads > 0 ? Math.min(chromeThreads, maxChromeThreads) : ""}
-              disabled={isRunning || maxChromeThreads < 1}
-              onChange={(event) => {
-                const parsed = Number.parseInt(event.target.value, 10);
-                if (Number.isFinite(parsed)) onChromeThreadsChange?.(Math.max(1, Math.min(maxChromeThreads, parsed)));
-              }}
-              className="w-24 rounded-lg border border-gray-200 bg-white px-3 py-2 text-center text-sm font-semibold text-gray-800 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20 disabled:cursor-not-allowed disabled:bg-gray-100 disabled:text-gray-400"
-            />
+            <div className="w-28 shrink-0">
+              <input
+                id="post-seeding-chrome-threads"
+                type="number"
+                min={1}
+                max={maxChromeThreads}
+                step={1}
+                value={maxChromeThreads > 0 && !chromeThreadsEmpty ? Math.min(chromeThreads, maxChromeThreads) : ""}
+                disabled={isRunning || maxChromeThreads < 1}
+                onBlur={(event) => {
+                  if (event.target.value === "") onChromeThreadsChange?.(1);
+                }}
+                onChange={(event) => {
+                  const rawValue = event.target.value;
+                  if (rawValue === "") {
+                    onChromeThreadsChange?.("");
+                    return;
+                  }
+                  const parsed = Number.parseInt(rawValue, 10);
+                  if (Number.isFinite(parsed)) onChromeThreadsChange?.(Math.max(1, Math.min(maxChromeThreads, parsed)));
+                }}
+                aria-invalid={chromeThreadsEmpty && maxChromeThreads > 0}
+                className={`w-full rounded-lg border px-3 py-2 text-center text-sm font-semibold focus:outline-none focus:ring-2 disabled:cursor-not-allowed disabled:bg-gray-100 disabled:text-gray-400 ${
+                  chromeThreadsEmpty && maxChromeThreads > 0
+                    ? "border-rose-400 bg-rose-50 text-rose-700 focus:border-rose-500 focus:ring-rose-500/20"
+                    : "border-gray-200 bg-white text-gray-800 focus:border-blue-500 focus:ring-blue-500/20"
+                }`}
+              />
+            </div>
           </div>
+
+          {doComment && (
+            <div className="flex items-center justify-between gap-3 bg-gray-50/70 p-3.5 rounded-xl border border-gray-100">
+              <label htmlFor="post-seeding-comments-per-post" className="text-xs font-semibold text-gray-700">
+                Số bình luận/bài
+                <span className="block text-[11px] font-normal text-gray-500 mt-0.5">
+                  Tối đa {maxCommentsPerPost} theo số tài khoản đã chọn
+                </span>
+                {commentsPerPostEmpty && maxCommentsPerPost > 0 && (
+                  <span className="block mt-0.5 text-[11px] font-medium text-rose-600">Vui lòng nhập số bình luận cho mỗi bài.</span>
+                )}
+              </label>
+              <div className="w-28 shrink-0">
+                <input
+                  id="post-seeding-comments-per-post"
+                  type="number"
+                  min={1}
+                  max={maxCommentsPerPost}
+                  step={1}
+                  value={commentsPerPost}
+                  disabled={isRunning || maxCommentsPerPost < 1}
+                  onBlur={(event) => {
+                    if (event.target.value === "") onCommentsPerPostChange?.(1);
+                  }}
+                  onChange={(event) => {
+                    const rawValue = event.target.value;
+                    if (rawValue === "") {
+                      onCommentsPerPostChange?.("");
+                      return;
+                    }
+                    const parsed = Number.parseInt(rawValue, 10);
+                    if (Number.isFinite(parsed)) {
+                      onCommentsPerPostChange?.(Math.max(1, Math.min(maxCommentsPerPost, parsed)));
+                    }
+                  }}
+                  aria-label="Số bình luận cho mỗi bài viết"
+                  aria-invalid={commentsPerPostEmpty && maxCommentsPerPost > 0}
+                  className={`w-full rounded-lg border px-3 py-2 text-center text-sm font-semibold focus:outline-none focus:ring-2 disabled:cursor-not-allowed disabled:bg-gray-100 disabled:text-gray-400 ${
+                    commentsPerPostEmpty && maxCommentsPerPost > 0
+                      ? "border-rose-400 bg-rose-50 text-rose-700 focus:border-rose-500 focus:ring-rose-500/20"
+                      : "border-gray-200 bg-white text-gray-800 focus:border-blue-500 focus:ring-blue-500/20"
+                  }`}
+                />
+              </div>
+            </div>
+          )}
 
           {availableAccounts > 0 && accountCount > 0 && (
             <p className="text-[11px] text-gray-500 px-1 flex items-center gap-1.5">

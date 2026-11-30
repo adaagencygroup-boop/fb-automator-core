@@ -29,6 +29,10 @@ DDL_STATEMENTS = [
     );
     """,
 
+    # Cho phép cùng một Page / Trang cá nhân / Bài viết được thêm lại sau khi đã seeding.
+    # Bản ghi target mới giữ lịch sử theo target_id; gỡ unique index cũ nếu DB đã có.
+    "DROP INDEX IF EXISTS uq_seeding_targets_user;",
+
     # 2. Chiến dịch seeding (mỗi lần bấm "Bắt đầu seeding") + cấu hình + bộ đếm cho trang Lịch sử
     """
     CREATE TABLE IF NOT EXISTS seeding_campaigns (

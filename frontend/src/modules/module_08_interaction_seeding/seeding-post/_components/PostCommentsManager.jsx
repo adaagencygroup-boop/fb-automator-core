@@ -15,10 +15,8 @@ export default function PostCommentsManager({
   onRemoveComment,
   onClearAllComments,
   isRunning = false,
-  commentPerPost = 0,
 }) {
   const variantsTotal = totalVariants(comments);
-  const notEnough = commentPerPost > 0 && comments.length > 0 && variantsTotal < commentPerPost;
   const [bulkText, setBulkText] = useState("");
   const [isAddingBulk, setIsAddingBulk] = useState(false);
   const [isExcelModalOpen, setIsExcelModalOpen] = useState(false);
@@ -158,12 +156,11 @@ export default function PostCommentsManager({
 
         {/* Cột phải: danh sách đang dùng */}
         <div className="space-y-3">
-          <div className="flex h-8 items-center justify-between gap-2">
+          <div className="flex min-h-8 flex-wrap items-center justify-between gap-2">
             <span className="text-xs font-bold text-gray-800">
               Danh sách bình luận{" "}
               <span className="font-semibold text-gray-500">
-                ({comments.length.toLocaleString("vi-VN")}
-                {commentPerPost > 1 ? `/${commentPerPost.toLocaleString("vi-VN")}` : ""})
+                ({comments.length.toLocaleString("vi-VN")})
               </span>
             </span>
             <div className="flex items-center gap-1.5">
@@ -223,13 +220,6 @@ export default function PostCommentsManager({
 
           {comments.length > 0 && variantsTotal > comments.length && (
             <p className="text-[11px] text-gray-500">Spintax: {variantsTotal.toLocaleString("vi-VN")} câu khác nhau.</p>
-          )}
-          {notEnough && (
-            <div role="alert" className="rounded-xl border border-amber-200 bg-amber-50 p-2.5 text-[11px] text-amber-900">
-              Mỗi bài cần {commentPerPost} bình luận khác nhau nhưng danh sách mới có {variantsTotal} câu. Thêm ít nhất{" "}
-              {commentPerPost - variantsTotal} câu (hoặc dùng spintax), hoặc giảm số bình luận mỗi bài — để không có 2 nick
-              đăng cùng một câu trên cùng một bài.
-            </div>
           )}
         </div>
       </div>
