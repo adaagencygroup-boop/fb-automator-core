@@ -164,6 +164,13 @@ const isPageJob = (s) => s.job_type !== "FOLLOW" && s.job_type !== "POST_SCAN";
 const unitOf = (s) => (s.job_type === "FOLLOW" ? "UID" : s.job_type === "POST_SCAN" ? "bài viết" : "Page");
 const typeLabel = (s) =>
   s.job_type === "FOLLOW" ? "Quét followers page" : s.job_type === "POST_SCAN" ? "Quét bài viết page" : "Quét thông tin page";
+// Màu riêng từng loại quét (cùng bộ màu với lịch sử quét profile) — tránh trùng màu cột trạng thái
+const typeCls = (s) =>
+  s.job_type === "FOLLOW"
+    ? "border-[#A5F3FC] bg-[#ECFEFF] text-[#0E7490]"
+    : s.job_type === "POST_SCAN"
+      ? "border-[#FBCFE8] bg-[#FDF2F8] text-[#BE185D]"
+      : "border-[#DDD6FE] bg-[#F5F3FF] text-[#6D28D9]";
 
 /** Nhãn + giá trị cột "Mục tiêu quét" */
 function targetOf(s) {
@@ -740,7 +747,7 @@ export default function PageScannerHistoryModule() {
                         {String((page - 1) * pageSize + idx + 1).padStart(2, "0")}
                       </td>
                       <td className="px-3 py-3">
-                        <span className="inline-flex whitespace-nowrap rounded-full border border-[#DBEAFE] bg-[#EFF6FF] px-2.5 py-0.5 text-xs font-semibold text-[#1D4ED8]">
+                        <span className={`inline-flex whitespace-nowrap rounded-full border px-2.5 py-0.5 text-xs font-semibold ${typeCls(s)}`}>
                           {typeLabel(s)}
                         </span>
                       </td>
