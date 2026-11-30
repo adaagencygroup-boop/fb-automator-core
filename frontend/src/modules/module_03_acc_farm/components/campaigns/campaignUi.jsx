@@ -2,6 +2,33 @@
 
 import React from "react";
 
+const POST_TYPE_META = {
+  status: { label: "Status", cls: "border-slate-200 bg-slate-50 text-slate-600" },
+  reels: { label: "Reels", cls: "border-pink-200 bg-pink-50 text-pink-700" },
+  story: { label: "Story", cls: "border-violet-200 bg-violet-50 text-violet-700" },
+};
+
+/** Tab Đăng bài tương ứng loại bài của chiến dịch (status / reels / story). */
+export function postTypeOf(c) {
+  const t = String(c?.post_type || "status").toLowerCase();
+  return POST_TYPE_META[t] ? t : "status";
+}
+
+export function isMediaCampaign(c) {
+  return postTypeOf(c) !== "status";
+}
+
+export function PostTypeBadge({ campaign, className = "" }) {
+  const meta = POST_TYPE_META[postTypeOf(campaign)];
+  return (
+    <span
+      className={`inline-flex items-center rounded-md border px-1.5 py-px text-[10px] font-bold uppercase tracking-wide ${meta.cls} ${className}`}
+    >
+      {meta.label}
+    </span>
+  );
+}
+
 export function formatDateTime(value) {
   if (!value) return "--";
   const dt = new Date(value);

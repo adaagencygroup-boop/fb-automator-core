@@ -399,6 +399,20 @@ def slot_published_uids(slot_id: str) -> set:
     return {str(r["account_uid"]) for r in rows}
 
 
+def campaign_media_hashes(campaign_id: str, account_uid: str) -> set:
+    """Reels / Story: file (hash) nick đã dùng trong chiến dịch — đã đăng hoặc đang chờ đăng (bài lỗi / bị dừng
+    không tính, để lần chạy lại được lấy lại file đó)."""
+    rows = db.fetch_all(
+        """
+        SELECT DISTINCT media_hash FROM posts
+        WHERE campaign_id = %s AND account_uid = %s AND media_hash IS NOT NULL
+          AND status IN ('PUBLISHED', 'PENDING', 'RUNNING')
+        """,
+        (campaign_id, account_uid),
+    )
+    return {r["media_hash"] for r in rows or [] if r.get("media_hash")}
+
+
 def session_post_counts(session_id: str) -> Dict[str, int]:
     rows = db.fetch_all("SELECT status, COUNT(*) AS n FROM posts WHERE session_id = %s GROUP BY status", (session_id,))
     return {r["status"]: int(r["n"]) for r in rows}

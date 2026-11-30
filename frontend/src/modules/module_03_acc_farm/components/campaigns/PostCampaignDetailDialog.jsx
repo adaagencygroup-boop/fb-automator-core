@@ -31,9 +31,12 @@ import {
   CONTENT_MODE_LABEL,
   IMAGE_MODE_LABEL,
   PAUSED_MID_RUN_PREFIX,
+  PostTypeBadge,
   QUEUED_PREFIX,
   StatusPill,
   campaignStatus,
+  isMediaCampaign,
+  postTypeOf,
   formatDateTime,
   formatTime,
   slotStatus,
@@ -373,6 +376,7 @@ export function PostCampaignDetailDialog({
             <DialogTitle className="text-lg font-bold text-slate-900">
               {data?.name || "Chi tiết chiến dịch"}
             </DialogTitle>
+            {data && <PostTypeBadge campaign={data} />}
             {status && <StatusPill {...status} />}
             {data && !data.on_this_machine && (
               <StatusPill tone="amber" label="Chạy trên máy khác" />
@@ -416,15 +420,32 @@ export function PostCampaignDetailDialog({
               <SegmentLegend counts={agg} keepZero={["published"]} />
               <div className="flex flex-wrap gap-1.5 border-t border-slate-100 pt-3">
                 <Fact icon={Users}>{accounts} nick</Fact>
-                <Fact icon={FileText}>
-                  {data.post_count} bài ·{" "}
-                  {CONTENT_MODE_LABEL[data.content_mode] || data.content_mode}
-                </Fact>
-                <Fact icon={ImageIcon}>
-                  {IMAGE_MODE_LABEL[data.image_mode] || data.image_mode}
-                  {data.image_mode !== "NONE" &&
-                    ` · ${(data.image_paths || []).length} ảnh`}
-                </Fact>
+                {isMediaCampaign(data) ? (
+                  <>
+                    <Fact icon={FileText}>
+                      {data.post_count} bài ·{" "}
+                      {postTypeOf(data) === "reels" ? "video" : "ảnh/video"} lấy từ
+                      thư mục của từng nick
+                    </Fact>
+                    <Fact icon={ImageIcon}>
+                      {settings.check_duplicate === false
+                        ? "Cho đăng lại file cũ"
+                        : "Chống trùng: bỏ file nick đã đăng"}
+                    </Fact>
+                  </>
+                ) : (
+                  <>
+                    <Fact icon={FileText}>
+                      {data.post_count} bài ·{" "}
+                      {CONTENT_MODE_LABEL[data.content_mode] || data.content_mode}
+                    </Fact>
+                    <Fact icon={ImageIcon}>
+                      {IMAGE_MODE_LABEL[data.image_mode] || data.image_mode}
+                      {data.image_mode !== "NONE" &&
+                        ` · ${(data.image_paths || []).length} ảnh`}
+                    </Fact>
+                  </>
+                )}
                 <Fact icon={Timer}>
                   {settings.thread_count || 1} luồng · nghỉ{" "}
                   {formatDelay(settings.min_delay, settings.max_delay)} giữa 2
@@ -546,7 +567,7 @@ export function PostCampaignDetailDialog({
                               variant="outline"
                               onClick={() =>
                                 router.push(
-                                  "/interact/post?tab=status&progress=1",
+                                  `/interact/post?tab=${postTypeOf(data)}&progress=1`,
                                 )
                               }
                               className="h-7 gap-1 px-2.5 text-xs"
@@ -600,7 +621,7 @@ export function PostCampaignDetailDialog({
                   data.can_edit ? "" : "Đang chạy 1 khung giờ, đợi xong rồi sửa"
                 }
                 onClick={() =>
-                  router.push(`/interact/post?tab=status&campaign=${data.id}`)
+                  router.push(`/interact/post?tab=${postTypeOf(data)}&campaign=${data.id}`)
                 }
                 className="gap-1.5"
               >

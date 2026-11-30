@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect, useMemo, useRef } from "react";
 import Image from "next/image";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import {
   Folder,
   FolderOpen,
@@ -24,6 +24,9 @@ import {
   Copy,
   ChevronUp,
   ChevronDown,
+  Save,
+  Download,
+  AlertTriangle,
 } from "lucide-react";
 import { api } from "@/services/api";
 import { openFolderPicker } from "@/lib/file-bridge";
@@ -37,6 +40,8 @@ import {
   shouldRestoreProgressView,
 } from "@/modules/module_03_acc_farm/postSessionUi";
 import { ProgressActivityCell } from "./ProgressPostLink";
+import { TimeSlotList, slotProblems } from "./TimeSlotList";
+import { sortSlots } from "../composeText";
 import { useAccountCategories } from "@/modules/module_02_account_manager/hooks/useAccountCategories";
 import { categoryLabelStyle } from "@/modules/module_02_account_manager/components/CategorySelect";
 
@@ -70,6 +75,18 @@ export function ReelsPostView({ mode, initialState = "config" }) {
   const [checkDuplicate, setCheckDuplicate] = useState(true);
   const [scheduleEnabled, setScheduleEnabled] = useState(true);
   const [scheduleTime, setScheduleTime] = useState("08:00");
+  // ── Hẹn giờ = Tạo chiến dịch nhiều khung giờ (giống Status). Sửa: /interact/post?tab=reels|story&campaign=<id>
+  const searchParams = useSearchParams();
+  const editCampaignId = searchParams?.get("campaign") || null;
+  const [editingCampaign, setEditingCampaign] = useState(null);
+  const [slots, setSlots] = useState([]);
+  const [campaignName, setCampaignName] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const [lastCreatedCampaign, setLastCreatedCampaign] = useState(null);
+  const campaignUidsRef = useRef(null);
+  const restoredPendingRef = useRef(false);
+  const useSchedule = Boolean(editCampaignId) || Boolean(scheduleEnabled);
+  const keptSlots = useMemo(() => editingCampaign?.waitingSlots || [], [editingCampaign]);
   const [threadCount, setThreadCount] = useState(1);
   const [minDelay, setMinDelay] = useState(600);
   const [maxDelay, setMaxDelay] = useState(900);
@@ -148,12 +165,15 @@ export function ReelsPostView({ mode, initialState = "config" }) {
         const nextThreads = s.thread_count || threadCount;
 
         if (s.master_folder_path) setMasterFolder(s.master_folder_path);
-        if (s.check_duplicate !== undefined) setCheckDuplicate(s.check_duplicate);
-        if (s.schedule_enabled !== undefined) setScheduleEnabled(s.schedule_enabled);
+        if (s.schedule_enabled !== undefined && !restoredPendingRef.current) setScheduleEnabled(s.schedule_enabled);
         if (s.schedule_time) setScheduleTime(s.schedule_time.slice(0, 5));
-        if (s.min_delay) setMinDelay(s.min_delay);
-        if (s.max_delay) setMaxDelay(s.max_delay);
-        if (s.thread_count) setThreadCount(s.thread_count);
+        // Đang sửa chiến dịch: giữ cài đặt của chiến dịch, không lấy cài đặt chung
+        if (!editCampaignId) {
+          if (s.check_duplicate !== undefined) setCheckDuplicate(s.check_duplicate);
+          if (s.min_delay) setMinDelay(s.min_delay);
+          if (s.max_delay) setMaxDelay(s.max_delay);
+          if (s.thread_count) setThreadCount(s.thread_count);
+        }
 
         settingsBaselineRef.current = snapshotSettings({
           masterFolder: nextFolder,
@@ -763,6 +783,77 @@ export function ReelsPostView({ mode, initialState = "config" }) {
 
   const selectedAccs = useMemo(() => accounts.filter((a) => a.selected), [accounts]);
 
+  const toHHmm = (iso) => {
+    const d = new Date(iso);
+    return Number.isNaN(d.getTime())
+      ? ""
+      : `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  };
+
+  // Nạp chiến dịch cần sửa
+  useEffect(() => {
+    if (!editCampaignId) {
+      setEditingCampaign(null);
+      campaignUidsRef.current = null;
+      return undefined;
+    }
+    let cancelled = false;
+    api
+      .get(`/api/post/campaigns/${editCampaignId}`)
+      .then((res) => {
+        const c = res?.data;
+        if (cancelled || !c) return;
+        if (c.post_type && c.post_type !== mode) {
+          router.replace(`/interact/post?tab=${c.post_type}&campaign=${editCampaignId}`);
+          return;
+        }
+        const waiting = sortSlots((c.slots || []).filter((sl) => sl.status === "WAITING").map((sl) => toHHmm(sl.run_at)));
+        setEditingCampaign({ ...c, waitingSlots: waiting });
+        setSlots(waiting);
+        setCampaignName(c.name || "");
+        const st = c.settings || {};
+        if (st.thread_count) setThreadCount(st.thread_count);
+        if (st.min_delay != null) setMinDelay(st.min_delay);
+        if (st.max_delay != null) setMaxDelay(st.max_delay);
+        if (st.check_duplicate != null) setCheckDuplicate(Boolean(st.check_duplicate));
+        campaignUidsRef.current = new Set((c.accounts || []).map((a) => String(a.uid)));
+        if (!c.can_edit) {
+          toast.warning("Chiến dịch đang chạy 1 khung giờ, đợi khung đó xong rồi mới lưu được.", "SỬA CHIẾN DỊCH");
+        }
+      })
+      .catch((err) => {
+        toast.error(err?.message || "Không tải được chiến dịch.", "SỬA CHIẾN DỊCH");
+        router.replace(`/interact/post?tab=${mode}`);
+      });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editCampaignId]);
+
+  // Tick các nick của chiến dịch đang sửa (chờ danh sách nick tải xong)
+  useEffect(() => {
+    const wanted = campaignUidsRef.current;
+    if (!wanted || isLoadingAccounts || accounts.length === 0) return;
+    campaignUidsRef.current = null;
+    let skipped = 0;
+    setAccounts((prev) =>
+      prev.map((a) => {
+        const inCampaign = wanted.has(String(a.uid || a.id));
+        const ok = inCampaign && canSelectAccount(a);
+        if (inCampaign && !ok) skipped += 1;
+        return { ...a, selected: ok };
+      })
+    );
+    if (skipped > 0) {
+      toast.warning(
+        `${skipped} nick của chiến dịch không chọn được (không Live / chưa đăng nhập / hết ${mediaLabel}).`,
+        "SỬA CHIẾN DỊCH"
+      );
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editingCampaign, isLoadingAccounts, accounts.length]);
+
   // Kiểm tra tính hợp lệ của khung giờ đăng (VR-M03-PUB-05, VR-M03-PUB-02)
   const scheduleTimeInvalid = useMemo(() => {
     if (!scheduleEnabled) return false;
@@ -772,19 +863,51 @@ export function ReelsPostView({ mode, initialState = "config" }) {
     return !regex.test(trimmed);
   }, [scheduleEnabled, scheduleTime]);
 
+  // Sang trang Tải video TikTok: giữ tạm tên + khung giờ để quay lại không phải nhập lại
+  const pendingKey = `module_03_${mode}_pending_campaign`;
+  const goDownloadMore = () => {
+    try {
+      sessionStorage.setItem(pendingKey, JSON.stringify({ slots, campaignName }));
+    } catch {}
+    router.push("/interact/tiktok");
+  };
+  useEffect(() => {
+    if (editCampaignId) return;
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(pendingKey) || "null");
+      sessionStorage.removeItem(pendingKey);
+      if (saved && Array.isArray(saved.slots) && saved.slots.length) {
+        restoredPendingRef.current = true;
+        setSlots(sortSlots(saved.slots));
+        if (typeof saved.campaignName === "string") setCampaignName(saved.campaignName);
+        setScheduleEnabled(true);
+      }
+    } catch {}
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Nick có số clip chưa đăng ít hơn số khung giờ → gợi ý tải thêm video TikTok
+  const shortClipAccounts = useMemo(() => {
+    if (!useSchedule || slots.length === 0) return [];
+    return selectedAccs
+      .map((a) => ({ name: a.name, have: Number(a.availableClips) || 0 }))
+      .filter((a) => a.have < slots.length);
+  }, [useSchedule, slots.length, selectedAccs]);
+
   const validationStatus = useMemo(() => {
-    if (scheduleEnabled) {
-      if (!scheduleTime || typeof scheduleTime !== "string" || !scheduleTime.trim()) {
+    if (useSchedule) {
+      if (slots.length === 0) {
+        return { ready: false, reason: "Thêm ít nhất 1 khung giờ để tạo chiến dịch." };
+      }
+      const bad = slotProblems(slots, keptSlots);
+      if (bad.length > 0) {
         return {
           ready: false,
-          reason: "Vui lòng nhập giờ hẹn hoặc tắt tính năng Khung giờ đăng.",
+          reason: `Khung giờ ${bad.join(", ")} đã qua hoặc còn dưới 5 phút — sửa hoặc xoá khung đó.`,
         };
       }
-      if (scheduleTimeInvalid) {
-        return {
-          ready: false,
-          reason: "Khung giờ đăng không hợp lệ (Bắt buộc định dạng HH:mm, ví dụ 08:00, 14:30 khi BẬT hẹn giờ).",
-        };
+      if (editCampaignId && editingCampaign && !editingCampaign.can_edit) {
+        return { ready: false, reason: "Chiến dịch đang chạy 1 khung giờ, đợi khung đó xong rồi mới lưu được." };
       }
     }
     if (selectedAccs.length === 0) {
@@ -835,7 +958,7 @@ export function ReelsPostView({ mode, initialState = "config" }) {
       ready: true,
       reason: `Đã sẵn sàng kích hoạt đăng cho ${selectedAccs.length} tài khoản.`,
     };
-  }, [scheduleEnabled, scheduleTime, scheduleTimeInvalid, selectedAccs, checkDuplicate, threadCount]);
+  }, [useSchedule, slots, keptSlots, editCampaignId, editingCampaign, selectedAccs, checkDuplicate, threadCount]);
 
   // BR-M03-PUB-01: Kiểm tra giờ hẹn ở Quá khứ
   const scheduleIsInPast = useMemo(() => {
@@ -865,8 +988,15 @@ export function ReelsPostView({ mode, initialState = "config" }) {
       return;
     }
 
+    // Hẹn giờ = Tạo / Lưu chiến dịch nhiều khung giờ
+    if (useSchedule && forceImmediate !== true) {
+      if (editCampaignId) handleSaveCampaign();
+      else handleCreateCampaign();
+      return;
+    }
+
     // BR-M03-PUB-01: Nhánh 2 - Giờ hẹn ở QUÁ KHỨ -> BẮT BUỘC hiển thị Modal + Toast cảnh báo
-    const willSchedule = scheduleEnabled && forceImmediate !== true;
+    const willSchedule = false;
     if (willSchedule && scheduleIsInPast) {
       toast.warning(
         `Giờ hẹn ${scheduleTime} đã qua so với hiện tại! Vui lòng chọn Đăng bài ngay hoặc Sửa giờ.`,
@@ -877,6 +1007,84 @@ export function ReelsPostView({ mode, initialState = "config" }) {
     }
 
     executeStartSession(willSchedule);
+  };
+
+  // 1 thông báo duy nhất: kết quả + các lưu ý (nếu có)
+  const notifyDone = (message, title, warnings) => {
+    const notes = (warnings || []).filter(Boolean);
+    if (!notes.length) {
+      toast.success(message, title);
+      return;
+    }
+    toast.success({
+      title,
+      duration: 6000 + 3000 * notes.length,
+      message: (
+        <span className="block">
+          <span className="block">{message}</span>
+          <span className="mt-1.5 block text-[12px] font-bold uppercase tracking-wide text-amber-700">Lưu ý</span>
+          {notes.map((w, i) => (
+            <span key={i} className="block">
+              • {w}
+            </span>
+          ))}
+        </span>
+      ),
+    });
+  };
+
+  const campaignPayload = () => ({
+    post_type: isReels ? "reels" : "story",
+    name: campaignName.trim(),
+    accounts: selectedAccs.map((a) => ({ uid: String(a.uid || a.id), name: a.name || "", subfolder: a.subfolder || "" })),
+    settings: {
+      thread_count: Math.max(1, parseInt(threadCount, 10) || 1),
+      min_delay: parseInt(minDelay, 10) || 0,
+      max_delay: parseInt(maxDelay, 10) || 0,
+      check_duplicate: Boolean(checkDuplicate),
+    },
+    slots,
+  });
+
+  // Mỗi khung, mỗi nick tự lấy 1 file chưa đăng trong thư mục của nick (bộ lập lịch trên máy này chạy)
+  const handleCreateCampaign = async () => {
+    if (submitting) return;
+    setSubmitting(true);
+    try {
+      handleSaveSettingsToDb();
+      const res = await api.post("/api/post/campaigns", campaignPayload());
+      const created = res?.data;
+      notifyDone(`Đã tạo chiến dịch "${created?.name}" với ${slots.length} khung giờ.`, "TẠO CHIẾN DỊCH", res?.warnings);
+      setLastCreatedCampaign(created || null);
+      setSlots([]);
+      setCampaignName("");
+    } catch (err) {
+      toast.error(err?.message || String(err), "KHÔNG TẠO ĐƯỢC CHIẾN DỊCH");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleSaveCampaign = async () => {
+    if (submitting) return;
+    setSubmitting(true);
+    try {
+      const res = await api.put(`/api/post/campaigns/${editCampaignId}`, campaignPayload());
+      notifyDone(
+        `Đã lưu chiến dịch "${res?.data?.name}". Thay đổi áp dụng cho các khung chưa chạy.`,
+        "SỬA CHIẾN DỊCH",
+        res?.warnings,
+      );
+      router.push(`/interact/campaigns?id=${editCampaignId}`);
+    } catch (err) {
+      toast.error(err?.message || String(err), "KHÔNG LƯU ĐƯỢC CHIẾN DỊCH");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleCancelEdit = () => {
+    router.replace(`/interact/post?tab=${mode}`);
   };
 
   const handleConfirmPastScheduleImmediate = () => {
@@ -1515,16 +1723,77 @@ export function ReelsPostView({ mode, initialState = "config" }) {
         </div>
 
         <div className="bg-white rounded-2xl border border-slate-200/90 p-5 shadow-xs space-y-4">
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 items-center">
-            {/* Khung giờ đăng (VR-M03-PUB-05, VR-M03-PUB-02) */}
-            <div className="flex items-center gap-3">
-              <Switch
-                checked={scheduleEnabled}
-                onCheckedChange={setScheduleEnabled}
-              />
-              <span className="text-xs font-bold text-slate-700 whitespace-nowrap">
-                THIẾT LẬP KHUNG GIỜ ĐĂNG
-              </span>
+          <div className="flex items-start gap-3">
+            <Switch
+              checked={useSchedule}
+              disabled={Boolean(editCampaignId)}
+              onCheckedChange={setScheduleEnabled}
+            />
+            <div className="space-y-0.5">
+              <span className="text-xs font-bold text-slate-700">HẸN GIỜ (TẠO CHIẾN DỊCH)</span>
+              <p className="text-[11px] text-slate-500">
+                {useSchedule
+                  ? `Tự động đăng vào các khung giờ trong hôm nay. Mỗi khung, mỗi nick đăng 1 ${mediaLabel} chưa đăng trong thư mục của nick; không đăng lại ${mediaLabel} đã dùng trong chiến dịch.`
+                  : `Đang tắt: bấm Đăng ngay, mỗi nick đăng 1 ${mediaLabel} ngay bây giờ. Kết quả xem ở Lịch sử.`}
+              </p>
+            </div>
+          </div>
+
+          {useSchedule && (
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
+              <label className="block space-y-1.5">
+                <span className="text-xs font-bold text-[#0F172A]">Tên chiến dịch</span>
+                <input
+                  type="text"
+                  value={campaignName}
+                  maxLength={200}
+                  onChange={(e) => setCampaignName(e.target.value)}
+                  placeholder="Để trống sẽ tự đặt theo giờ tạo"
+                  className="h-9 w-full rounded-lg border border-[#E2E8F0] bg-white px-3 text-xs text-[#0F172A] placeholder:text-[#94A3B8] focus:border-[#2563EB] focus:outline-none"
+                />
+              </label>
+              <div className="space-y-1.5">
+                <span className="text-xs font-bold text-[#0F172A]">Khung giờ trong hôm nay</span>
+                <TimeSlotList slots={slots} onChange={setSlots} keep={keptSlots} />
+              </div>
+            </div>
+          )}
+
+          {useSchedule && shortClipAccounts.length > 0 && (
+            <div className="flex flex-col gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 sm:flex-row sm:items-center">
+              <AlertTriangle size={16} className="shrink-0 text-amber-600" />
+              <div className="min-w-0 flex-1 space-y-1 text-[11px] text-amber-800">
+                <p className="text-xs font-bold">
+                  {shortClipAccounts.length} nick có ít {mediaLabel} hơn số khung giờ ({slots.length} khung)
+                </p>
+                <p className="flex flex-wrap gap-x-3 gap-y-0.5">
+                  {shortClipAccounts.slice(0, 6).map((a) => (
+                    <span key={a.name}>
+                      {a.name}: <b>{a.have}/{slots.length}</b>
+                    </span>
+                  ))}
+                  {shortClipAccounts.length > 6 && <span>… và {shortClipAccounts.length - 6} nick khác</span>}
+                </p>
+                <p>
+                  {checkDuplicate
+                    ? `Hết ${mediaLabel} chưa đăng thì các khung sau sẽ bỏ qua nick đó. Tải thêm video rồi bấm "Gán thư mục tự động" để cập nhật.`
+                    : `Đang tắt chống trùng: hết ${mediaLabel} mới sẽ đăng lại ${mediaLabel} cũ. Nên tải thêm video để không bị lặp.`}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={goDownloadMore}
+                className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg bg-amber-600 px-3 py-2 text-[11px] font-bold text-white hover:bg-amber-700"
+              >
+                <Download size={13} />
+                Tải thêm video TikTok
+              </button>
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-center pt-4 border-t border-slate-100">
+            {/* Ô giờ đơn cũ — thay bằng chiến dịch nhiều khung giờ ở trên */}
+            <div className="hidden">
               <input
                 type="text"
                 disabled={!scheduleEnabled}
@@ -1723,27 +1992,66 @@ export function ReelsPostView({ mode, initialState = "config" }) {
           </div>
 
           <div className="pt-2 space-y-2">
+            {editCampaignId ? (
+              <div className="flex flex-col gap-2 sm:flex-row">
+                <button
+                  type="button"
+                  onClick={handleStartPost}
+                  disabled={!validationStatus.ready || submitting}
+                  className="flex flex-1 items-center justify-center gap-2 rounded-xl bg-blue-600 py-3 text-xs font-bold tracking-wider text-white shadow-sm hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {submitting ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
+                  LƯU CHIẾN DỊCH
+                </button>
+                <button
+                  type="button"
+                  onClick={handleCancelEdit}
+                  className="rounded-xl border border-slate-200 px-6 py-3 text-xs font-bold tracking-wider text-slate-600 hover:bg-slate-50"
+                >
+                  HUỶ SỬA
+                </button>
+              </div>
+            ) : (
             <button
               type="button"
               onClick={handleStartPost}
-              disabled={!validationStatus.ready || syncing}
+              disabled={!validationStatus.ready || syncing || submitting}
               aria-busy={syncing}
               className={`w-full py-3 rounded-xl font-bold text-xs shadow-sm flex items-center justify-center gap-2 transition-all ${validationStatus.ready && !syncing
                   ? "bg-blue-600 hover:bg-blue-700 text-white cursor-pointer active:scale-[0.99] shadow-blue-500/20"
                   : "bg-slate-100 border border-slate-200 text-slate-400 cursor-not-allowed opacity-80"
                 }`}
             >
-              {syncing ? (
+              {syncing || submitting ? (
                 <Loader2 size={14} className="animate-spin" />
               ) : (
                 <Play size={14} className={validationStatus.ready ? "fill-white" : "fill-slate-400"} />
               )}
-              <span>{syncing ? "ĐANG ĐỒNG BỘ PHIÊN ĐĂNG..." : `KÍCH HOẠT ĐĂNG ${isReels ? "REELS" : "STORY"}`}</span>
+              <span>
+                {syncing
+                  ? "ĐANG ĐỒNG BỘ PHIÊN ĐĂNG..."
+                  : useSchedule
+                    ? `TẠO CHIẾN DỊCH (${slots.length} KHUNG GIỜ)`
+                    : `ĐĂNG NGAY ${isReels ? "REELS" : "STORY"}`}
+              </span>
             </button>
+            )}
             {!validationStatus.ready && !syncing && (
               <p className="text-[11px] text-amber-600 font-medium text-center flex items-center justify-center gap-1.5 pt-0.5">
                 <Info size={13} />
                 <span>{validationStatus.reason}</span>
+              </p>
+            )}
+            {lastCreatedCampaign && !editCampaignId && (
+              <p className="text-center text-[11px] font-medium text-emerald-700">
+                Đã tạo chiến dịch &quot;{lastCreatedCampaign.name}&quot;.{" "}
+                <button
+                  type="button"
+                  onClick={() => router.push(`/interact/campaigns?id=${lastCreatedCampaign.id}`)}
+                  className="font-bold underline"
+                >
+                  Xem chiến dịch
+                </button>
               </p>
             )}
           </div>

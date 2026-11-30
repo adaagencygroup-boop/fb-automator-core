@@ -151,6 +151,8 @@ class PostLoginFailed(RuntimeError):
 
 # Lý do từ check_account_health cho thấy acc thật sự bị khóa/checkpoint (không đăng nhập lại được)
 _REAL_DEAD_HINTS = ("khóa", "checkpoint", "xác minh", "vô hiệu")
+# Nick đang bận ở module khác (giữ khoá profile): chờ tối đa bấy nhiêu giây rồi báo lỗi bài đó
+PROFILE_BUSY_WAIT_SECONDS = 180
 
 
 def classify_error(exc: Exception) -> tuple[str, str]:
@@ -1112,12 +1114,48 @@ class PostRunner:
         driver = None
         held_uid = None
         held_owner = None
+        # Khoá profile dùng chung mọi module (Quét page, Nuôi nick, Đăng nhập...): mở Chrome cho nick khi
+        # module khác đang chạy nick đó thì open_browser sẽ ĐÓNG Chrome của module kia → giữ khoá suốt lúc dùng.
+        held_lock = None
+
+        def _release_profile_lock():
+            nonlocal held_lock
+            if held_lock is not None:
+                try:
+                    held_lock.release()
+                except RuntimeError:
+                    pass
+                held_lock = None
+
+        def _acquire_profile_lock(uid_: str, owner_: Any, on_progress_) -> None:
+            nonlocal held_lock
+            from core.browser import get_profile_lock
+
+            lock = get_profile_lock(uid_, owner=owner_)
+            deadline = time.time() + PROFILE_BUSY_WAIT_SECONDS
+            announced = False
+            while not lock.acquire(timeout=2):
+                if self._stop_event.is_set():
+                    raise RuntimeError("Đã dừng khi đang chờ nick rảnh.")
+                if not announced:
+                    on_progress_(
+                        "Nick đang được dùng ở tác vụ khác (Quét page / Nuôi nick / Đăng nhập...) — "
+                        f"chờ tối đa {PROFILE_BUSY_WAIT_SECONDS // 60} phút..."
+                    )
+                    announced = True
+                if time.time() >= deadline:
+                    raise RuntimeError(
+                        "Nick đang được dùng ở tác vụ khác (Quét page / Nuôi nick / Đăng nhập...) nên không mở "
+                        "Chrome để tránh tắt tác vụ đó. Chạy lại sau khi tác vụ kia xong."
+                    )
+            held_lock = lock
 
         def _close_held_driver(reason: str = ""):
             nonlocal driver, held_uid, held_owner
             if not driver:
                 held_uid = None
                 held_owner = None
+                _release_profile_lock()
                 return
             close_uid = held_uid
             close_owner = held_owner
@@ -1146,6 +1184,7 @@ class PostRunner:
             driver = None
             held_uid = None
             held_owner = None
+            _release_profile_lock()
 
         try:
             # Chờ đến giờ hẹn (nếu phiên có thiết lập hẹn giờ)
@@ -1333,6 +1372,8 @@ class PostRunner:
                     import modules.module_03_acc_farm.post_flow as _post_flow_mod
 
                     if not reuse_browser:
+                        _release_profile_lock()
+                        _acquire_profile_lock(uid, owner, on_progress)
                         # Thread-01 → slot 0, Thread-02 → slot 1: lệch giờ + tách màn (đôi màn không focus war)
                         try:
                             window_slot = max(0, int(str(thread_name).split("-")[-1]) - 1)
@@ -1714,6 +1755,7 @@ class PostRunner:
                             held_uid = None
                             held_owner = None
                             self._active_drivers.pop(thread_name, None)
+                            _release_profile_lock()
 
                     post_logs.append(
                         {

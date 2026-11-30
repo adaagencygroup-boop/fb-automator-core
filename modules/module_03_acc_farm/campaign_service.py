@@ -1,6 +1,9 @@
 """
 campaign_service.py
-Module 03 - Tab 2: Nghiệp vụ chiến dịch đăng Status nhiều khung giờ trong ngày.
+Module 03 - Tab 2: Nghiệp vụ chiến dịch đăng bài nhiều khung giờ trong ngày (Status / Reels / Story).
+
+Reels / Story: không soạn bài — mỗi khung, mỗi nick tự lấy 1 file (video / ảnh) CHƯA ĐĂNG trong thư mục nguồn
+của nick đó (giống "Đăng ngay"), không lấy lại file đã dùng trong chiến dịch.
 
 Luật đã thống nhất:
   - Khung giờ HH:mm trong ngày hôm nay, sau bây giờ ít nhất 5 phút, không trùng, tối đa 24 khung.
@@ -33,6 +36,11 @@ from modules.module_03_acc_farm.compose_service import (
 )
 from modules.module_03_acc_farm.post_now_service import ComposeInput
 
+STATUS_TYPE = "status"
+MEDIA_TYPES = ("reels", "story")
+POST_TYPES = (STATUS_TYPE,) + MEDIA_TYPES
+MEDIA_LABEL = {"reels": "video", "story": "ảnh"}
+
 MIN_LEAD = timedelta(minutes=5)
 MAX_NAME_LENGTH = 200
 ESTIMATED_SECONDS_PER_POST = 120
@@ -59,6 +67,13 @@ def _hhmm(dt: datetime) -> str:
 # KIỂM TRA ĐẦU VÀO
 # ==============================================================================
 
+def normalize_post_type(post_type: Any) -> str:
+    value = str(post_type or STATUS_TYPE).strip().lower()
+    if value not in POST_TYPES:
+        raise CampaignError("Loại bài phải là status, reels hoặc story.")
+    return value
+
+
 def normalize_settings(thread_count: Any, min_delay: Any, max_delay: Any) -> Dict[str, int]:
     def _int(v, default, lo, hi):
         try:
@@ -72,15 +87,104 @@ def normalize_settings(thread_count: Any, min_delay: Any, max_delay: Any) -> Dic
     return {"thread_count": _int(thread_count, 1, 1, 50), "min_delay": min(lo, hi), "max_delay": max(lo, hi)}
 
 
-def normalize_accounts(accounts: Sequence[Dict[str, Any]]) -> List[Dict[str, str]]:
-    """Chỉ lưu uid + tên (mật khẩu / cookie đọc lại từ Module 02 lúc chạy, không lưu vào chiến dịch)."""
+def normalize_accounts(accounts: Sequence[Dict[str, Any]], with_folder: bool = False) -> List[Dict[str, str]]:
+    """Chỉ lưu uid + tên (mật khẩu / cookie đọc lại từ Module 02 lúc chạy, không lưu vào chiến dịch).
+    Reels / Story (`with_folder`): lưu thêm thư mục nguồn của nick."""
     seen, out = set(), []
     for acc in accounts or []:
         uid = str(acc.get("uid") or "").strip()
         if uid and uid not in seen:
             seen.add(uid)
-            out.append({"uid": uid, "name": str(acc.get("name") or acc.get("account_name") or "").strip()})
+            item = {"uid": uid, "name": str(acc.get("name") or acc.get("account_name") or "").strip()}
+            if with_folder:
+                item["subfolder"] = str(acc.get("subfolder") or "").strip()
+            out.append(item)
     return out
+
+
+def check_media_accounts(
+    accounts: Sequence[Dict[str, Any]],
+    slot_count: int,
+    post_type: str,
+    check_duplicate: bool,
+    *,
+    scan: Optional[Callable[[str], List[Dict[str, Any]]]] = None,
+    posted_hashes: Optional[Callable[[str], set]] = None,
+    is_dir: Callable[[str], bool] = os.path.isdir,
+) -> PlanCheck:
+    """Reels / Story: mỗi nick phải có thư mục nguồn còn file chưa đăng.
+    Lỗi: chưa gán thư mục / thư mục trống / đã đăng hết. Cảnh báo: số file chưa đăng ít hơn số khung."""
+    if scan is None:
+        from modules.module_03_acc_farm.content_service import scan_folder_media
+        scan = lambda folder: scan_folder_media(folder, post_type=post_type)  # noqa: E731
+    if posted_hashes is None:
+        from modules.module_03_acc_farm.post_repository import get_posted_media_hashes
+        posted_hashes = get_posted_media_hashes
+    kind = MEDIA_LABEL.get(post_type, "file")
+    check = PlanCheck()
+    no_folder, empty, used_up, short = [], [], [], []
+    for acc in accounts:
+        name = acc.get("name") or acc.get("uid")
+        folder = acc.get("subfolder") or ""
+        if not folder or not is_dir(folder):
+            no_folder.append(name)
+            continue
+        clips = scan(folder)
+        if not clips:
+            empty.append(name)
+            continue
+        fresh = len(clips)
+        if check_duplicate:
+            done = posted_hashes(str(acc.get("uid"))) or set()
+            fresh = sum(1 for c in clips if not (c.get("hash") and c.get("hash") in done))
+            if fresh == 0:
+                used_up.append(name)
+                continue
+        if fresh < slot_count:
+            short.append(f"{name} ({fresh}/{slot_count})")
+    if no_folder:
+        check.errors.append(f"{len(no_folder)} nick chưa gán thư mục nguồn hợp lệ: {', '.join(no_folder[:5])}.")
+    if empty:
+        check.errors.append(f"{len(empty)} nick có thư mục không có {kind} nào: {', '.join(empty[:5])}.")
+    if used_up:
+        check.errors.append(f"{len(used_up)} nick đã đăng hết {kind} trong thư mục: {', '.join(used_up[:5])}.")
+    if short:
+        check.warnings.append(
+            f"Số {kind} chưa đăng ít hơn số khung giờ ở {len(short)} nick: {', '.join(short[:5])}"
+            + (" — hết file thì các khung sau bỏ qua nick đó." if check_duplicate else " — sẽ đăng lại file cũ.")
+        )
+    return check
+
+
+def _media_payload(
+    name: str, accounts: Sequence[Dict[str, Any]], settings: Dict[str, Any], post_type: str, slot_count: int,
+    **check_kw,
+) -> Tuple[Dict[str, Any], List[str]]:
+    clean_name = _clean_name(name)
+    accs = normalize_accounts(accounts, with_folder=True)
+    if not accs:
+        raise CampaignError("Chưa chọn nick nào.")
+    clean_settings = normalize_settings(settings.get("thread_count"), settings.get("min_delay"), settings.get("max_delay"))
+    check_dup = settings.get("check_duplicate")
+    clean_settings["check_duplicate"] = True if check_dup is None else bool(check_dup)
+    check = check_media_accounts(accs, slot_count, post_type, clean_settings["check_duplicate"], **check_kw)
+    if not check.ok:
+        raise CampaignError(" ".join(check.errors), errors=check.errors)
+    data = {
+        "name": clean_name, "accounts": accs, "settings": clean_settings, "layout": "TEXT", "account_posts": {},
+        "content_text": "", "content_mode": "MULTI", "image_mode": IMAGE_NONE, "image_paths": [],
+        "min_images": 1, "max_images": 1,
+    }
+    return data, check.warnings
+
+
+def _clean_name(name: str) -> str:
+    clean_name = (name or "").strip()
+    if not clean_name:
+        clean_name = f"Chiến dịch {local_now().strftime('%H:%M %d/%m')}"
+    if len(clean_name) > MAX_NAME_LENGTH:
+        raise CampaignError(f"Tên chiến dịch tối đa {MAX_NAME_LENGTH} ký tự.")
+    return clean_name
 
 
 def parse_slot_times(
@@ -247,11 +351,7 @@ def preview(
 def _validated_payload(
     name: str, accounts: Sequence[Dict[str, Any]], settings: Dict[str, Any], compose: ComposeInput, slot_count: int,
 ) -> Tuple[Dict[str, Any], List[str]]:
-    clean_name = (name or "").strip()
-    if not clean_name:
-        clean_name = f"Chiến dịch {local_now().strftime('%H:%M %d/%m')}"
-    if len(clean_name) > MAX_NAME_LENGTH:
-        raise CampaignError(f"Tên chiến dịch tối đa {MAX_NAME_LENGTH} ký tự.")
+    clean_name = _clean_name(name)
     accs = normalize_accounts(accounts)
     clean_settings = normalize_settings(settings.get("thread_count"), settings.get("min_delay"), settings.get("max_delay"))
     normalized, check = check_compose(compose, len(accs), slot_count, accounts=accs)
@@ -265,19 +365,32 @@ def _validated_payload(
 # THAO TÁC CHIẾN DỊCH
 # ==============================================================================
 
+def _payload_for(
+    post_type: str, name: str, accounts: Sequence[Dict[str, Any]], settings: Dict[str, Any],
+    compose: Optional[ComposeInput], slot_count: int,
+) -> Tuple[Dict[str, Any], List[str]]:
+    if post_type in MEDIA_TYPES:
+        return _media_payload(name, accounts, settings, post_type, slot_count)
+    if compose is None:
+        raise CampaignError("Thiếu nội dung bài đăng.")
+    return _validated_payload(name, accounts, settings, compose, slot_count)
+
+
 def create_campaign(
     owner_key: str, machine_id: str, *, name: str, accounts: Sequence[Dict[str, Any]], settings: Dict[str, Any],
-    compose: ComposeInput, slot_times: Sequence[str], now: Optional[datetime] = None,
+    compose: Optional[ComposeInput], slot_times: Sequence[str], now: Optional[datetime] = None,
+    post_type: str = STATUS_TYPE,
 ) -> Dict[str, Any]:
     now = now or local_now()
+    post_type = normalize_post_type(post_type)
     if not slot_times:
         raise CampaignError("Chưa chọn khung giờ nào. Không hẹn giờ thì dùng \"Đăng ngay\".")
     if len(slot_times) > MAX_TIME_SLOTS:
         raise CampaignError(f"Tối đa {MAX_TIME_SLOTS} khung giờ.")
     times = parse_slot_times(slot_times, now)
-    data, warnings = _validated_payload(name, accounts, settings, compose, len(times))
+    data, warnings = _payload_for(post_type, name, accounts, settings, compose, len(times))
     campaign = repo.create_campaign(
-        {**data, "owner_key": owner_key, "machine_id": machine_id, "post_type": "status"}, times
+        {**data, "owner_key": owner_key, "machine_id": machine_id, "post_type": post_type}, times
     )
     warnings += slot_gap_warnings(times, len(data["accounts"]), data["settings"])
     return {"campaign": campaign, "warnings": warnings}
@@ -298,11 +411,12 @@ def _running_slot_error(campaign_id: str) -> CampaignError:
 
 def update_campaign(
     owner_key: str, campaign_id: str, *, name: str, accounts: Sequence[Dict[str, Any]], settings: Dict[str, Any],
-    compose: ComposeInput, slot_times: Sequence[str], now: Optional[datetime] = None,
+    compose: Optional[ComposeInput], slot_times: Sequence[str], now: Optional[datetime] = None,
 ) -> Dict[str, Any]:
     """Thay nội dung / nick / cài đặt và danh sách khung CHƯA CHẠY. Khung đã chạy giữ nguyên."""
     now = now or local_now()
-    _owned(owner_key, campaign_id)
+    campaign = _owned(owner_key, campaign_id)
+    post_type = normalize_post_type(campaign.get("post_type"))
     if repo.has_running_slot(campaign_id):
         raise _running_slot_error(campaign_id)
     slots = repo.list_slots(campaign_id)
@@ -311,7 +425,7 @@ def update_campaign(
     times = parse_slot_times(slot_times, now, keep=waiting_old)
     if other_count + len(times) > MAX_TIME_SLOTS:
         raise CampaignError(f"Tối đa {MAX_TIME_SLOTS} khung giờ cho 1 chiến dịch (đã có {other_count} khung đã chạy).")
-    data, warnings = _validated_payload(name, accounts, settings, compose, max(1, len(times)))
+    data, warnings = _payload_for(post_type, name, accounts, settings, compose, max(1, len(times)))
     repo.update_campaign(campaign_id, data, times)
     warnings += slot_gap_warnings(times, len(data["accounts"]), data["settings"])
     return {"campaign": repo.get_campaign(campaign_id, owner_key), "warnings": warnings}
@@ -455,7 +569,10 @@ def campaign_detail(owner_key: str, campaign_id: str, *, runner, machine_id: str
     local = campaign.get("machine_id") == machine_id
     slots = [_slot_view(s, runner, local) for s in repo.list_slots(campaign_id)]
     account_posts: Dict[str, List[Dict[str, Any]]] = {}
-    if normalize_layout(campaign.get("layout")) == LAYOUT_ACCOUNTS:
+    if campaign.get("post_type") in MEDIA_TYPES:
+        # Reels / Story: mỗi khung, mỗi nick 1 file lấy từ thư mục nguồn
+        post_count = len(campaign.get("accounts") or []) * len(slots)
+    elif normalize_layout(campaign.get("layout")) == LAYOUT_ACCOUNTS:
         # Mở lại khi sửa: bài thứ i của nick = bài của khung CHƯA CHẠY thứ i
         waiting = repo.waiting_slots_account_posts(campaign_id)
         for acc in campaign.get("accounts") or []:

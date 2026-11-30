@@ -988,6 +988,10 @@ export function StatusPostView({ initialState = "config", onHasPostsChange, isAc
       .then((res) => {
         const c = res?.data;
         if (cancelled || !c) return;
+        if (c.post_type && c.post_type !== "status") {
+          router.replace(`/interact/post?tab=${c.post_type}&campaign=${editCampaignId}`);
+          return;
+        }
         const waiting = sortSlots((c.slots || []).filter((sl) => sl.status === "WAITING").map((sl) => toHHmm(sl.run_at)));
         setEditingCampaign({ ...c, waitingSlots: waiting });
         composeDraft.replace(c);

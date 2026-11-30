@@ -43,3 +43,5 @@ Thumbs.db
 *.py[cod]
 *.tsbuildinfo
 npm-debug.log*
+# Module 11: mẫu header scanner tự ghi khi chạy live (không phải fixture test)
+modules/module_11_page_scanner/fixtures/classify_headers_live.jsonl

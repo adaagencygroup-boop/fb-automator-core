@@ -1,6 +1,6 @@
 """
 campaign_routes.py
-Module 03 - Tab 2: API chiến dịch đăng Status nhiều khung giờ (gắn vào router /api/post của post_routes).
+Module 03 - Tab 2: API chiến dịch đăng Status / Reels / Story nhiều khung giờ (gắn vào router /api/post của post_routes).
 """
 import logging
 from uuid import UUID
@@ -47,13 +47,19 @@ class CampaignSettingsPayload(BaseModel):
     thread_count: int = Field(1, ge=1, le=50)
     min_delay: int = Field(600, ge=0, le=86400)
     max_delay: int = Field(900, ge=0, le=86400)
+    # Reels / Story: chống đăng trùng file nick đã đăng (mặc định bật)
+    check_duplicate: Optional[bool] = None
 
 
 class CampaignPayload(BaseModel):
     name: str = Field("", max_length=campaign_service.MAX_NAME_LENGTH)
+    # status | reels | story (khi sửa: lấy theo chiến dịch, bỏ qua trường này)
+    post_type: str = Field("status", pattern="^(status|reels|story)$")
+    # Reels / Story: mỗi nick kèm `subfolder` (thư mục nguồn video / ảnh)
     accounts: List[Dict[str, Any]] = Field(..., max_length=5000)
     settings: CampaignSettingsPayload = Field(default_factory=CampaignSettingsPayload)
-    compose: CampaignComposePayload
+    # Chỉ Status cần nội dung soạn bài; Reels / Story lấy file trong thư mục nguồn của từng nick
+    compose: Optional[CampaignComposePayload] = None
     # Các khung giờ HH:mm trong hôm nay (khi sửa: danh sách khung CHƯA CHẠY mới)
     slots: List[str] = Field(default_factory=list, max_length=MAX_TIME_SLOTS * 2)
     # Tạo chiến dịch xong thì xoá nháp ô soạn bài
@@ -113,9 +119,10 @@ def create_campaign(payload: CampaignPayload):
         campaign_service.create_campaign,
         _owner(), _machine_id(),
         name=payload.name, accounts=payload.accounts, settings=payload.settings.model_dump(),
-        compose=payload.compose.to_input(), slot_times=payload.slots,
+        compose=payload.compose.to_input() if payload.compose else None, slot_times=payload.slots,
+        post_type=payload.post_type,
     )
-    if payload.clear_draft:
+    if payload.clear_draft and payload.post_type == "status" and payload.compose:
         try:
             # Chỉ xoá cách soạn vừa dùng (cách còn lại giữ nguyên)
             compose_repository.clear_compose_draft("status", payload.compose.layout)
@@ -136,7 +143,7 @@ def update_campaign(campaign_id: UUID, payload: CampaignPayload):
         campaign_service.update_campaign,
         _owner(), str(campaign_id),
         name=payload.name, accounts=payload.accounts, settings=payload.settings.model_dump(),
-        compose=payload.compose.to_input(), slot_times=payload.slots,
+        compose=payload.compose.to_input() if payload.compose else None, slot_times=payload.slots,
     )
     return {"success": True, "data": result["campaign"], "warnings": result["warnings"]}
 

@@ -16,8 +16,9 @@ import os
 import random
 import threading
 from collections import Counter, defaultdict
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from modules.module_02_account_manager.context import owner_scope
 from modules.module_03_acc_farm import campaign_repository as repo
@@ -39,6 +40,22 @@ TICK_SECONDS = 15
 MISSED_GRACE = timedelta(minutes=5)
 QUEUED_MESSAGE = "Đang xếp hàng: trễ do đang có phiên đăng khác chạy (Đăng ngay hoặc chiến dịch khác)."
 _SUCCESS = "PUBLISHED"
+MEDIA_TYPES = ("reels", "story")
+
+
+@dataclass
+class MediaAssignment:
+    account_uid: str
+    media_path: str
+    media_hash: Optional[str]
+    content: str = ""
+
+
+@dataclass
+class MediaAllocation:
+    """Reels / Story: mỗi nick 1 file lấy từ thư mục nguồn của nick (cùng giao diện với kết quả chia bài Status)."""
+    assignments: List[MediaAssignment] = field(default_factory=list)
+    skipped: Dict[str, str] = field(default_factory=dict)
 _UNFINISHED = ("PENDING", "RUNNING")
 
 
@@ -196,7 +213,10 @@ class CampaignScheduler:
             repo.finish_slot(slot["id"], repo.DONE, len(already), 0, "Tất cả nick đã đăng thành công ở lần chạy trước.")
             return None
         target_uids = [str(a["uid"]) for a in targets]
-        if normalize_layout(campaign.get("layout")) == LAYOUT_ACCOUNTS:
+        post_type = campaign.get("post_type") or "status"
+        if post_type in MEDIA_TYPES:
+            alloc, notes = self._allocate_media(campaign, targets)
+        elif normalize_layout(campaign.get("layout")) == LAYOUT_ACCOUNTS:
             alloc, notes = self._allocate_account_posts(slot, target_uids)
         else:
             alloc, notes = self._allocate_from_pool(campaign, slot, target_uids)
@@ -212,7 +232,7 @@ class CampaignScheduler:
             notes.insert(0, f"Bắt đầu trễ {int(late)} phút so với giờ hẹn {_hhmm(slot['run_at'])}.")
         message = " ".join(notes) or None
 
-        session_id = post_repository.create_post_session("status")
+        session_id = post_repository.create_post_session(post_type)
         if not repo.claim_slot(slot["id"], session_id, len(alloc.assignments), message):
             # Khung vừa bị sửa / dừng / xoá trong lúc chuẩn bị
             post_repository.update_post_session(session_id, "STOPPED", finished=True)
@@ -225,6 +245,40 @@ class CampaignScheduler:
             post_repository.update_post_session(session_id, "STOPPED", finished=True)
             raise
         return session_id
+
+    def _allocate_media(self, campaign: Dict[str, Any], targets) -> "tuple[MediaAllocation, List[str]]":
+        """Reels / Story: mỗi nick lấy ngẫu nhiên 1 file CHƯA ĐĂNG trong thư mục nguồn của nick.
+        Bỏ file nick đã đăng (khi bật chống trùng) và file đã dùng trong chiến dịch này; tắt chống trùng mà hết
+        file mới thì dùng lại file cũ."""
+        from modules.module_03_acc_farm.content_service import generate_caption_from_filename, scan_folder_media
+
+        post_type = campaign.get("post_type")
+        settings = campaign.get("settings") or {}
+        check_dup = settings.get("check_duplicate", True) is not False
+        kind = "video" if post_type == "reels" else "ảnh"
+        alloc = MediaAllocation()
+        for acc in targets:
+            uid = str(acc.get("uid"))
+            folder = str(acc.get("subfolder") or "")
+            if not folder or not os.path.isdir(folder):
+                alloc.skipped[uid] = "Thư mục nguồn không còn trên máy."
+                continue
+            clips = scan_folder_media(folder, post_type=post_type)
+            if not clips:
+                alloc.skipped[uid] = f"Thư mục không có {kind} nào."
+                continue
+            in_campaign = repo.campaign_media_hashes(campaign["id"], uid)
+            posted = post_repository.get_posted_media_hashes(uid) if check_dup else set()
+            fresh = [c for c in clips if not (c.get("hash") and (c["hash"] in in_campaign or c["hash"] in posted))]
+            if not fresh and not check_dup:
+                fresh = clips  # tắt chống trùng: hết file mới thì đăng lại file cũ
+            if not fresh:
+                alloc.skipped[uid] = f"Đã đăng hết {kind} trong thư mục."
+                continue
+            clip = self.rng.choice(fresh)
+            caption = generate_caption_from_filename(clip["path"], post_type="reels") if post_type == "reels" else ""
+            alloc.assignments.append(MediaAssignment(uid, clip["path"], clip.get("hash"), caption))
+        return alloc, []
 
     def _allocate_account_posts(self, slot: Dict[str, Any], target_uids):
         """Dạng "Từng bài": mỗi nick đăng đúng bài đã soạn cho nó ở khung này (ảnh mất trên máy thì bỏ ảnh đó)."""
@@ -273,8 +327,23 @@ class CampaignScheduler:
 
     def _launch(self, campaign, slot, session_id, targets, alloc) -> None:
         by_uid = {str(a["uid"]): a for a in targets}
+        post_type = campaign.get("post_type") or "status"
         usage_rows = []
         for item in alloc.assignments:
+            if isinstance(item, MediaAssignment):
+                post_repository.create_post(
+                    session_id=session_id,
+                    post_type=post_type,
+                    account_uid=item.account_uid,
+                    account_name=str(by_uid[item.account_uid].get("name") or ""),
+                    content=item.content,
+                    media_path=item.media_path,
+                    media_hash=item.media_hash,
+                    status="PENDING",
+                    campaign_id=campaign["id"],
+                    slot_id=slot["id"],
+                )
+                continue
             post_repository.create_post(
                 session_id=session_id,
                 post_type="status",
@@ -289,12 +358,13 @@ class CampaignScheduler:
             )
             usage_rows.append((item.account_uid, "TEXT", item.text_key))
             usage_rows.extend((item.account_uid, "IMAGE", img) for img in item.images)
-        repo.add_usage(campaign["id"], slot["id"], usage_rows)
+        if usage_rows:
+            repo.add_usage(campaign["id"], slot["id"], usage_rows)
 
         settings = campaign.get("settings") or {}
         self.runner.start_session_with_existing(
             session_id=session_id,
-            post_type="status",
+            post_type=post_type,
             account_count=len(alloc.assignments),
             thread_count=max(1, int(settings.get("thread_count") or 1)),
             min_delay=int(settings.get("min_delay", 600)),

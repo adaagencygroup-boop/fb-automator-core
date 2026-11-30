@@ -38,9 +38,11 @@ import {
 } from "../../service";
 import { PostCampaignDetailDialog } from "./PostCampaignDetailDialog";
 import {
+  PostTypeBadge,
   PostsBar,
   SlotChips,
   StatusPill,
+  postTypeOf,
   campaignStatusShort,
   formatDateTime,
 } from "./campaignUi";
@@ -350,7 +352,10 @@ export default function PostCampaignsView() {
                     )}
                   </TableCell>
                   <TableCell>
-                    <p className="text-xs font-bold text-slate-900">{c.name}</p>
+                    <p className="flex items-center gap-1.5 text-xs font-bold text-slate-900">
+                      <PostTypeBadge campaign={c} />
+                      <span>{c.name}</span>
+                    </p>
                     <p className="text-[11px] text-slate-400">
                       {c.account_count} nick · tạo{" "}
                       {formatDateTime(c.created_at)}
@@ -402,7 +407,7 @@ export default function PostCampaignsView() {
                         disabled={!canEdit}
                         onClick={() =>
                           router.push(
-                            `/interact/post?tab=status&campaign=${c.id}`,
+                            `/interact/post?tab=${postTypeOf(c)}&campaign=${c.id}`,
                           )
                         }
                         className="disabled:cursor-not-allowed disabled:opacity-40"

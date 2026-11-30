@@ -736,11 +736,14 @@ async def list_search_keywords():
         SELECT
             s.keyword,
             COALESCE(MAX(s.source_type), 'SEARCH') AS source_type,
-            COUNT(DISTINCT ssp.page_key) AS page_count,
+            COUNT(DISTINCT sp.page_key) AS page_count,
             COUNT(DISTINCT s.id) AS session_count,
             MAX(s.created_at) AS last_at
         FROM page_scan_sessions s
         LEFT JOIN page_scan_session_pages ssp ON ssp.session_id = s.id
+        -- Chỉ đếm page CÒN trong kho: xoá page khỏi DS page thì số trên tag giảm theo
+        -- (lịch sử phiên page_scan_session_pages vẫn giữ nguyên)
+        LEFT JOIN scanned_pages sp ON sp.owner_key = s.owner_key AND sp.page_key = ssp.page_key
         WHERE s.owner_key = %s
           AND COALESCE(s.job_type, 'DISCOVERY') = 'DISCOVERY'
           AND s.source_type IN ('SEARCH', 'HASHTAG')
@@ -2146,7 +2149,8 @@ async def list_pages_with_followers():
         """
         SELECT
             f.page_key,
-            COALESCE(sp.page_name, f.page_key) AS page_name,
+            sp.page_key AS store_page_key,
+            sp.page_name,
             sp.page_url,
             sp.avatar_url,
             sp.follower_count,
@@ -2156,7 +2160,7 @@ async def list_pages_with_followers():
         LEFT JOIN scanned_pages sp
           ON sp.owner_key = f.owner_key AND sp.page_key = f.page_key
         WHERE f.owner_key = %s
-        GROUP BY f.page_key, sp.page_name, sp.page_url, sp.avatar_url, sp.follower_count
+        GROUP BY f.page_key, sp.page_key, sp.page_name, sp.page_url, sp.avatar_url, sp.follower_count
         ORDER BY MAX(f.updated_at) DESC NULLS LAST, COUNT(*) DESC
         """,
         (owner,),
@@ -2166,11 +2170,22 @@ async def list_pages_with_followers():
     for r in rows or []:
         cnt = int(r.get("scanned_uid_count") or 0)
         total_uids += cnt
+        page_key = str(r.get("page_key") or "")
+        # Page đã bị xoá khỏi DS page (followers vẫn giữ) → không còn tên: hiện slug / ID thay cho "user:xxx"
+        in_store = bool(r.get("store_page_key"))
+        slug = page_key.split(":", 1)[1] if ":" in page_key else page_key
+        page_url = r.get("page_url")
+        if not page_url and slug:
+            page_url = (
+                f"https://www.facebook.com/profile.php?id={slug}" if slug.isdigit()
+                else f"https://www.facebook.com/{slug}"
+            )
         items.append(
             {
-                "page_key": r.get("page_key"),
-                "page_name": r.get("page_name"),
-                "page_url": r.get("page_url"),
+                "page_key": page_key,
+                "page_name": r.get("page_name") or slug or page_key,
+                "page_url": page_url,
+                "in_store": in_store,
                 "avatar_url": r.get("avatar_url"),
                 "follower_count": r.get("follower_count"),
                 "scanned_uid_count": cnt,

@@ -137,7 +137,17 @@ class FakeStore:
         if self.campaign["status"] == "ACTIVE" and not any(s["status"] in ("WAITING", "RUNNING") for s in self.slots):
             self.campaign["status"] = "COMPLETED"
 
+    def campaign_media_hashes(self, cid, uid):
+        return {p.get("media_hash") for p in self.posts
+                if p.get("campaign_id") == cid and p["account_uid"] == uid and p.get("media_hash")
+                and p["status"] in ("PUBLISHED", "PENDING", "RUNNING")}
+
     # ---- post_repository
+    posted_media = {}
+
+    def get_posted_media_hashes(self, uid):
+        return set(self.posted_media.get(uid, set()))
+
     def create_post_session(self, kind):
         sid = f"sess{len(self.sessions) + 1}"
         self.sessions[sid] = "RUNNING"
@@ -349,6 +359,82 @@ class SchedulerTests(unittest.TestCase):
         self.assertTrue(all(p["status"] == "STOPPED" for p in self.store.posts))
         self.assertEqual(self.store.sessions["sess1"], "STOPPED")
 
+
+
+class MediaSchedulerTests(unittest.TestCase):
+    """Reels / Story: mỗi khung mỗi nick lấy 1 file chưa đăng trong thư mục nguồn của nick."""
+
+    CLIPS = {
+        "/f/a0": [{"path": "/f/a0/v1.mp4", "hash": "h1"}, {"path": "/f/a0/v2.mp4", "hash": "h2"}],
+        "/f/a1": [{"path": "/f/a1/x.mp4", "hash": "hx"}],
+    }
+
+    def setUp(self):
+        camp = _campaign(n_accounts=0)
+        camp.update(post_type="reels", content_text="", accounts=[
+            {"uid": "a0", "name": "Nick 0", "subfolder": "/f/a0"},
+            {"uid": "a1", "name": "Nick 1", "subfolder": "/f/a1"},
+        ])
+        camp["settings"]["check_duplicate"] = True
+        self.store = FakeStore(camp, [T0, T0 + timedelta(hours=1)])
+        self.store.posted_media = {}
+        self.runner = FakeRunner()
+        self.now = {"t": T0}
+        for target in ("repo", "post_repository"):
+            patcher = mock.patch.object(campaign_scheduler, target, self.store)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        from modules.module_03_acc_farm import content_service
+        for name, fn in (
+            ("scan_folder_media", lambda folder, post_type=None: list(self.CLIPS.get(folder, []))),
+            ("generate_caption_from_filename", lambda path, post_type=None: "cap:" + path.rsplit("/", 1)[-1]),
+        ):
+            patcher = mock.patch.object(content_service, name, fn)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        patcher = mock.patch.object(campaign_scheduler.os.path, "isdir", lambda p: p in self.CLIPS)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.sched = campaign_scheduler.CampaignScheduler(
+            self.runner, lambda: MACHINE, clock=lambda: self.now["t"], file_exists=lambda p: True, rng=random.Random(1),
+        )
+
+    def _run_slot(self, when):
+        self.now["t"] = when
+        self.sched.tick()
+        sid = self.runner.sid
+        posts = [p for p in self.store.posts if p["session_id"] == sid]
+        self.store.finish_session(sid, {})
+        self.runner.busy = False
+        self.sched.tick()
+        return posts
+
+    def test_media_posts_use_folder_files_and_caption(self):
+        posts = self._run_slot(T0)
+        self.assertEqual(self.runner.starts[0].get("post_type"), "reels")
+        self.assertEqual(sorted(p["account_uid"] for p in posts), ["a0", "a1"])
+        for p in posts:
+            self.assertEqual(p["post_type"], "reels")
+            self.assertTrue(p["media_path"].startswith("/f/" + p["account_uid"]))
+            self.assertEqual(p["content"], "cap:" + p["media_path"].rsplit("/", 1)[-1])
+        self.assertEqual(self.store.usage, [])
+
+    def test_never_reuses_file_in_campaign_and_skips_used_up_account(self):
+        first = {p["account_uid"]: p["media_hash"] for p in self._run_slot(T0)}
+        second = self._run_slot(T0 + timedelta(hours=1))
+        self.assertEqual([p["account_uid"] for p in second], ["a0"])  # a1 chỉ có 1 file, đã đăng ở khung 1
+        self.assertNotEqual(second[0]["media_hash"], first["a0"])
+
+    def test_skips_files_posted_before_when_check_duplicate(self):
+        self.store.posted_media = {"a0": {"h1", "h2"}}
+        posts = self._run_slot(T0)
+        self.assertEqual([p["account_uid"] for p in posts], ["a1"])
+
+    def test_reuses_files_when_check_duplicate_off(self):
+        self.store.campaign["settings"]["check_duplicate"] = False
+        self._run_slot(T0)
+        second = self._run_slot(T0 + timedelta(hours=1))
+        self.assertEqual(sorted(p["account_uid"] for p in second), ["a0", "a1"])
 
 if __name__ == "__main__":
     unittest.main()

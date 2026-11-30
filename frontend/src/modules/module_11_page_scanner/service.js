@@ -133,7 +133,9 @@ export async function getScannedPages(params = {}) {
 
 /** Xóa tag (từ khóa / hashtag ở sidebar DS page) + các page liên quan + các phiên tìm của tag. */
 export async function deleteSearchKeyword(keyword) {
-  return api.delete("/api/page-scanner/keywords", { params: { keyword } });
+  const res = await api.delete("/api/page-scanner/keywords", { params: { keyword } });
+  notifyPageListsChanged(); // page bị xoá → số page của các danh mục đổi
+  return res;
 }
 
 /** Số page chưa thuộc danh mục đã lưu nào. */
@@ -233,7 +235,9 @@ export async function getPagesWithFollowers() {
 }
 
 export async function deleteScannedPages(payload) {
-  return api.delete("/api/page-scanner/pages", { data: payload });
+  const res = await api.delete("/api/page-scanner/pages", { data: payload });
+  notifyPageListsChanged(); // page bị xoá → số page của các danh mục đổi
+  return res;
 }
 
 export async function deleteScannedPosts(payload) {
