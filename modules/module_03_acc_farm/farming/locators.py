@@ -41,6 +41,8 @@ FARM_COMMON = {
         '//div[@role="dialog"]//div[@role="button" and (@aria-label="Đóng" or @aria-label="Close")]',
         '//div[@role="dialog"]//span[normalize-space()="Hủy" or normalize-space()="Cancel" or normalize-space()="Đóng" or normalize-space()="Close" or normalize-space()="OK"]/ancestor::div[@role="button"][1]',
     ],
+    # Mọi hộp thoại đang mở (vd pop-up "Chào mừng bạn đến với <nhóm>" sau khi vào nhóm, che các nút phía sau)
+    "any_dialog": ['//div[@role="dialog"]'],
 }
 
 FARM_WATCH = {
