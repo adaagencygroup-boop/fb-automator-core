@@ -182,7 +182,7 @@ export default function SeedingPostPage() {
           if (successChanged) {
             lastSuccessCount = successCount;
             const requestVersion = targetMutationVersion.current;
-            const targets = await seedingApi.getSeedingTargets("POST");
+            const targets = await seedingApi.getSeedingTargets("POST", false, true);
             if (!cancelled && requestVersion === targetMutationVersion.current) {
               setTargets(targets?.targets || []);
             }
@@ -201,7 +201,7 @@ export default function SeedingPostPage() {
             if (!successChanged) {
               const requestVersion = targetMutationVersion.current;
               seedingApi
-                .getSeedingTargets("POST")
+                .getSeedingTargets("POST", false, true)
                 .then((res) => {
                   if (requestVersion === targetMutationVersion.current) {
                     setTargets(res?.targets || []);

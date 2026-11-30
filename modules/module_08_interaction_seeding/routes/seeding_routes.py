@@ -565,6 +565,7 @@ def get_user_draft_comments(db: Session, user_id: int | None = None) -> list[str
 # SCHEMAS
 # ─────────────────────────────────────────────────────────────
 class TargetInputItem(BaseModel):
+    id: int | None = None
     url: str
     fb_id: str | None = None
     display_name: str | None = None
@@ -709,10 +710,17 @@ def validate_targets(
     current_user = get_current_user_info(request, authorization)
     user_id = current_user.get("id") if current_user else None
 
+    camp_type = req.target_type.upper()
     submitted_target_ids = set()
+    active_target_ids = {
+        row[0]
+        for row in _visible_targets_query(db, camp_type, current_user)
+        .with_entities(SeedingTarget.id)
+        .all()
+    }
+    targets_created_in_request: dict[tuple[str, str], SeedingTarget] = {}
     seen_urls = set()
     seen_fb_ids = set()
-    camp_type = req.target_type.upper()
 
     for raw_url in req.urls:
         url = normalize_target_url(raw_url, camp_type)
@@ -738,16 +746,24 @@ def validate_targets(
         else:
             display_name = f"{fb_id}"
 
-        # Kiểm tra đối tượng theo (target_type, fb_id/url, created_by) để mỗi user có mục tiêu độc lập
-        target_obj_q = db.query(SeedingTarget).filter(
-            SeedingTarget.target_type == camp_type,
-            or_(SeedingTarget.fb_id == fb_id, SeedingTarget.url == url),
-        )
-        if user_id is not None:
-            target_obj_q = target_obj_q.filter(SeedingTarget.created_by == user_id)
-        else:
-            target_obj_q = target_obj_q.filter(SeedingTarget.created_by.is_(None))
-        target_obj = target_obj_q.first()
+        # Tái dùng target chưa hoàn tất; nếu target cũ đã thành công hoàn toàn thì tạo ID mới
+        # để lịch sử cũ được giữ nguyên nhưng cùng link có thể được thêm vào một chiến dịch mới.
+        target_key = (camp_type, fb_id or url)
+        target_obj = targets_created_in_request.get(target_key)
+        if target_obj is None:
+            target_obj_q = db.query(SeedingTarget).filter(
+                SeedingTarget.target_type == camp_type,
+                or_(SeedingTarget.fb_id == fb_id, SeedingTarget.url == url),
+            )
+            if user_id is not None:
+                target_obj_q = target_obj_q.filter(SeedingTarget.created_by == user_id)
+            else:
+                target_obj_q = target_obj_q.filter(SeedingTarget.created_by.is_(None))
+            target_obj = next(
+                (candidate for candidate in target_obj_q.order_by(SeedingTarget.id.desc()).all()
+                 if candidate.id in active_target_ids),
+                None,
+            )
 
         if not target_obj:
             target_obj = SeedingTarget(
@@ -763,6 +779,9 @@ def validate_targets(
             target_obj.display_name = display_name
             if not target_obj.fb_id:
                 target_obj.fb_id = fb_id
+
+        active_target_ids.add(target_obj.id)
+        targets_created_in_request[target_key] = target_obj
 
         submitted_target_ids.add(target_obj.id)
 
@@ -1071,7 +1090,8 @@ def create_seeding_campaign(
             .all()
         )
         req.targets = [
-            TargetInputItem(url=t.url, fb_id=t.fb_id, display_name=t.display_name) for t in saved_targets
+            TargetInputItem(id=t.id, url=t.url, fb_id=t.fb_id, display_name=t.display_name)
+            for t in saved_targets
         ]
         if not req.targets:
             raise HTTPException(status_code=400, detail="Danh sách mục tiêu không được rỗng")
@@ -1150,12 +1170,14 @@ def create_seeding_campaign(
         existing_targets_q = existing_targets_q.filter(SeedingTarget.created_by == created_by_int)
     targets_by_fb_id: dict[str, SeedingTarget] = {}
     targets_by_url: dict[str, SeedingTarget] = {}
-    for t in existing_targets_q.order_by(SeedingTarget.id.asc()).all():
+    targets_by_id: dict[int, SeedingTarget] = {}
+    for t in existing_targets_q.order_by(SeedingTarget.id.desc()).all():
+        targets_by_id[t.id] = t
         targets_by_fb_id.setdefault(t.fb_id, t)
         targets_by_url.setdefault(t.url, t)
     # target_id -> {(uid, action)} đang PENDING / RUNNING / SUCCESS (giống điều kiện partial index uq_seeding_tasks_once)
     active_by_target: dict[int, set[tuple[str, str]]] = {}
-    known_target_ids = {t.id for t in targets_by_fb_id.values()} | {t.id for t in targets_by_url.values()}
+    known_target_ids = set(targets_by_id)
     if known_target_ids:
         for t_uid, t_target_id, t_action in (
             db.query(SeedingTask.account_uid, SeedingTask.target_id, SeedingTask.action)
@@ -1181,7 +1203,11 @@ def create_seeding_campaign(
             auto_display_name = f"{fb_id}"
 
         # 1. Tìm hoặc tạo SeedingTarget tuân thủ created_by của người dùng
-        target = targets_by_fb_id.get(fb_id) or targets_by_url.get(item.url)
+        target = (
+            targets_by_id.get(item.id)
+            if item.id is not None
+            else targets_by_fb_id.get(fb_id) or targets_by_url.get(item.url)
+        )
 
         if not target:
             target = SeedingTarget(
