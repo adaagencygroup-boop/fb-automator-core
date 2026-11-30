@@ -164,6 +164,21 @@ ADDED_COLUMNS = [
     ("posts", "image_paths", "TEXT"),
     # Người dùng đã tạo bài (accounts.user_id) — lịch sử chỉ hiện bài của chính người đăng nhập
     ("posts", "owner_key", "TEXT"),
+    # Nội dung Gemini key đã mã hóa (chọn file trên trình duyệt chỉ có tên file) — migrations/015_post_settings_gemini_keys.sql
+    # (SQLite chấp nhận kiểu BYTEA như BLOB)
+    ("post_settings", "gemini_api_keys_enc", "BYTEA"),
+    # Bài thuộc chiến dịch đăng nhiều khung giờ — migrations/016_post_campaigns.sql
+    ("posts", "campaign_id", "UUID"),
+    ("posts", "slot_id", "UUID"),
+]
+
+# Cột thêm vào bảng Tab 2 (chạy SAU khi tạo bảng Tab 2) — bảng đã tạo trước khi có các cột này.
+# Dạng soạn "Từng bài": mỗi nick 1 bài riêng cho mỗi khung giờ — migrations/016_post_campaigns.sql
+TAB2_ADDED_COLUMNS = [
+    ("post_compose_drafts", "layout", "TEXT NOT NULL DEFAULT 'ACCOUNTS'"),
+    ("post_compose_drafts", "account_posts", "TEXT"),
+    ("post_campaigns", "layout", "TEXT NOT NULL DEFAULT 'TEXT'"),
+    ("post_campaign_slots", "account_posts", "TEXT"),
 ]
 
 
@@ -202,8 +217,8 @@ def _init_shared_tables():
         print(f"[Module 3 DB] Copy fingerprints error: {e}")
 
 
-def _add_missing_columns():
-    for table, column, kind in ADDED_COLUMNS:
+def _add_missing_columns(columns=None):
+    for table, column, kind in (ADDED_COLUMNS if columns is None else columns):
         try:
             if db._is_postgres:
                 db.execute(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {column} {kind}")
@@ -238,6 +253,7 @@ TAB2_DDL_STATEMENTS_PG = [
       gemini_model TEXT,
       prompt_template TEXT CHECK (prompt_template IS NULL OR char_length(prompt_template) <= 2000),
       pixabay_api_key_enc BYTEA,
+      gemini_api_keys_enc BYTEA,
       master_folder_path TEXT,
       check_duplicate BOOLEAN NOT NULL DEFAULT TRUE,
       schedule_enabled BOOLEAN NOT NULL DEFAULT FALSE,
@@ -298,6 +314,8 @@ TAB2_DDL_STATEMENTS_PG = [
       facebook_post_url TEXT,
       error_message TEXT,
       logs JSONB,
+      campaign_id UUID,
+      slot_id UUID,
       published_at TIMESTAMPTZ,
       created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
       updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -390,6 +408,100 @@ TAB2_DDL_STATEMENTS_PG = [
     );
     """,
     "CREATE INDEX IF NOT EXISTS idx_account_tiktok_videos_owner ON account_tiktok_videos (owner_key, created_at);",
+    # ── Chiến dịch đăng bài nhiều khung giờ (Status) — migrations/016_post_campaigns.sql ──
+    # Nháp ô soạn bài chung (1 nháp / người dùng / loại bài)
+    """
+    CREATE TABLE IF NOT EXISTS post_compose_drafts (
+      owner_key TEXT NOT NULL DEFAULT '',
+      post_type TEXT NOT NULL CHECK (post_type IN ('status', 'reels', 'story')),
+      content_text TEXT NOT NULL DEFAULT '',
+      content_mode TEXT NOT NULL DEFAULT 'MULTI' CHECK (content_mode IN ('SINGLE', 'MULTI')),
+      image_mode TEXT NOT NULL DEFAULT 'NONE' CHECK (image_mode IN ('NONE', 'SINGLE', 'MULTI')),
+      image_paths TEXT,
+      min_images INTEGER NOT NULL DEFAULT 1 CHECK (min_images BETWEEN 1 AND 3),
+      max_images INTEGER NOT NULL DEFAULT 1 CHECK (max_images BETWEEN 1 AND 3),
+      -- TEXT = ô soạn chung; ACCOUNTS = Từng bài (mỗi nick 1 bài riêng cho mỗi khung giờ)
+      layout TEXT NOT NULL DEFAULT 'ACCOUNTS',
+      -- JSON {uid: [{content, images}, ...]} cho layout ACCOUNTS
+      account_posts TEXT,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      PRIMARY KEY (owner_key, post_type),
+      CHECK (min_images <= max_images)
+    );
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS post_campaigns (
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      owner_key TEXT NOT NULL DEFAULT '',
+      -- Máy tạo chiến dịch (profile Chrome của nick nằm trên máy này) — chỉ máy này chạy các khung giờ
+      machine_id TEXT NOT NULL DEFAULT '',
+      name TEXT NOT NULL CHECK (char_length(name) BETWEEN 1 AND 200),
+      post_type TEXT NOT NULL DEFAULT 'status' CHECK (post_type IN ('status', 'reels', 'story')),
+      status TEXT NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE', 'STOPPED', 'COMPLETED')),
+      accounts JSONB NOT NULL DEFAULT '[]'::jsonb,
+      settings JSONB NOT NULL DEFAULT '{}'::jsonb,
+      content_text TEXT NOT NULL DEFAULT '',
+      content_mode TEXT NOT NULL DEFAULT 'MULTI' CHECK (content_mode IN ('SINGLE', 'MULTI')),
+      image_mode TEXT NOT NULL DEFAULT 'NONE' CHECK (image_mode IN ('NONE', 'SINGLE', 'MULTI')),
+      image_paths TEXT,
+      min_images INTEGER NOT NULL DEFAULT 1 CHECK (min_images BETWEEN 1 AND 3),
+      max_images INTEGER NOT NULL DEFAULT 1 CHECK (max_images BETWEEN 1 AND 3),
+      layout TEXT NOT NULL DEFAULT 'TEXT',
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      CHECK (min_images <= max_images)
+    );
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_post_campaigns_owner ON post_campaigns (owner_key, created_at DESC);",
+    """
+    CREATE TABLE IF NOT EXISTS post_campaign_slots (
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      campaign_id UUID NOT NULL REFERENCES post_campaigns(id) ON DELETE CASCADE,
+      run_at TIMESTAMPTZ NOT NULL,
+      status TEXT NOT NULL DEFAULT 'WAITING' CHECK (status IN
+        ('WAITING', 'RUNNING', 'DONE', 'MISSED', 'STOPPED', 'FAILED')),
+      session_id UUID REFERENCES post_sessions(id) ON DELETE SET NULL,
+      started_at TIMESTAMPTZ,
+      finished_at TIMESTAMPTZ,
+      total_count INTEGER NOT NULL DEFAULT 0,
+      success_count INTEGER NOT NULL DEFAULT 0,
+      failed_count INTEGER NOT NULL DEFAULT 0,
+      message TEXT,
+      -- Layout ACCOUNTS: JSON {uid: {content, images}} bài của từng nick ở khung này
+      account_posts TEXT,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_post_campaign_slots_campaign ON post_campaign_slots (campaign_id, run_at);",
+    "CREATE INDEX IF NOT EXISTS idx_post_campaign_slots_due ON post_campaign_slots (status, run_at);",
+    # Nick nào đã dùng bài (hash nội dung) / ảnh (đường dẫn) nào, ở khung nào — luật không đăng trùng
+    """
+    CREATE TABLE IF NOT EXISTS post_campaign_usage (
+      id BIGSERIAL PRIMARY KEY,
+      campaign_id UUID NOT NULL REFERENCES post_campaigns(id) ON DELETE CASCADE,
+      slot_id UUID NOT NULL REFERENCES post_campaign_slots(id) ON DELETE CASCADE,
+      account_uid TEXT NOT NULL,
+      kind TEXT NOT NULL CHECK (kind IN ('TEXT', 'IMAGE')),
+      item_key TEXT NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_post_campaign_usage_campaign ON post_campaign_usage (campaign_id, account_uid, kind);",
+    "CREATE INDEX IF NOT EXISTS idx_post_campaign_usage_slot ON post_campaign_usage (slot_id);",
+    "CREATE INDEX IF NOT EXISTS idx_posts_campaign ON posts (campaign_id, slot_id);",
+    """
+    DROP TRIGGER IF EXISTS trg_post_campaigns_updated_at ON post_campaigns;
+    CREATE TRIGGER trg_post_campaigns_updated_at
+      BEFORE UPDATE ON post_campaigns
+      FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+    """,
+    """
+    DROP TRIGGER IF EXISTS trg_post_campaign_slots_updated_at ON post_campaign_slots;
+    CREATE TRIGGER trg_post_campaign_slots_updated_at
+      BEFORE UPDATE ON post_campaign_slots
+      FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+    """,
 ]
 
 TAB2_DDL_STATEMENTS_SQLITE = [
@@ -401,6 +513,7 @@ TAB2_DDL_STATEMENTS_SQLITE = [
       gemini_model TEXT,
       prompt_template TEXT CHECK (prompt_template IS NULL OR length(prompt_template) <= 2000),
       pixabay_api_key_enc BLOB,
+      gemini_api_keys_enc BLOB,
       master_folder_path TEXT,
       check_duplicate INTEGER NOT NULL DEFAULT 1,
       schedule_enabled INTEGER NOT NULL DEFAULT 0,
@@ -461,6 +574,8 @@ TAB2_DDL_STATEMENTS_SQLITE = [
       facebook_post_url TEXT,
       error_message TEXT,
       logs TEXT,
+      campaign_id TEXT,
+      slot_id TEXT,
       published_at DATETIME,
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
       updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
@@ -512,6 +627,86 @@ TAB2_DDL_STATEMENTS_SQLITE = [
     );
     """,
     "CREATE INDEX IF NOT EXISTS idx_account_tiktok_videos_owner ON account_tiktok_videos (owner_key, created_at);",
+    # ── Chiến dịch đăng bài nhiều khung giờ (Status) ──
+    """
+    CREATE TABLE IF NOT EXISTS post_compose_drafts (
+      owner_key TEXT NOT NULL DEFAULT '',
+      post_type TEXT NOT NULL CHECK (post_type IN ('status', 'reels', 'story')),
+      content_text TEXT NOT NULL DEFAULT '',
+      content_mode TEXT NOT NULL DEFAULT 'MULTI' CHECK (content_mode IN ('SINGLE', 'MULTI')),
+      image_mode TEXT NOT NULL DEFAULT 'NONE' CHECK (image_mode IN ('NONE', 'SINGLE', 'MULTI')),
+      image_paths TEXT,
+      min_images INTEGER NOT NULL DEFAULT 1 CHECK (min_images BETWEEN 1 AND 3),
+      max_images INTEGER NOT NULL DEFAULT 1 CHECK (max_images BETWEEN 1 AND 3),
+      -- TEXT = ô soạn chung; ACCOUNTS = Từng bài (mỗi nick 1 bài riêng cho mỗi khung giờ)
+      layout TEXT NOT NULL DEFAULT 'ACCOUNTS',
+      -- JSON {uid: [{content, images}, ...]} cho layout ACCOUNTS
+      account_posts TEXT,
+      updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (owner_key, post_type),
+      CHECK (min_images <= max_images)
+    );
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS post_campaigns (
+      id TEXT PRIMARY KEY,
+      owner_key TEXT NOT NULL DEFAULT '',
+      -- Máy tạo chiến dịch (profile Chrome của nick nằm trên máy này) — chỉ máy này chạy các khung giờ
+      machine_id TEXT NOT NULL DEFAULT '',
+      name TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 200),
+      post_type TEXT NOT NULL DEFAULT 'status' CHECK (post_type IN ('status', 'reels', 'story')),
+      status TEXT NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE', 'STOPPED', 'COMPLETED')),
+      accounts TEXT NOT NULL DEFAULT '[]',
+      settings TEXT NOT NULL DEFAULT '{}',
+      content_text TEXT NOT NULL DEFAULT '',
+      content_mode TEXT NOT NULL DEFAULT 'MULTI' CHECK (content_mode IN ('SINGLE', 'MULTI')),
+      image_mode TEXT NOT NULL DEFAULT 'NONE' CHECK (image_mode IN ('NONE', 'SINGLE', 'MULTI')),
+      image_paths TEXT,
+      min_images INTEGER NOT NULL DEFAULT 1 CHECK (min_images BETWEEN 1 AND 3),
+      max_images INTEGER NOT NULL DEFAULT 1 CHECK (max_images BETWEEN 1 AND 3),
+      layout TEXT NOT NULL DEFAULT 'TEXT',
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      CHECK (min_images <= max_images)
+    );
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_post_campaigns_owner ON post_campaigns (owner_key, created_at);",
+    """
+    CREATE TABLE IF NOT EXISTS post_campaign_slots (
+      id TEXT PRIMARY KEY,
+      campaign_id TEXT NOT NULL REFERENCES post_campaigns(id) ON DELETE CASCADE,
+      run_at DATETIME NOT NULL,
+      status TEXT NOT NULL DEFAULT 'WAITING' CHECK (status IN
+        ('WAITING', 'RUNNING', 'DONE', 'MISSED', 'STOPPED', 'FAILED')),
+      session_id TEXT REFERENCES post_sessions(id) ON DELETE SET NULL,
+      started_at DATETIME,
+      finished_at DATETIME,
+      total_count INTEGER NOT NULL DEFAULT 0,
+      success_count INTEGER NOT NULL DEFAULT 0,
+      failed_count INTEGER NOT NULL DEFAULT 0,
+      message TEXT,
+      -- Layout ACCOUNTS: JSON {uid: {content, images}} bài của từng nick ở khung này
+      account_posts TEXT,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_post_campaign_slots_campaign ON post_campaign_slots (campaign_id, run_at);",
+    "CREATE INDEX IF NOT EXISTS idx_post_campaign_slots_due ON post_campaign_slots (status, run_at);",
+    """
+    CREATE TABLE IF NOT EXISTS post_campaign_usage (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      campaign_id TEXT NOT NULL REFERENCES post_campaigns(id) ON DELETE CASCADE,
+      slot_id TEXT NOT NULL REFERENCES post_campaign_slots(id) ON DELETE CASCADE,
+      account_uid TEXT NOT NULL,
+      kind TEXT NOT NULL CHECK (kind IN ('TEXT', 'IMAGE')),
+      item_key TEXT NOT NULL,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_post_campaign_usage_campaign ON post_campaign_usage (campaign_id, account_uid, kind);",
+    "CREATE INDEX IF NOT EXISTS idx_post_campaign_usage_slot ON post_campaign_usage (slot_id);",
+    "CREATE INDEX IF NOT EXISTS idx_posts_campaign ON posts (campaign_id, slot_id);",
 ]
 
 
@@ -534,6 +729,7 @@ def init_tab2_models():
             db.execute(stmt)
         except Exception as e:
             print(f"[Module 3 Tab 2 DB] Error: {e}")
+    _add_missing_columns(TAB2_ADDED_COLUMNS)
     try:
         db.execute(BACKFILL_POST_OWNER)
     except Exception as e:

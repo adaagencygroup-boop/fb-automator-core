@@ -547,7 +547,15 @@ export default function PageScannerListPages() {
     if (activeList || activeId === NO_LIST_ID) reload(page);
   };
 
+  // Đếm lại "Tất cả page" (bảng đang xem có thể là danh mục / tag / có bộ lọc nên total của bảng không dùng được)
+  const refreshAllTotal = useCallback(() => {
+    getScannedPages({ page: 1, page_size: 1 })
+      .then((data) => setAllPagesTotal(Number(data?.total) || 0))
+      .catch(() => {});
+  }, []);
+
   const handleRefresh = async () => {
+    refreshAllTotal();
     refreshUnlisted();
     await loadKeywords();
     reload(1);
@@ -560,10 +568,13 @@ export default function PageScannerListPages() {
       request: () => deleteScannedPages({ page_keys: selectedKeys }),
     });
     if (n == null) return;
+    // Xoá hết các dòng của trang cuối → lùi 1 trang để không hiện trang trống
+    const nextPage = page > 1 && selectedKeys.length >= items.length ? page - 1 : page;
     setSelectedKeys([]);
+    refreshAllTotal();
     await loadKeywords();
     refreshUnlisted();
-    reload(page);
+    reload(nextPage);
   };
 
   /* Đang chọn tag (từ khóa / hashtag): xóa tag + toàn bộ page thuộc tag, có modal xác nhận */
@@ -587,6 +598,7 @@ export default function PageScannerListPages() {
       setSelectedKeys([]);
       if (activeId === `${KW_PREFIX}${kw}`) selectSource(ALL_ID);
       else reload(1);
+      refreshAllTotal();
       refreshUnlisted();
       await loadKeywords();
       toast.success(`Đã xóa tag "${kw}" và ${Number(res?.deleted_pages || 0).toLocaleString("vi-VN")} page liên quan.`, {
@@ -686,7 +698,7 @@ export default function PageScannerListPages() {
               tooltip="Toàn bộ page trong kho quét"
               icon={<Layers className="size-3.5 text-slate-500" />}
               badge={
-                allPagesTotal != null && allPagesTotal > 0
+                allPagesTotal != null
                   ? allPagesTotal.toLocaleString("vi-VN")
                   : activeId === ALL_ID && !hasActiveFilter && total > 0
                     ? total.toLocaleString("vi-VN")

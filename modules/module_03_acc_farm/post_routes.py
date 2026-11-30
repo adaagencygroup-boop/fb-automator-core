@@ -15,12 +15,13 @@ import sys
 import random
 import logging
 import mimetypes
-from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeout
+from concurrent.futures import ThreadPoolExecutor
 from config.constants import UPLOADS_DIR
 from typing import Dict, Any, List, Optional
+from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query, Body, UploadFile, File
 from fastapi.responses import FileResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from modules.module_02_account_manager.api.router import scoped_owner
 from modules.module_02_account_manager.context import owner_context
@@ -29,8 +30,12 @@ from modules.module_03_acc_farm.content_service import (
     generate_status_content,
     list_available_gemini_models,
     load_gemini_keys,
-    search_and_download_pixabay_image,
-    crawl_or_fetch_image,
+    parse_user_gemini_keys,
+    check_gemini_key,
+    check_pixabay_key,
+    search_and_download_pixabay_images,
+    fetch_pixabay_image,
+    generate_image_keywords,
     optimize_pixabay_keyword,
     auto_map_accounts_to_subfolders,
     scan_folder_media,
@@ -38,6 +43,14 @@ from modules.module_03_acc_farm.content_service import (
     save_optimized_image,
 )
 from modules.module_03_acc_farm.post_runner import runner
+from modules.module_03_acc_farm import compose_jobs, compose_repository
+from modules.module_03_acc_farm.compose_service import (
+    MAX_IMAGES_PER_POST,
+    MAX_TIME_SLOTS,
+    MIN_IMAGES_PER_POST,
+    parse_compose_text,
+)
+from modules.module_03_acc_farm import post_now_service
 
 logger = logging.getLogger(__name__)
 
@@ -54,6 +67,8 @@ class SettingsPayload(BaseModel):
     prompt_template: Optional[str] = None
     pixabay_api_key: Optional[str] = None
     pixabay_key: Optional[str] = None  # alias FE
+    # Nội dung Gemini key (dán tay / đọc từ file trên trình duyệt) — lưu mã hóa
+    gemini_api_keys: Optional[str] = None
     master_folder_path: Optional[str] = None
     check_duplicate: Optional[bool] = True
     schedule_enabled: Optional[bool] = False
@@ -62,22 +77,34 @@ class SettingsPayload(BaseModel):
     max_delay: Optional[int] = 900
     thread_count: Optional[int] = 1
 
-class GenerateDraftsPayload(BaseModel):
-    post_type: str = "status"
-    prompt: str
-    accounts: List[Dict[str, Any]]
-    api_key_source: Optional[str] = None
-    pixabay_key: Optional[str] = None
-    model: Optional[str] = None
-
 class ScanFolderPayload(BaseModel):
     master_folder_path: str
     accounts: List[Dict[str, Any]]
     post_type: str = "reels"
 
+MAX_COMPOSE_CHARS = 5_000_000
+MAX_POOL_IMAGES = 2000
+
+
+class ComposeContentPayload(BaseModel):
+    """Nội dung soạn bài: ô soạn chung (bài tách bằng "---" + kho ảnh chung) và/hoặc "Từng bài" theo nick.
+    `layout` chọn cách dùng khi đăng: TEXT = ô soạn chung, ACCOUNTS = mỗi nick đăng đúng bài của nó."""
+    content_text: str = Field("", max_length=MAX_COMPOSE_CHARS)
+    content_mode: str = "MULTI"
+    image_mode: str = "NONE"
+    image_paths: List[str] = Field(default_factory=list, max_length=MAX_POOL_IMAGES)
+    min_images: int = Field(1, ge=MIN_IMAGES_PER_POST, le=MAX_IMAGES_PER_POST)
+    max_images: int = Field(1, ge=MIN_IMAGES_PER_POST, le=MAX_IMAGES_PER_POST)
+    layout: str = "TEXT"
+    # {uid: [{content, images}, ...]} — phần tử thứ i cho khung giờ thứ i (Đăng ngay dùng phần tử đầu)
+    account_posts: Dict[str, Any] = Field(default_factory=dict, max_length=5000)
+
+
 class StartPostPayload(BaseModel):
     post_type: str
     accounts: List[Dict[str, Any]]
+    # Status từ ô soạn bài chung (FE mới). Không gửi = luồng cũ theo bài nháp từng nick.
+    compose: Optional[ComposeContentPayload] = None
     thread_count: Optional[int] = 1
     min_delay: Optional[int] = 600
     max_delay: Optional[int] = 900
@@ -95,8 +122,13 @@ class SaveDraftPayload(BaseModel):
     clear_image: Optional[bool] = False
     status: Optional[str] = "READY"
 
+MAX_CRAWL_IMAGES = 50
+
+
 class CrawlImagePayload(BaseModel):
     query: str
+    # Số ảnh khác nhau cần cào (kho ảnh chung: số nick × số khung giờ)
+    count: int = Field(1, ge=1, le=MAX_CRAWL_IMAGES)
     pixabay_key: Optional[str] = None
     api_key_source: Optional[str] = None
     draft_id: Optional[str] = None
@@ -161,21 +193,14 @@ def scan_and_map_folders(payload: ScanFolderPayload):
         posted_hashes_map=posted_hashes_map
     )
 
-    # Lưu vào database: chỉ lưu các tài khoản đã được gán thư mục hợp lệ
-    for m in mappings:
-        if m.get('subfolder_path') and m.get('mapping_status') in ('MAPPED', 'SOURCE_ERROR'):
-            post_repository.upsert_folder_mapping(
-                account_uid=m['account_uid'],
-                post_type=m['post_type'],
-                subfolder_path=m['subfolder_path'],
-                available_media_count=m['available_media_count'],
-                mapping_status=m['mapping_status']
-            )
-        else:
-            try:
-                post_repository.delete_folder_mapping(m['account_uid'], m['post_type'])
-            except Exception:
-                pass
+    # Lưu vào database: chỉ lưu các tài khoản đã được gán thư mục hợp lệ (1 giao dịch cho cả lô)
+    upserts = [
+        m for m in mappings
+        if m.get('subfolder_path') and m.get('mapping_status') in ('MAPPED', 'SOURCE_ERROR')
+    ]
+    keep = {m['account_uid'] for m in upserts}
+    delete_uids = [m['account_uid'] for m in mappings if m['account_uid'] not in keep]
+    post_repository.save_folder_mappings_batch(payload.post_type, upserts, delete_uids)
 
     return {"success": True, "data": mappings}
 
@@ -251,126 +276,50 @@ def get_available_gemini_models(payload: Optional[ModelListPayload] = None):
     models = list_available_gemini_models(api_key=key, key_source=key_source)
     return {"success": True, "models": models, "count": len(models)}
 
+class CheckKeysPayload(BaseModel):
+    service: str = "gemini"  # gemini | pixabay
+    api_key_source: Optional[str] = None
+    pixabay_key: Optional[str] = None
+
+
+MAX_KEYS_TO_CHECK = 50
+
+
+@router.post("/keys/check")
+def check_api_keys(payload: CheckKeysPayload):
+    """Kiểm tra từng API key còn sống hay đã chết (trả về key đầy đủ để người dùng biết key nào chết)."""
+    service = (payload.service or "gemini").strip().lower()
+    if service == "pixabay":
+        key = (payload.pixabay_key or "").strip()
+        if not key:
+            raise HTTPException(status_code=400, detail="Chưa nhập Pixabay API Key.")
+        results = [check_pixabay_key(key)]
+    elif service == "gemini":
+        keys = parse_user_gemini_keys(payload.api_key_source)
+        if not keys:
+            raise HTTPException(status_code=400, detail="Không đọc được Gemini API Key nào từ nội dung/file đã chọn.")
+        keys = keys[:MAX_KEYS_TO_CHECK]
+        with ThreadPoolExecutor(max_workers=min(8, len(keys))) as pool:
+            results = list(pool.map(check_gemini_key, keys))
+    else:
+        raise HTTPException(status_code=400, detail="service phải là gemini hoặc pixabay")
+
+    live = sum(1 for r in results if r["status"] in ("LIVE", "LIMITED"))
+    return {
+        "success": True,
+        "service": service,
+        "total": len(results),
+        "live": live,
+        "dead": sum(1 for r in results if r["status"] == "DEAD"),
+        "results": results,
+    }
+
+
 @router.get("/gemini-models")
 def get_available_gemini_models_get(key_source: Optional[str] = Query(None)):
     """Lấy danh sách các model Google Gemini qua GET."""
     models = list_available_gemini_models(key_source=key_source)
     return {"success": True, "models": models, "count": len(models)}
-
-@router.post("/drafts/generate")
-def generate_drafts(payload: GenerateDraftsPayload):
-    # Lấy key từ file hoặc settings
-    keys = []
-    if payload.api_key_source:
-        keys = load_gemini_keys(payload.api_key_source)
-    settings = post_repository.get_post_settings(payload.post_type)
-    if not keys and settings and settings.get('api_key_file_path'):
-        keys = load_gemini_keys(settings['api_key_file_path'])
-    if not keys:
-        keys = load_gemini_keys()
-
-    if not keys:
-        raise HTTPException(status_code=400, detail="Chưa cấu hình Gemini API Key hợp lệ.")
-
-    chosen_model = payload.model or (settings.get('gemini_model') if settings else None) or "gemini-3.8-flash"
-
-    created_drafts = []
-    errors = []
-    image_warnings = []
-    for acc in payload.accounts:
-        uid = str(acc.get('uid', ''))
-        name = str(acc.get('name', ''))
-
-        try:
-            gen_res = generate_status_content(
-                prompt=payload.prompt,
-                api_key=keys[0],
-                model=chosen_model,
-                fallback_keys=keys[1:]
-            )
-            if isinstance(gen_res, tuple):
-                content, img_kw = gen_res
-            else:
-                content, img_kw = gen_res, None
-
-            # Lưu nội dung trước. Tìm ảnh không được làm mất bài.
-            post_repository.delete_drafts_by_account(uid, payload.post_type)
-            post = post_repository.create_post(
-                post_type=payload.post_type,
-                account_uid=uid,
-                account_name=name,
-                content=content,
-                status='DRAFT'
-            )
-
-            img_path = None
-            if img_kw:
-                logger.info(f"Đã lưu nội dung UID {uid}. Tìm ảnh riêng, từ khóa '{img_kw}'.")
-                pool = ThreadPoolExecutor(max_workers=1)
-                try:
-                    fut = pool.submit(
-                        crawl_or_fetch_image,
-                        img_kw,
-                        payload.pixabay_key,
-                        None,
-                        keys,
-                    )
-                    img_path = fut.result(timeout=25)
-                except FuturesTimeout:
-                    img_path = None
-                    logger.warning(f"Tìm ảnh quá 25s cho UID {uid} — giữ nội dung, không ảnh.")
-                except Exception as img_err:
-                    img_path = None
-                    logger.warning(f"Tìm ảnh lỗi UID {uid}: {img_err}")
-                finally:
-                    pool.shutdown(wait=False, cancel_futures=True)
-
-                if img_path:
-                    updated = post_repository.save_or_update_draft(
-                        account_uid=uid,
-                        content=content,
-                        post_type=payload.post_type,
-                        draft_id=post.get("id"),
-                        account_name=name,
-                        status="DRAFT",
-                        image_path=img_path,
-                        image_paths=[img_path],
-                    )
-                    if updated:
-                        post = updated
-                else:
-                    image_warnings.append({
-                        "uid": uid,
-                        "name": name or uid,
-                        "message": f"Không tìm được ảnh cho {name or uid}. Đã thêm nội dung.",
-                    })
-
-            created_drafts.append(post)
-        except Exception as e:
-            msg = str(e)
-            errors.append({"uid": uid, "error": msg})
-            logger.error(f"Lỗi tạo bài nháp cho UID {uid}: {e}")
-
-    if not created_drafts:
-        detail = errors[0]["error"] if errors else "Không tạo được bài viết."
-        # Rút gọn lỗi Gemini cho FE (401 key invalid / 429 / model…)
-        lower = detail.lower()
-        if "401" in detail or "api key not valid" in lower or "unauthenticated" in lower:
-            detail = (
-                "Gemini API Key không hợp lệ hoặc đã hết hạn (HTTP 401). "
-                "Hãy tạo key mới tại Google AI Studio rồi dán/chọn lại."
-            )
-        elif "429" in detail or "resource_exhausted" in lower:
-            detail = "Gemini bị giới hạn tốc độ (HTTP 429). Thử lại sau hoặc đổi API Key."
-        raise HTTPException(status_code=400, detail=detail)
-
-    return {
-        "success": True,
-        "data": created_drafts,
-        "partial_errors": errors or None,
-        "image_warnings": image_warnings or None,
-    }
-
 
 @router.get("/drafts")
 def list_drafts(post_type: str = Query("status")):
@@ -401,6 +350,178 @@ def remove_draft(id: Optional[str] = Query(None), account_uid: Optional[str] = Q
     elif account_uid:
         post_repository.delete_drafts_by_account(account_uid, post_type)
     return {"success": True, "message": "Đã xóa bài nháp thành công."}
+
+
+# ==============================================================================
+# 3b. Ô SOẠN BÀI CHUNG (NHÁP TỰ LƯU) + AI TẠO BÀI CHẠY NGẦM
+# ==============================================================================
+
+POST_TYPE_PATTERN = "^(status|reels|story)$"
+
+
+class ComposeDraftPayload(ComposeContentPayload):
+    post_type: str = Field("status", pattern=POST_TYPE_PATTERN)
+
+
+class ComposeGenerateTarget(BaseModel):
+    uid: str = Field(..., min_length=1, max_length=100)
+    index: int = Field(0, ge=0, lt=MAX_TIME_SLOTS)
+
+
+class ComposeGeneratePayload(BaseModel):
+    post_type: str = Field("status", pattern=POST_TYPE_PATTERN)
+    prompt: str = Field(..., min_length=1, max_length=5000)
+    # Ô soạn chung: số bài thêm vào cuối ô. Dạng "Từng bài": bỏ qua, số bài = số ô trong `targets`
+    count: int = Field(1, ge=1, le=compose_jobs.MAX_GENERATE_COUNT)
+    targets: Optional[List[ComposeGenerateTarget]] = Field(None, max_length=compose_jobs.MAX_GENERATE_COUNT)
+    # Nút "Tạo lại" ở 1 ô: ghi đè nội dung đang có
+    overwrite: bool = False
+    with_images: bool = False
+    api_key_source: Optional[str] = None
+    pixabay_key: Optional[str] = None
+    model: Optional[str] = None
+
+
+def _friendly_gemini_error(message: str) -> str:
+    lower = (message or "").lower()
+    if "401" in message or "api key not valid" in lower or "unauthenticated" in lower:
+        return "Gemini API Key không hợp lệ hoặc đã hết hạn (HTTP 401). Hãy tạo key mới tại Google AI Studio rồi chọn lại."
+    if "429" in message or "resource_exhausted" in lower:
+        return "Gemini bị giới hạn tốc độ (HTTP 429). Thử lại sau hoặc thêm API Key."
+    return message
+
+
+def _resolve_gemini_keys(api_key_source: Optional[str], settings: Optional[Dict[str, Any]]) -> List[str]:
+    keys = parse_user_gemini_keys(api_key_source) if api_key_source else []
+    if not keys and settings:
+        keys = parse_user_gemini_keys(settings.get("gemini_api_keys"))
+    if not keys and settings and settings.get("api_key_file_path"):
+        keys = load_gemini_keys(settings["api_key_file_path"])
+    return keys
+
+
+def _compose_response(post_type: str, draft: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    draft = draft or compose_repository.get_compose_draft(post_type)
+    parsed = parse_compose_text(draft.get("content_text"), draft.get("content_mode"))
+    info = parsed.to_dict()
+    info.pop("posts", None)
+    job = compose_jobs.latest_job(owner_context.get() or "", post_type)
+    return {
+        "success": True,
+        "data": draft,
+        "parsed": info,
+        "generate_job": job.to_dict() if job else None,
+    }
+
+
+def _ensure_draft_unlocked(post_type: str) -> None:
+    job = compose_jobs.active_job(owner_context.get() or "", post_type)
+    if job:
+        raise HTTPException(
+            status_code=409,
+            detail=f"AI đang tạo bài ({job.done + job.failed}/{job.total}). Đợi xong hoặc huỷ rồi mới sửa ô soạn.",
+        )
+
+
+@router.get("/compose/draft", dependencies=[Depends(scoped_owner)])
+def get_compose_draft(post_type: str = Query("status", pattern=POST_TYPE_PATTERN)):
+    """Nháp ô soạn bài + số bài đã nhận + job AI gần nhất (để FE nối lại tiến trình sau khi tải lại trang)."""
+    return _compose_response(post_type)
+
+
+@router.put("/compose/draft", dependencies=[Depends(scoped_owner)])
+def save_compose_draft(payload: ComposeDraftPayload):
+    """Tự lưu nháp ô soạn bài (FE gọi sau khi người dùng ngừng gõ)."""
+    _ensure_draft_unlocked(payload.post_type)
+    draft = compose_repository.save_compose_draft(
+        payload.post_type,
+        content_text=payload.content_text,
+        content_mode=payload.content_mode,
+        image_mode=payload.image_mode,
+        image_paths=payload.image_paths,
+        min_images=payload.min_images,
+        max_images=min(MAX_IMAGES_PER_POST, max(payload.min_images, payload.max_images)),
+        layout=payload.layout,
+        account_posts=payload.account_posts,
+    )
+    return _compose_response(payload.post_type, draft)
+
+
+@router.delete("/compose/draft", dependencies=[Depends(scoped_owner)])
+def clear_compose_draft(
+    post_type: str = Query("status", pattern=POST_TYPE_PATTERN),
+    layout: Optional[str] = Query(None, pattern="^(TEXT|ACCOUNTS)$"),
+):
+    """Nút "Xoá tất cả": xoá nội dung của cách soạn đang xem (không truyền layout = xoá cả hai), giữ lựa chọn chế độ."""
+    _ensure_draft_unlocked(post_type)
+    return _compose_response(post_type, compose_repository.clear_compose_draft(post_type, layout))
+
+
+@router.post("/compose/generate", dependencies=[Depends(scoped_owner)])
+def start_compose_generate(payload: ComposeGeneratePayload):
+    """Bắt đầu job AI tạo `count` bài (kèm ảnh nếu chọn), mỗi bài xong được thêm ngay vào cuối nháp."""
+    settings = post_repository.get_post_settings(payload.post_type) or {}
+    keys = _resolve_gemini_keys(payload.api_key_source, settings)
+    if not keys:
+        raise HTTPException(status_code=400, detail="Chưa cấu hình Gemini API Key hợp lệ.")
+    pixabay_key = (payload.pixabay_key or settings.get("pixabay_api_key") or "").strip() or None
+    model = payload.model or settings.get("gemini_model") or "gemini-3.8-flash"
+    save_dir = str(UPLOADS_DIR / "posts")
+
+    def generate_text(prompt: str, api_key: str, fallback: List[str], model_name: str):
+        try:
+            result = generate_status_content(
+                prompt=prompt, api_key=api_key, model=model_name, fallback_keys=fallback,
+                want_image=False,  # từ khoá ảnh do luồng ảnh tạo riêng, bài viết không cần kèm
+            )
+        except Exception as exc:
+            raise RuntimeError(_friendly_gemini_error(str(exc))) from exc
+        return result if isinstance(result, tuple) else (result, None)
+
+    # Luồng ảnh tách riêng: AI tạo trước từ khoá (1 lượt) → chỉ Pixabay tải ảnh, không gọi Gemini nữa
+    def make_keywords(prompt: str, count: int, gemini_keys: List[str], model_name: str):
+        return generate_image_keywords(prompt, count, gemini_keys, model_name)
+
+    def fetch_image(keyword: str, pixabay: Optional[str], used_ids: set):
+        return fetch_pixabay_image(keyword, pixabay, save_dir, used_ids)
+
+    try:
+        job = compose_jobs.start_generate_job(
+            owner_context.get() or "",
+            payload.post_type,
+            prompt=payload.prompt.strip(),
+            count=payload.count,
+            keys=keys,
+            model=model,
+            with_images=payload.with_images,
+            pixabay_key=pixabay_key,
+            generate_text=generate_text,
+            fetch_image=fetch_image,
+            make_keywords=make_keywords,
+            targets=[(t.uid, t.index) for t in payload.targets] if payload.targets is not None else None,
+            overwrite=payload.overwrite,
+        )
+    except compose_jobs.JobConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"success": True, "job": job.to_dict()}
+
+
+@router.get("/compose/generate/{job_id}", dependencies=[Depends(scoped_owner)])
+def get_compose_generate(job_id: str):
+    job = compose_jobs.get_job(job_id, owner_context.get() or "")
+    if not job:
+        raise HTTPException(status_code=404, detail="Không tìm thấy lượt AI tạo bài (có thể backend đã khởi động lại).")
+    return {"success": True, "job": job.to_dict()}
+
+
+@router.post("/compose/generate/{job_id}/cancel", dependencies=[Depends(scoped_owner)])
+def cancel_compose_generate(job_id: str):
+    job = compose_jobs.cancel_job(job_id, owner_context.get() or "")
+    if not job:
+        raise HTTPException(status_code=404, detail="Không tìm thấy lượt AI tạo bài.")
+    return {"success": True, "job": job.to_dict()}
 
 
 # ==============================================================================
@@ -483,6 +604,8 @@ def crawl_image_for_draft(payload: CrawlImagePayload):
     gemini_keys = []
     if payload.api_key_source:
         gemini_keys = load_gemini_keys(payload.api_key_source)
+    if not gemini_keys and settings:
+        gemini_keys = parse_user_gemini_keys(settings.get("gemini_api_keys"))
     if not gemini_keys:
         if settings and settings.get("api_key_file_path"):
             gemini_keys = load_gemini_keys(settings["api_key_file_path"])
@@ -511,13 +634,19 @@ def crawl_image_for_draft(payload: CrawlImagePayload):
     logger.info(f"Cào ảnh: raw='{raw_query[:80]}' → candidates={candidates}")
 
     save_dir = str(UPLOADS_DIR / "posts")
-    img_path = None
+    want = payload.count
+    paths: List[str] = []
+    seen_ids: set = set()
     used_query = candidates[0]
+    # Từ khoá chính chưa đủ ảnh thì lấy thêm từ các biến thể (không trùng ảnh đã tải)
     for q in candidates:
-        img_path = search_and_download_pixabay_image(q, pixabay_key, save_dir)
-        if img_path:
+        got = search_and_download_pixabay_images(q, pixabay_key, save_dir, want - len(paths), exclude_ids=seen_ids)
+        if got and not paths:
             used_query = q
+        paths.extend(got)
+        if len(paths) >= want:
             break
+    img_path = paths[0] if paths else None
 
     if not img_path:
         raise HTTPException(
@@ -538,11 +667,16 @@ def crawl_image_for_draft(payload: CrawlImagePayload):
             image_paths=[img_path],
         )
 
+    message = f"Đã cào {len(paths)} ảnh Pixabay (từ khóa: '{used_query}')"
+    if len(paths) < want:
+        message += f", Pixabay chỉ có {len(paths)}/{want} ảnh phù hợp"
     return {
         "success": True,
         "image_path": img_path,
+        "image_paths": paths,
+        "requested": want,
         "optimized_keyword": used_query,
-        "message": f"Đã cào 1 ảnh Pixabay (từ khóa: '{used_query}')",
+        "message": message,
     }
 
 
@@ -557,7 +691,13 @@ def start_posting(payload: StartPostPayload):
     1. Tạo session_id trong DB
     2. Commit toàn bộ bài viết (PENDING) vào DB trước
     3. Chỉ sau khi DB đã sẵn sàng mới kích hoạt runner threads
+
+    Status kèm `compose` (ô soạn bài chung) = "Đăng ngay": chia bài/ảnh cho từng nick, không hẹn giờ
+    (hẹn giờ nhiều khung = tạo chiến dịch).
     """
+    if payload.compose is not None:
+        return _start_status_post_now(payload)
+
     # ── Bước 1: Tạo session ──
     session_id = post_repository.create_post_session(payload.post_type)
     logger.info(f"[START] Đã tạo session {session_id}, chuẩn bị insert {len(payload.accounts)} bài vào DB...")
@@ -571,6 +711,7 @@ def start_posting(payload: StartPostPayload):
 
     # ── Bước 2: Insert toàn bộ bài viết vào CSDL TRƯỚC ──
     inserted_count = 0
+    media_check_dup = None  # đọc cài đặt chống trùng 1 lần cho cả lượt (Reels / Story)
     for acc in payload.accounts:
         uid = str(acc.get('uid', ''))
         name = str(acc.get('name', ''))
@@ -606,14 +747,13 @@ def start_posting(payload: StartPostPayload):
                 continue
 
             # Chống trùng lặp (Anti-duplicate): Lọc ra các video chưa từng đăng thành công bởi nick này
-            settings = post_repository.get_post_settings(payload.post_type) or {}
-            check_dup = settings.get('check_duplicate', True)
+            if media_check_dup is None:
+                media_settings = post_repository.get_post_settings(payload.post_type) or {}
+                media_check_dup = media_settings.get('check_duplicate', True)
+            check_dup = media_check_dup
+            posted = post_repository.get_posted_media_hashes(uid) if check_dup else set()
 
-            unposted_clips = []
-            for c in clips:
-                h = c.get('hash')
-                if not check_dup or not (h and post_repository.check_media_hash_exists(uid, h)):
-                    unposted_clips.append(c)
+            unposted_clips = [c for c in clips if not (check_dup and c.get('hash') and c['hash'] in posted)]
 
             # Nếu tất cả đã đăng và không bật check_duplicate thì lấy toàn bộ
             target_clips = unposted_clips if unposted_clips else (clips if not check_dup else [])
@@ -718,6 +858,34 @@ def start_posting(payload: StartPostPayload):
     return {"success": True, "session_id": session_id, "inserted_count": inserted_count}
 
 
+def _start_status_post_now(payload: StartPostPayload) -> Dict[str, Any]:
+    if payload.post_type != "status":
+        raise HTTPException(status_code=400, detail="Ô soạn bài chung hiện chỉ dùng cho Status.")
+    if payload.schedule_enabled:
+        raise HTTPException(status_code=400, detail="Đăng hẹn giờ hãy dùng \"Tạo chiến dịch\". \"Đăng ngay\" không nhận giờ hẹn.")
+    compose = payload.compose
+    try:
+        return post_now_service.start_status_post_now(
+            runner,
+            payload.accounts,
+            post_now_service.ComposeInput(
+                content_text=compose.content_text,
+                content_mode=compose.content_mode,
+                image_mode=compose.image_mode,
+                image_paths=compose.image_paths,
+                min_images=compose.min_images,
+                max_images=compose.max_images,
+                layout=compose.layout,
+                account_posts=compose.account_posts,
+            ),
+            thread_count=payload.thread_count or 1,
+            min_delay=payload.min_delay if payload.min_delay is not None else 600,
+            max_delay=payload.max_delay if payload.max_delay is not None else 900,
+        )
+    except post_now_service.PostNowError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message)
+
+
 @router.post("/pause")
 def pause_posting():
     runner.pause_session()
@@ -738,6 +906,9 @@ def stop_posting():
 
 @router.post("/reset")
 def reset_posting():
+    # Không xoá phiên đang chạy (vd: khung chiến dịch) — bộ lập lịch dựa vào phiên này để chốt kết quả
+    if runner.is_busy():
+        raise HTTPException(status_code=409, detail="Phiên đăng bài đang chạy. Dừng phiên trước khi soạn bài mới.")
     runner.reset_session()
     return {"success": True, "message": "Đã reset phiên đăng bài để soạn bài mới."}
 
@@ -745,6 +916,7 @@ def reset_posting():
 @router.get("/status")
 def get_posting_status():
     status = runner.get_status()
+    status["campaign"] = post_now_service.campaign_of_session(status.get("session_id"))
     return {"success": True, "data": status}
 
 
@@ -785,7 +957,9 @@ def get_history(
     date: Optional[str] = Query(None),
     account_uid: Optional[str] = Query(None),
     limit: int = Query(50),
-    offset: int = Query(0)
+    offset: int = Query(0),
+    campaign_id: Optional[UUID] = Query(None),
+    slot_id: Optional[UUID] = Query(None),
 ):
     rows, total = post_repository.get_post_history(
         _history_owner(),
@@ -796,7 +970,9 @@ def get_history(
         date=date,
         account_uid=account_uid,
         limit=limit,
-        offset=offset
+        offset=offset,
+        campaign_id=str(campaign_id) if campaign_id else None,
+        slot_id=str(slot_id) if slot_id else None,
     )
     return {"success": True, "data": rows, "total": total}
 
@@ -946,3 +1122,10 @@ async def pick_folder():
     selected_path = await loop.run_in_executor(None, _native_folder_dialog)
     return {"success": bool(selected_path), "path": selected_path or ""}
 
+
+# ==============================================================================
+# CHIẾN DỊCH ĐĂNG BÀI NHIỀU KHUNG GIỜ (/api/post/campaigns, /api/post/compose/check)
+# ==============================================================================
+from modules.module_03_acc_farm.campaign_routes import router as _campaign_router  # noqa: E402
+
+router.include_router(_campaign_router)

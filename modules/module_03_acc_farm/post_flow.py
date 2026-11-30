@@ -17,6 +17,7 @@ import hmac
 import hashlib
 import struct
 import threading
+import unicodedata
 from urllib.parse import urlparse, parse_qs, urlencode
 from typing import Optional, Any, List, Callable, NamedTuple
 import json
@@ -5621,6 +5622,40 @@ def _snapshot_profile_reel_ids(driver, uid: Optional[str] = None) -> list:
         return []
 
 
+def _reels_tab_url(uid: Optional[str]) -> str:
+    uid_s = str(uid or "").strip().lstrip("/")
+    return f"https://www.facebook.com/{uid_s}/reels" if uid_s else "https://www.facebook.com/me/reels"
+
+
+def _wait_profile_reel_ids(driver, uid: Optional[str] = None, timeout: float = 8.0) -> list:
+    """Đọc ID Reels trên tab Reels profile, chờ lưới tải xong (ID không đổi 2 lần đọc liên tiếp)."""
+    time.sleep(2.0)
+    deadline = time.time() + timeout
+    last: list = []
+    while time.time() < deadline:
+        ids = _snapshot_profile_reel_ids(driver, uid)
+        if ids and ids == last:
+            return ids
+        last = ids
+        time.sleep(1.0)
+    return last
+
+
+def _reel_caption_hint(caption: Optional[str], max_len: int = 30) -> str:
+    """Đoạn caption để dò trên trang: chuẩn NFC, bỏ emoji / ký hiệu (FB vẽ emoji bằng ảnh nên innerText không có),
+    bỏ hashtag nếu phần chữ còn lại đủ dài."""
+    text = unicodedata.normalize("NFC", caption or "")
+
+    def clean(s: str, keep: str) -> str:
+        s = "".join(ch if (ch.isalnum() or ch.isspace() or ch in keep) else " " for ch in s)
+        return re.sub(r"\s+", " ", s).strip()
+
+    hint = clean(re.sub(r"#\S+", " ", text), ".,!?'-:;()")
+    if len(hint) < 4:
+        hint = clean(text, ".,!?'-:;()#")
+    return hint[:max_len].strip()
+
+
 def focus_chrome_for_clipboard(driver, log_fn=None) -> None:
     """
     Copy link của Facebook chỉ ghi clipboard khi cửa sổ Chrome đang được focus.
@@ -5826,7 +5861,109 @@ def _parse_reel_share_text(text: Optional[str]) -> tuple:
     return None, None
 
 
+def _verify_reel_caption(driver, rid: str, hint: str, log_fn, timeout: float = 10.0) -> bool:
+    """Mở /reel/{rid} và xem caption vừa đăng có trên trang không."""
+    needle = (hint or "").lower()
+    try:
+        driver.get(_canonical_reel_url(rid))
+    except Exception as e:
+        log_fn(f"Không mở được reel {rid} để đối chiếu: {e}")
+        return False
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        time.sleep(1.5)
+        try:
+            text = driver.execute_script(
+                "return ((document.body && document.body.innerText) || '')"
+                ".normalize('NFC').replace(/\\s+/g, ' ').toLowerCase();"
+            ) or ""
+        except Exception:
+            text = ""
+        if needle and needle in text:
+            return True
+    return False
+
+
+def _find_new_reel_on_reels_tab(driver, uid, known: set, draft_id: str, hint: str, log_fn, rounds: int = 5):
+    """Dự phòng: tab Reels profile (cùng trang đã snapshot trước khi đăng) → reel mới nhất KHÔNG có trong snapshot,
+    đứng trước mọi reel cũ; đối chiếu caption trên trang reel trước khi nhận. FB xử lý video lâu → tải lại vài lần."""
+    url = _reels_tab_url(uid)
+    log_fn(f"Dự phòng: tìm reel mới trên tab Reels profile {url} (đã biết {len(known)} reel cũ)...")
+    checked = set()
+    for r in range(rounds):
+        try:
+            if r == 0:
+                driver.get(url)
+            else:
+                time.sleep(4.0)
+                driver.refresh()
+        except Exception as e:
+            log_fn(f"Không mở được tab Reels: {e}")
+            return None
+        ids = _wait_profile_reel_ids(driver, uid, timeout=6.0)
+        first_old = next((i for i, rid in enumerate(ids) if rid in known), len(ids))
+        fresh = [rid for rid in ids[:first_old] if rid != draft_id and rid not in checked]
+        log_fn(f"Tab Reels lần {r + 1}/{rounds}: {len(ids)} reel, mới={fresh[:3]}")
+        if not fresh:
+            continue
+        rid = fresh[0]
+        checked.add(rid)
+        if len(hint) >= 4:
+            if _verify_reel_caption(driver, rid, hint, log_fn):
+                log_fn(f"Reel {rid} khớp caption {hint!r}.")
+                return rid
+            log_fn(f"Reel {rid} không thấy caption {hint!r} — bỏ.")
+            try:
+                driver.get(url)
+            except Exception:
+                return None
+            continue
+        if known:
+            # Caption quá ngắn để đối chiếu: chỉ nhận khi đã có snapshot và reel mới đứng đầu lưới
+            if ids and ids[0] == rid:
+                return rid
+        else:
+            log_fn("Không có snapshot reel cũ và caption quá ngắn — không đoán link.")
+            return None
+    return None
+
+
 def extract_reels_post_url(
+    driver,
+    uid: Optional[str] = None,
+    log_cb: Optional[Any] = None,
+    known_reel_ids: Optional[Any] = None,
+    caption: Optional[str] = None,
+    upload_video_id: Optional[str] = None,
+    draft_reel_id: Optional[str] = None,
+) -> Optional[str]:
+    """Link clip vừa đăng. Cách chính (URL / thông báo / profile / Share) không ra thì dò tab Reels profile."""
+    def _log(m):
+        if log_cb:
+            log_cb(m)
+        logger.info(m)
+
+    url = _extract_reels_post_url_primary(
+        driver, uid=uid, log_cb=log_cb, known_reel_ids=known_reel_ids, caption=caption,
+        upload_video_id=upload_video_id, draft_reel_id=draft_reel_id,
+    )
+    if url:
+        return url
+    try:
+        known = {str(x) for x in (known_reel_ids or []) if x}
+        draft_id = str(draft_reel_id).strip() if draft_reel_id else ""
+        rid = _find_new_reel_on_reels_tab(driver, uid, known, draft_id, _reel_caption_hint(caption), _log)
+        if rid:
+            url = _canonical_reel_url(rid)
+            _log(f"Lấy được URL Reels (tab Reels profile): {url}")
+            return url
+        _log("Tab Reels profile cũng chưa thấy reel vừa đăng.")
+    except Exception as e:
+        _log(f"Dò tab Reels lỗi (không fail bài đăng): {e}")
+    return None
+
+
+def _extract_reels_post_url_primary(
     driver,
     uid: Optional[str] = None,
     log_cb: Optional[Any] = None,
@@ -5871,9 +6008,7 @@ def extract_reels_post_url(
             _log(f"Đối chiếu: link khớp video_id upload={upload_id}.")
         return url
 
-    hint = re.sub(r"\s+", " ", (caption or "").strip())
-    if len(hint) > 40:
-        hint = hint[:40]
+    hint = _reel_caption_hint(caption)
 
     js_find_notif_reel = """
         const ids = [];
@@ -5895,9 +6030,9 @@ def extract_reels_post_url(
     """
 
     js_mark_share = r"""
-        const hint = (arguments[0] || "").replace(/\s+/g, " ").trim().toLowerCase();
+        const hint = (arguments[0] || "").normalize("NFC").replace(/\s+/g, " ").trim().toLowerCase();
         const hintSlice = hint ? hint.slice(0, Math.min(40, hint.length)) : "";
-        const readText = (el) => ((el && (el.innerText || el.textContent)) || "").replace(/\s+/g, " ").trim();
+        const readText = (el) => ((el && (el.innerText || el.textContent)) || "").normalize("NFC").replace(/\s+/g, " ").trim();
         const isVisible = (el) => {
             if (!el) return false;
             const r = el.getBoundingClientRect();
@@ -6228,7 +6363,15 @@ def extract_reels_post_url(
                 const preview = ((card.innerText || "") + "").replace(/\s+/g, " ").trim().slice(0, 100);
                 return { found: !!rid, rid, href: href.slice(0, 160), cards: cards.length, preview };
             """
-            for attempt in range(8):
+            profile_rounds, per_round = 3, 8
+            for attempt in range(profile_rounds * per_round):
+                if attempt and attempt % per_round == 0:
+                    _log(f"Profile chưa có reel mới — tải lại trang (lượt {attempt // per_round + 1}/{profile_rounds})...")
+                    try:
+                        driver.refresh()
+                    except Exception:
+                        break
+                    time.sleep(2.5)
                 time.sleep(1.2)
                 try:
                     top = driver.execute_script(js_first_post) or {}
@@ -6237,11 +6380,11 @@ def extract_reels_post_url(
                     break
                 rid = str(top.get("rid") or "")
                 fresh = bool(rid) and rid not in known and rid != draft_id
-                if attempt == 0 or fresh:
+                if attempt % per_round == 0 or fresh:
                     _log(
                         f"Profile bài đầu rid={rid or '-'} mới={fresh} "
                         f"cards={top.get('cards')} preview={(top.get('preview') or '')[:70]!r} "
-                        f"(lần {attempt + 1}/8)"
+                        f"(lần {attempt + 1}/{profile_rounds * per_round})"
                     )
                 if fresh:
                     hit = _accept(rid, "profile bài đầu")
@@ -7535,8 +7678,7 @@ def publish_reels_post(
         )
         log("Snapshot ID Reels hiện có trên profile (tránh gán nhầm link)...")
         driver.get(snap_url)
-        time.sleep(3.0)
-        known_reel_ids = _snapshot_profile_reel_ids(driver, uid)
+        known_reel_ids = _wait_profile_reel_ids(driver, uid)
         log(f"Đã ghi nhận {len(known_reel_ids)} Reels cũ trên profile.")
     except Exception as e:
         logger.debug(f"Snapshot reel IDs bỏ qua: {e}")
@@ -8366,10 +8508,13 @@ def publish_reels_post(
 
     _mark("REELS_WAIT_CONFIRM", "Chờ Facebook xác nhận Reels (không bấm Đăng lại khi resume)...")
     log("Chờ Facebook hoàn tất tải lên Reels...")
+    def _reel_url_changed(d) -> bool:
+        rid = _reel_id_from_url(getattr(d, "current_url", "") or "")
+        return bool(rid) and rid != draft_reel_id
+
     reels_ok = wait_until(
         driver,
-        lambda d: (not _is_reels_uploading_or_creating(d))
-        or bool(_reel_id_from_url(getattr(d, "current_url", "") or "")),
+        lambda d: (not _is_reels_uploading_or_creating(d)) or _reel_url_changed(d),
         timeout=120,
         check_pause=check_pause,
         log_cb=log,
@@ -8377,7 +8522,13 @@ def publish_reels_post(
     )
     if not reels_ok:
         check_account_health(driver)
-        raise PublishUnconfirmed("Quá thời gian chờ đăng Reels, không thể xác nhận bài đã lên.")
+        if not draft_reel_id:
+            raise PublishUnconfirmed("Quá thời gian chờ đăng Reels, không thể xác nhận bài đã lên.")
+        # Trang soạn /reel/{id} vẫn mở sau 120s — đã bấm Post (trước đây bước chờ này qua ngay), lấy link tiếp
+        log("Sau 120s trang soạn Reels vẫn mở — đã bấm Đăng, tiếp tục lấy link.")
+    else:
+        # Cho FB vài giây ghi nhận bài trước khi rời trang
+        time.sleep(3.0)
     log("Reels đã được đăng lên thành công!")
 
     check_account_health(driver)

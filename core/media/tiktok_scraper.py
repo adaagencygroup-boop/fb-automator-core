@@ -1,4 +1,5 @@
 import os
+import struct
 import re
 import time
 import tempfile
@@ -100,6 +101,65 @@ def fetch_tiktok_user_videos(
     match_keywords=match_keywords,
     stop_check=stop_check,
   )
+# Facebook Reels: video tối đa 3 phút → không tải video TikTok dài hơn (Module 3 + Module 5)
+TIKTOK_MAX_VIDEO_SECONDS = 180
+
+
+def mp4_duration_seconds(path: str) -> Optional[float]:
+    """Đọc độ dài video từ hộp moov/mvhd của file MP4 (không cần ffmpeg). Không đọc được → None."""
+    try:
+        with open(path, "rb") as f:
+            size = os.path.getsize(path)
+
+            def boxes(start: int, end: int):
+                pos = start
+                while pos + 8 <= end:
+                    f.seek(pos)
+                    head = f.read(8)
+                    if len(head) < 8:
+                        return
+                    box_size = struct.unpack(">I", head[:4])[0]
+                    kind = head[4:8]
+                    header = 8
+                    if box_size == 1:
+                        box_size = struct.unpack(">Q", f.read(8))[0]
+                        header = 16
+                    elif box_size == 0:
+                        box_size = end - pos
+                    if box_size < header:
+                        return
+                    yield kind, pos + header, pos + box_size
+                    pos += box_size
+
+            for kind, body, end in boxes(0, size):
+                if kind != b"moov":
+                    continue
+                for sub, sub_body, _ in boxes(body, end):
+                    if sub != b"mvhd":
+                        continue
+                    f.seek(sub_body)
+                    version = f.read(1)[0]
+                    f.read(3)
+                    if version == 1:
+                        f.read(16)
+                        timescale, duration = struct.unpack(">IQ", f.read(12))
+                    else:
+                        f.read(8)
+                        timescale, duration = struct.unpack(">II", f.read(8))
+                    return duration / timescale if timescale else None
+    except Exception:
+        return None
+    return None
+
+
+def video_too_long(duration: object, max_seconds: int = TIKTOK_MAX_VIDEO_SECONDS) -> bool:
+    """Độ dài (giây) đã biết và vượt giới hạn. Không biết độ dài → False (đo lại sau khi tải)."""
+    try:
+        return bool(duration) and float(duration) > max_seconds
+    except (TypeError, ValueError):
+        return False
+
+
 def search_tiktok_videos(
   keywords: str,
   cursor: int = 0,
@@ -107,13 +167,18 @@ def search_tiktok_videos(
   driver=None,
   exclude_ids: Optional[Iterable[str]] = None,
   stop_check: Optional[Callable[[], bool]] = None,
+  max_scrolls: int = 12,
+  max_duration: Optional[int] = None,
 ) -> Dict[str, Any]:
+  """max_duration (giây): bỏ video biết độ dài vượt giới hạn ngay lúc tìm (None = không giới hạn)."""
   browser_vids = search_tiktok_via_browser(
     keywords,
     count=count,
     driver=driver,
     exclude_ids=exclude_ids,
     stop_check=stop_check,
+    max_scrolls=max_scrolls,
+    max_duration=max_duration,
   )
   if browser_vids:
     return {"code": 0, "msg": "success", "data": {"videos": browser_vids}}

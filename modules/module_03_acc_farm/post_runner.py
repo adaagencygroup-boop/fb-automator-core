@@ -151,6 +151,8 @@ class PostLoginFailed(RuntimeError):
 
 # Lý do từ check_account_health cho thấy acc thật sự bị khóa/checkpoint (không đăng nhập lại được)
 _REAL_DEAD_HINTS = ("khóa", "checkpoint", "xác minh", "vô hiệu")
+# Nick đang bận ở module khác (giữ khoá profile): chờ tối đa bấy nhiêu giây rồi báo lỗi bài đó
+PROFILE_BUSY_WAIT_SECONDS = 180
 
 
 def classify_error(exc: Exception) -> tuple[str, str]:
@@ -207,6 +209,8 @@ class PostRunner:
         self._paused_seconds: float = 0.0
         self._logs: List[Dict[str, Any]] = []
         self._log_listeners: List[Callable[[Dict[str, Any]], None]] = []
+        # Khoảng nghỉ giữa 2 bài của phiên hiện tại (để ước tính giờ xong)
+        self._delay_range: Tuple[int, int] = (600, 900)
 
     def _pause_clock_reset(self) -> None:
         self._paused_at = None
@@ -646,6 +650,46 @@ class PostRunner:
                 "recent_logs": list(self._logs[-50:])
             }
 
+    # Thời gian ước tính cho 1 bài (mở Chrome, đăng nhập, đăng) — chưa tính thời gian nghỉ giữa 2 bài
+    ESTIMATED_SECONDS_PER_POST = 120
+
+    def is_busy(self) -> bool:
+        """Có phiên đang chạy / đang chờ giờ hẹn (chưa dừng, chưa xong hết luồng)."""
+        with self._lock:
+            return (
+                self._active_session_id is not None
+                and not self._stop_event.is_set()
+                and self._finished_thread_count < self._total_thread_count
+            )
+
+    def is_paused(self) -> bool:
+        """Phiên đang bị tạm dừng (nút Tạm dừng hoặc chiến dịch tạm dừng giữa chừng)."""
+        return not self._pause_event.is_set()
+
+    def active_session_id(self) -> Optional[str]:
+        with self._lock:
+            return self._active_session_id
+
+    def estimate_remaining_seconds(self) -> Optional[int]:
+        """Ước tính số giây còn lại của phiên đang chạy (bài chờ + đang chạy, chia theo số luồng)."""
+        with self._lock:
+            sid = self._active_session_id
+            threads = max(1, self._total_thread_count)
+            running = int(self._metrics.get("running") or 0)
+            lo, hi = self._delay_range
+        if not sid:
+            return None
+        try:
+            pending = int(post_repository.count_pending_posts(sid))
+        except Exception:
+            return None
+        remaining = pending + min(running, threads)
+        if remaining <= 0:
+            return 0
+        rounds = -(-remaining // threads)
+        per_post = self.ESTIMATED_SECONDS_PER_POST + (min(lo, hi) + max(lo, hi)) / 2
+        return int(rounds * per_post)
+
     def start_session(
         self,
         post_type: str,
@@ -757,6 +801,7 @@ class PostRunner:
             self._progress_order.clear()
             self._finished_thread_count = 0
             self._total_thread_count = max(1, thread_count)
+            self._delay_range = (int(min_delay or 0), int(max_delay or 0))
             self._schedule_enabled = is_scheduled and (delay_seconds > 0)
             self._scheduled_time_str = schedule_time if self._schedule_enabled else None
 
@@ -1069,12 +1114,48 @@ class PostRunner:
         driver = None
         held_uid = None
         held_owner = None
+        # Khoá profile dùng chung mọi module (Quét page, Nuôi nick, Đăng nhập...): mở Chrome cho nick khi
+        # module khác đang chạy nick đó thì open_browser sẽ ĐÓNG Chrome của module kia → giữ khoá suốt lúc dùng.
+        held_lock = None
+
+        def _release_profile_lock():
+            nonlocal held_lock
+            if held_lock is not None:
+                try:
+                    held_lock.release()
+                except RuntimeError:
+                    pass
+                held_lock = None
+
+        def _acquire_profile_lock(uid_: str, owner_: Any, on_progress_) -> None:
+            nonlocal held_lock
+            from core.browser import get_profile_lock
+
+            lock = get_profile_lock(uid_, owner=owner_)
+            deadline = time.time() + PROFILE_BUSY_WAIT_SECONDS
+            announced = False
+            while not lock.acquire(timeout=2):
+                if self._stop_event.is_set():
+                    raise RuntimeError("Đã dừng khi đang chờ nick rảnh.")
+                if not announced:
+                    on_progress_(
+                        "Nick đang được dùng ở tác vụ khác (Quét page / Nuôi nick / Đăng nhập...) — "
+                        f"chờ tối đa {PROFILE_BUSY_WAIT_SECONDS // 60} phút..."
+                    )
+                    announced = True
+                if time.time() >= deadline:
+                    raise RuntimeError(
+                        "Nick đang được dùng ở tác vụ khác (Quét page / Nuôi nick / Đăng nhập...) nên không mở "
+                        "Chrome để tránh tắt tác vụ đó. Chạy lại sau khi tác vụ kia xong."
+                    )
+            held_lock = lock
 
         def _close_held_driver(reason: str = ""):
             nonlocal driver, held_uid, held_owner
             if not driver:
                 held_uid = None
                 held_owner = None
+                _release_profile_lock()
                 return
             close_uid = held_uid
             close_owner = held_owner
@@ -1103,6 +1184,7 @@ class PostRunner:
             driver = None
             held_uid = None
             held_owner = None
+            _release_profile_lock()
 
         try:
             # Chờ đến giờ hẹn (nếu phiên có thiết lập hẹn giờ)
@@ -1290,6 +1372,8 @@ class PostRunner:
                     import modules.module_03_acc_farm.post_flow as _post_flow_mod
 
                     if not reuse_browser:
+                        _release_profile_lock()
+                        _acquire_profile_lock(uid, owner, on_progress)
                         # Thread-01 → slot 0, Thread-02 → slot 1: lệch giờ + tách màn (đôi màn không focus war)
                         try:
                             window_slot = max(0, int(str(thread_name).split("-")[-1]) - 1)
@@ -1671,6 +1755,7 @@ class PostRunner:
                             held_uid = None
                             held_owner = None
                             self._active_drivers.pop(thread_name, None)
+                            _release_profile_lock()
 
                     post_logs.append(
                         {

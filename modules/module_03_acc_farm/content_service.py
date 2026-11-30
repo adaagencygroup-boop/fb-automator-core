@@ -9,14 +9,20 @@ Bao gồm:
 import os
 import hashlib
 import logging
+import threading
 import random
 import urllib.request
 import urllib.parse
 import json
+import time
 from config.constants import UPLOADS_DIR
 from typing import List, Dict, Any, Optional, Tuple, Set
 
 logger = logging.getLogger(__name__)
+
+GEMINI_TEXT_TIMEOUT = 25  # giây / lượt gọi viết bài; model treo thì sớm chuyển key/model khác
+GEMINI_RETRY_WAIT = 5  # giây nghỉ trước khi thử lại khi mọi key/model đều 429/503
+MAX_IMAGE_KEYWORDS = 30
 
 # ==============================================================================
 # 1. GEMINI AI GENERATOR
@@ -192,15 +198,95 @@ def list_available_gemini_models(api_key: Optional[str] = None, key_source: Opti
     return []
 
 
+def parse_user_gemini_keys(key_source: Optional[str]) -> List[str]:
+    """Chỉ đọc key người dùng nhập/chọn — KHÔNG fallback sang keys.txt trên máy (dùng cho kiểm tra key)."""
+    clean = (key_source or "").strip()
+    if not clean:
+        return []
+    keys: List[str] = []
+    if _looks_like_key_file_path(clean):
+        for path in (clean, os.path.join(os.getcwd(), clean)):
+            keys = _read_keys_from_file(path)
+            if keys:
+                break
+    if not keys:
+        keys = _parse_keys_from_text(clean)
+    return list(dict.fromkeys(keys))
+
+
+def check_gemini_key(key: str) -> Dict[str, str]:
+    """Gọi endpoint liệt kê model (không tốn quota sinh nội dung) để biết key còn sống hay đã chết."""
+    import requests
+    result = {"key": (key or "").strip(), "service": "gemini"}
+    try:
+        resp = requests.get(
+            "https://generativelanguage.googleapis.com/v1beta/models",
+            params={"key": key, "pageSize": 1},
+            timeout=10,
+        )
+    except Exception as e:
+        logger.warning(f"Kiểm tra Gemini key lỗi mạng: {e}")
+        return {**result, "status": "UNKNOWN", "message": "Không kết nối được tới Google, thử lại sau."}
+
+    if resp.status_code == 200:
+        return {**result, "status": "LIVE", "message": "Key còn sống"}
+    if resp.status_code == 429:
+        return {**result, "status": "LIMITED", "message": "Key sống nhưng đang bị giới hạn tốc độ / hết quota tạm thời (429)."}
+
+    detail = ""
+    try:
+        detail = str((resp.json().get("error") or {}).get("message") or "")
+    except Exception:
+        detail = resp.text[:200]
+    lower = detail.lower()
+    if resp.status_code in (400, 401, 403):
+        if "expired" in lower:
+            msg = "Key đã hết hạn."
+        elif "leaked" in lower:
+            msg = "Key bị Google khóa do bị lộ."
+        elif "not valid" in lower or "invalid" in lower or resp.status_code == 401:
+            msg = "Key không hợp lệ."
+        elif "has not been used" in lower or "disabled" in lower:
+            msg = "Project của key chưa bật Generative Language API."
+        else:
+            msg = detail or f"Key bị từ chối (HTTP {resp.status_code})."
+        return {**result, "status": "DEAD", "message": msg}
+    return {**result, "status": "UNKNOWN", "message": detail or f"Google trả về HTTP {resp.status_code}."}
+
+
+def check_pixabay_key(key: str) -> Dict[str, str]:
+    import requests
+    result = {"key": (key or "").strip(), "service": "pixabay"}
+    try:
+        resp = requests.get(
+            "https://pixabay.com/api/",
+            params={"key": key, "q": "nature", "per_page": 3},
+            headers={"User-Agent": "Mozilla/5.0"},
+            timeout=10,
+        )
+    except Exception as e:
+        logger.warning(f"Kiểm tra Pixabay key lỗi mạng: {e}")
+        return {**result, "status": "UNKNOWN", "message": "Không kết nối được tới Pixabay, thử lại sau."}
+    if resp.status_code == 200:
+        return {**result, "status": "LIVE", "message": "Key còn sống"}
+    if resp.status_code == 429:
+        return {**result, "status": "LIMITED", "message": "Key sống nhưng đang vượt giới hạn request (429)."}
+    if resp.status_code in (400, 401, 403):
+        return {**result, "status": "DEAD", "message": "Key không hợp lệ hoặc đã bị thu hồi."}
+    return {**result, "status": "UNKNOWN", "message": f"Pixabay trả về HTTP {resp.status_code}."}
+
+
 def generate_status_content(
     prompt: str,
     api_key: Optional[str] = None,
     model: str = "gemini-3.8-flash",
     fallback_keys: Optional[List[str]] = None,
-    key_source: Optional[str] = None
+    key_source: Optional[str] = None,
+    want_image: bool = False,
 ) -> Tuple[str, Optional[str]]:
     """
     Gọi Gemini REST API trực tiếp không phụ thuộc thư viện nặng.
+    want_image=True: người dùng đã bật cào ảnh → luôn yêu cầu từ khoá ảnh (không để AI tự đoán có cần ảnh hay không).
     Tự động xoay vòng fallback key nếu key chính dính lỗi 429 Rate Limit.
     Khắc phục triệt để hiện tượng bài viết bị ngắt cụt giữa chừng do Gemini 2.5 tiêu hao token vào Thinking.
     """
@@ -215,6 +301,21 @@ def generate_status_content(
     if not all_keys:
         raise ValueError("Không có Gemini API Key hợp lệ.")
 
+    image_rules = (
+        "QUY TẮC VỀ HÌNH ẢNH MINH HỌA (RẤT QUAN TRỌNG):\n"
+        "- Hãy phân tích prompt của người dùng xem có yêu cầu hoặc ngụ ý cần hình ảnh minh họa hay không (ví dụ: prompt có chứa 'kèm ảnh', 'có hình', 'tìm ảnh', 'cào ảnh', 'ảnh minh họa', hoặc chủ đề yêu cầu ảnh).\n"
+        "- Nếu prompt KHÔNG yêu cầu ảnh hoặc không cần ảnh: Hãy ghi [IMAGE_KEYWORD: NONE] ở dòng cuối cùng.\n"
+        "- Nếu prompt CÓ yêu cầu hoặc cần ảnh: Hãy ghi [IMAGE_KEYWORD: <2-4 từ khóa tiếng Anh miêu tả hình ảnh phù hợp>] ở dòng cuối cùng (ví dụ: [IMAGE_KEYWORD: coffee shop chill], [IMAGE_KEYWORD: dalat travel], [IMAGE_KEYWORD: vietnam economy]).\n\n"
+    )
+    if want_image:
+        image_rules = (
+            "QUY TẮC VỀ HÌNH ẢNH MINH HỌA (BẮT BUỘC):\n"
+            "- Bài viết này LUÔN đi kèm 1 ảnh minh họa lấy từ kho ảnh Pixabay.\n"
+            "- Dòng cuối cùng PHẢI là [IMAGE_KEYWORD: <2-4 từ khóa tiếng Anh miêu tả cảnh/vật trong ảnh hợp với nội dung bài>] "
+            "(ví dụ: [IMAGE_KEYWORD: coffee shop chill], [IMAGE_KEYWORD: dalat travel], [IMAGE_KEYWORD: family dinner]). "
+            "Không bao giờ ghi NONE.\n\n"
+        )
+
     system_instruction = (
         "Bạn là một người dùng thật trên Facebook đang đăng status chia sẻ lên trang cá nhân. "
         "Hãy viết bằng tiếng Việt tự nhiên, đời thường, cuốn hút, chèn icon cảm xúc phù hợp và kèm 3-5 hashtag ở cuối.\n"
@@ -222,10 +323,7 @@ def generate_status_content(
         "- BÀI VIẾT PHẢI HOÀN CHỈNH TỪ ĐẦU ĐẾN CUỐI, TUYỆT ĐỐI KHÔNG ĐƯỢC CẮT NGANG HAY BỎ DỞ CÂU GIỮA CHỪNG.\n"
         "- Kết thúc bài viết bằng dấu câu trọn vẹn, icon và hashtag đầy đủ.\n"
         "- Tuyệt đối KHÔNG tự bịa tên mã nick/profile ảo (như Profile FB, bot, UID), không xưng danh tên máy móc.\n\n"
-        "QUY TẮC VỀ HÌNH ẢNH MINH HỌA (RẤT QUAN TRỌNG):\n"
-        "- Hãy phân tích prompt của người dùng xem có yêu cầu hoặc ngụ ý cần hình ảnh minh họa hay không (ví dụ: prompt có chứa 'kèm ảnh', 'có hình', 'tìm ảnh', 'cào ảnh', 'ảnh minh họa', hoặc chủ đề yêu cầu ảnh).\n"
-        "- Nếu prompt KHÔNG yêu cầu ảnh hoặc không cần ảnh: Hãy ghi [IMAGE_KEYWORD: NONE] ở dòng cuối cùng.\n"
-        "- Nếu prompt CÓ yêu cầu hoặc cần ảnh: Hãy ghi [IMAGE_KEYWORD: <2-4 từ khóa tiếng Anh miêu tả hình ảnh phù hợp>] ở dòng cuối cùng (ví dụ: [IMAGE_KEYWORD: coffee shop chill], [IMAGE_KEYWORD: dalat travel], [IMAGE_KEYWORD: vietnam economy]).\n\n"
+        + image_rules +
         "Chỉ trả về trực tiếp nội dung bài viết và dòng [IMAGE_KEYWORD: ...] ở cuối, không kèm lời chào mở đầu hay ghi chú nào khác của AI."
     )
 
@@ -240,7 +338,10 @@ def generate_status_content(
         fallbacks = ["gemini-flash-lite-latest", "gemini-2.5-flash-lite", "gemini-3.8-flash", "gemini-flash-latest"]
     else:
         # Ưu tiên model còn mở cho user mới; tránh 2.5-flash (thường 404)
-        fallbacks = ["gemini-flash-latest", "gemini-3.8-flash", "gemini-3-flash-preview", "gemini-2.5-flash"]
+        fallbacks = [
+            "gemini-flash-latest", "gemini-3.8-flash", "gemini-3-flash-preview", "gemini-2.5-flash",
+            "gemini-flash-lite-latest",
+        ]
 
     for fb in fallbacks:
         if fb not in candidate_models:
@@ -249,73 +350,88 @@ def generate_status_content(
     import re
     last_error = None
 
-    for key in all_keys:
-        for endpoint_model in candidate_models:
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{endpoint_model}:generateContent?key={key}"
-
-            # Thử gọi với thinkingBudget: 0 trước để tránh Gemini 2.5 nuốt trọn token vào thinking
-            configs_to_try = [
-                {"temperature": 0.85, "maxOutputTokens": 2500, "thinkingConfig": {"thinkingBudget": 0}},
-                {"temperature": 0.85, "maxOutputTokens": 3000}
-            ]
-
-            for gen_config in configs_to_try:
-                payload = {
-                    "contents": [
-                        {
-                            "parts": [
-                                {"text": f"{system_instruction}\n\nYêu cầu cụ thể:\n{prompt}"}
-                            ]
-                        }
-                    ],
-                    "generationConfig": gen_config
-                }
-
-                try:
-                    req = urllib.request.Request(
-                        url,
-                        data=json.dumps(payload).encode('utf-8'),
-                        headers={'Content-Type': 'application/json'}
-                    )
-                    with urllib.request.urlopen(req, timeout=45) as resp:
-                        data = json.loads(resp.read().decode('utf-8'))
-                        candidates = data.get('candidates', [])
-                        if candidates:
-                            cand = candidates[0]
-                            finish_reason = cand.get('finishReason', '')
-                            parts = cand.get('content', {}).get('parts', [])
-                            if parts and 'text' in parts[0]:
-                                raw_text = parts[0]['text'].strip()
-
-                                # Tách IMAGE_KEYWORD nếu có
-                                image_kw = None
-                                match = re.search(r'\[IMAGE_KEYWORD:\s*([^\]]+)\]', raw_text, re.IGNORECASE)
-                                if match:
-                                    val = match.group(1).strip()
-                                    if val.upper() != "NONE" and len(val) >= 2:
-                                        image_kw = val
-                                    raw_text = re.sub(r'\[IMAGE_KEYWORD:\s*[^\]]+\]', '', raw_text, flags=re.IGNORECASE).strip()
-                                else:
-                                    # Dọn dẹp trường hợp keyword bị cắt dở ở cuối
-                                    raw_text = re.sub(r'\[IMAGE_KEYWORD:.*$', '', raw_text, flags=re.IGNORECASE).strip()
-
-                                # Nếu chẳng may dính MAX_TOKENS và câu bị ngắt lửng mà còn key/model khác, thử lại
-                                if finish_reason == 'MAX_TOKENS' and len(raw_text) < 150:
-                                    logger.warning(f"Model {endpoint_model} bị MAX_TOKENS và độ dài chỉ {len(raw_text)} ký tự, thử cấu hình tiếp theo...")
-                                    continue
-
-                                return (raw_text, image_kw)
-                except urllib.error.HTTPError as e:
-                    last_error = f"HTTP {e.code}: {e.reason}"
-                    # Nếu lỗi do model không hỗ trợ thinkingConfig (HTTP 400), thử cấu hình tiếp theo
-                    if e.code == 400 and "thinkingConfig" in gen_config:
-                        continue
-                    logger.warning(f"Model {endpoint_model} với key ...{key[-4:]} lỗi {last_error}")
+    # 2 vòng: vòng 2 chỉ chạy khi vòng 1 hỏng vì quá tải tạm thời (429/503) — nghỉ vài giây rồi thử lại
+    for attempt in range(2):
+        if attempt and not str(last_error or "").startswith(("HTTP 429", "HTTP 503", "HTTP 500")):
+            break
+        if attempt:
+            logger.info("Gemini đang quá tải (%s), nghỉ %ss rồi thử lại...", last_error, GEMINI_RETRY_WAIT)
+            time.sleep(GEMINI_RETRY_WAIT)
+        for key_index, key in enumerate(all_keys):
+            # Key hỏng (401/403) → bỏ luôn. 429: hạn mức tính theo từng model, nên còn key khác thì đổi key cho nhanh,
+            # còn đây là key cuối thì vẫn thử các model khác của key này.
+            has_next_key = key_index < len(all_keys) - 1
+            key_exhausted = False
+            for endpoint_model in candidate_models:
+                if key_exhausted:
                     break
-                except Exception as e:
-                    last_error = str(e)
-                    logger.warning(f"Lỗi gọi Gemini API ({endpoint_model}): {e}")
-                    break
+                url = f"https://generativelanguage.googleapis.com/v1beta/models/{endpoint_model}:generateContent?key={key}"
+
+                # Thử gọi với thinkingBudget: 0 trước để tránh Gemini 2.5 nuốt trọn token vào thinking
+                configs_to_try = [
+                    {"temperature": 0.85, "maxOutputTokens": 2500, "thinkingConfig": {"thinkingBudget": 0}},
+                    {"temperature": 0.85, "maxOutputTokens": 3000}
+                ]
+
+                for gen_config in configs_to_try:
+                    payload = {
+                        "contents": [
+                            {
+                                "parts": [
+                                    {"text": f"{system_instruction}\n\nYêu cầu cụ thể:\n{prompt}"}
+                                ]
+                            }
+                        ],
+                        "generationConfig": gen_config
+                    }
+
+                    try:
+                        req = urllib.request.Request(
+                            url,
+                            data=json.dumps(payload).encode('utf-8'),
+                            headers={'Content-Type': 'application/json'}
+                        )
+                        with urllib.request.urlopen(req, timeout=GEMINI_TEXT_TIMEOUT) as resp:
+                            data = json.loads(resp.read().decode('utf-8'))
+                            candidates = data.get('candidates', [])
+                            if candidates:
+                                cand = candidates[0]
+                                finish_reason = cand.get('finishReason', '')
+                                parts = cand.get('content', {}).get('parts', [])
+                                if parts and 'text' in parts[0]:
+                                    raw_text = parts[0]['text'].strip()
+
+                                    # Tách IMAGE_KEYWORD nếu có
+                                    image_kw = None
+                                    match = re.search(r'\[IMAGE_KEYWORD:\s*([^\]]+)\]', raw_text, re.IGNORECASE)
+                                    if match:
+                                        val = match.group(1).strip()
+                                        if val.upper() != "NONE" and len(val) >= 2:
+                                            image_kw = val
+                                        raw_text = re.sub(r'\[IMAGE_KEYWORD:\s*[^\]]+\]', '', raw_text, flags=re.IGNORECASE).strip()
+                                    else:
+                                        # Dọn dẹp trường hợp keyword bị cắt dở ở cuối
+                                        raw_text = re.sub(r'\[IMAGE_KEYWORD:.*$', '', raw_text, flags=re.IGNORECASE).strip()
+
+                                    # Nếu chẳng may dính MAX_TOKENS và câu bị ngắt lửng mà còn key/model khác, thử lại
+                                    if finish_reason == 'MAX_TOKENS' and len(raw_text) < 150:
+                                        logger.warning(f"Model {endpoint_model} bị MAX_TOKENS và độ dài chỉ {len(raw_text)} ký tự, thử cấu hình tiếp theo...")
+                                        continue
+
+                                    return (raw_text, image_kw)
+                    except urllib.error.HTTPError as e:
+                        last_error = f"HTTP {e.code}: {e.reason}"
+                        # Nếu lỗi do model không hỗ trợ thinkingConfig (HTTP 400), thử cấu hình tiếp theo
+                        if e.code == 400 and "thinkingConfig" in gen_config:
+                            continue
+                        logger.warning(f"Model {endpoint_model} với key ...{key[-4:]} lỗi {last_error}")
+                        if e.code in (401, 403) or (e.code == 429 and has_next_key):
+                            key_exhausted = True
+                        break
+                    except Exception as e:
+                        last_error = str(e)
+                        logger.warning(f"Lỗi gọi Gemini API ({endpoint_model}): {e}")
+                        break
 
     raise RuntimeError(f"Không thể sinh nội dung từ Gemini: {last_error}")
 
@@ -663,6 +779,173 @@ def optimize_pixabay_keyword(
     return "nature landscape"
 
 
+def generate_image_keywords(
+    prompt: str,
+    count: int,
+    api_keys: Optional[List[str]] = None,
+    model: str = "gemini-3.8-flash",
+) -> List[str]:
+    """1 lượt gọi Gemini: từ prompt tạo tối đa `count` (≤ MAX_IMAGE_KEYWORDS) cụm từ khoá Pixabay tiếng Anh
+    KHÁC NHAU (mỗi cụm 2–4 từ, cùng chủ đề nhưng khác cảnh/góc). Lỗi hết → từ điển Việt–Anh offline."""
+    import re
+
+    cleaned = re.sub(r"\s+", " ", (prompt or "").replace("\n", " ")).strip()
+    if not cleaned:
+        return []
+    n = max(1, min(MAX_IMAGE_KEYWORDS, int(count or 1)))
+    keys = [k.strip() for k in (api_keys or []) if k and str(k).strip()] or load_gemini_keys()
+
+    instruction = (
+        f"A user will publish {n} different Facebook posts about this topic:\n{cleaned[:1500]}\n\n"
+        f"Write {n} DIFFERENT Pixabay stock-photo search queries to illustrate those posts.\n"
+        "Rules: English only (ASCII), 2 to 4 concrete visual words each (objects, scenes, people, places), "
+        "same topic but varied subjects/angles, no hashtags, no punctuation.\n"
+        'Return ONLY a JSON array of strings, e.g. ["coffee cup morning", "cafe interior", "barista latte art"].'
+    )
+    clean_model = (model or "gemini-3.8-flash").strip().lower().replace(" ", "-").replace("models/", "")
+    # Ưu tiên bản lite (nhanh, hạn mức riêng) để không tranh hạn mức với luồng viết bài
+    models = list(dict.fromkeys(["gemini-flash-lite-latest", "gemini-2.5-flash-lite", clean_model, "gemini-flash-latest"]))
+
+    for key_index, key in enumerate(keys):
+        has_next_key = key_index < len(keys) - 1
+        for endpoint_model in models:
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{endpoint_model}:generateContent?key={key}"
+            payload = {
+                "contents": [{"parts": [{"text": instruction}]}],
+                "generationConfig": {
+                    "temperature": 0.7,
+                    "maxOutputTokens": 64 + 24 * n,
+                    "thinkingConfig": {"thinkingBudget": 0},
+                },
+            }
+            try:
+                req = urllib.request.Request(
+                    url, data=json.dumps(payload).encode("utf-8"), headers={"Content-Type": "application/json"}
+                )
+                with urllib.request.urlopen(req, timeout=GEMINI_TEXT_TIMEOUT) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                parts = ((data.get("candidates") or [{}])[0].get("content", {}).get("parts") or [])
+                text = parts[0].get("text", "") if parts else ""
+                match = re.search(r"\[.*\]", text, re.S)
+                items = json.loads(match.group(0)) if match else []
+                result: List[str] = []
+                for item in items if isinstance(items, list) else []:
+                    kw = _normalize_ascii_keywords(str(item), max_words=4).lower()
+                    if kw and _is_ascii_english_query(kw) and kw not in result:
+                        result.append(kw)
+                if result:
+                    logger.info(f"AI tạo {len(result)} từ khoá ảnh: {result[:6]}")
+                    return result[:n]
+            except urllib.error.HTTPError as e:
+                logger.warning(f"Tạo từ khoá ảnh ({endpoint_model}, key ...{key[-4:]}) HTTP {e.code}")
+                if e.code in (401, 403) or (e.code == 429 and has_next_key):
+                    break  # key hỏng / hết hạn mức mà còn key khác → đổi key; key cuối thì thử model khác
+            except Exception as e:
+                logger.warning(f"Tạo từ khoá ảnh ({endpoint_model}) lỗi: {e}")
+
+    fallback = _english_fallback_keyword(cleaned)
+    logger.warning(f"AI không tạo được từ khoá ảnh, dùng tạm '{fallback}'")
+    return [fallback]
+
+
+def _english_fallback_keyword(text: str) -> str:
+    """Từ khoá Pixabay tiếng Anh khi không có AI: từ điển Việt–Anh; câu vốn tiếng Anh thì giữ nguyên.
+    Không bao giờ trả tiếng Việt bỏ dấu (vd 'doi buon') vì Pixabay tìm ra ảnh lạc đề."""
+    text = (text or "").strip()
+    if _is_ascii_english_query(text):
+        kw = _normalize_ascii_keywords(text, max_words=4)
+        if kw:
+            return kw
+    return _offline_vn_to_pixabay_keywords(text) or "lifestyle daily life"
+
+
+def fetch_pixabay_image(
+    keyword: str,
+    pixabay_key: Optional[str],
+    save_dir: Optional[str] = None,
+    exclude_ids: Optional[set] = None,
+) -> Optional[str]:
+    """Chỉ dùng Pixabay (không gọi Gemini): tải 1 ảnh theo từ khoá, không ra thì nới rộng dần từ khoá.
+    exclude_ids dùng chung cả lượt để các bài không trùng ảnh."""
+    if not pixabay_key or not str(pixabay_key).strip():
+        return None
+    query = (keyword or "").strip()
+    if not _is_ascii_english_query(query):
+        query = _english_fallback_keyword(query)
+    words = _normalize_ascii_keywords(query, max_words=4).split()
+    if not words:
+        return None
+    save_dir = save_dir or str(UPLOADS_DIR / "posts")
+    candidates = list(dict.fromkeys([" ".join(words), " ".join(words[:2]), words[0]]))
+    for q in candidates:
+        paths = search_and_download_pixabay_images(q, str(pixabay_key).strip(), save_dir, 1, exclude_ids)
+        if paths:
+            return paths[0]
+    return None
+
+
+def search_and_download_pixabay_images(
+    query: str,
+    pixabay_key: str,
+    save_dir: str,
+    count: int,
+    exclude_ids: Optional[set] = None,
+) -> List[str]:
+    """Tìm Pixabay theo từ khóa, tải tối đa `count` ảnh KHÁC NHAU (bỏ ảnh có id trong exclude_ids).
+
+    exclude_ids được cập nhật thêm id các ảnh vừa tải (để gọi tiếp với từ khóa khác không bị trùng).
+    """
+    if not pixabay_key or pixabay_key == "ĐIỀN_KEY_PIXABAY_VÀO_ĐÂY" or count <= 0:
+        return []
+    exclude_ids = exclude_ids if exclude_ids is not None else set()
+    try:
+        os.makedirs(save_dir, exist_ok=True)
+        import requests
+        import urllib.parse
+        from concurrent.futures import ThreadPoolExecutor
+
+        per_page = max(20, min(200, count * 3))
+        url = (
+            f"https://pixabay.com/api/?key={pixabay_key}"
+            f"&q={urllib.parse.quote_plus(query)}&image_type=photo&per_page={per_page}&safesearch=true&lang=en"
+        )
+        resp = requests.get(url, headers={'User-Agent': 'Mozilla/5.0'}, timeout=12)
+        if resp.status_code != 200:
+            logger.info(f"Pixabay trả mã {resp.status_code} cho '{query}'")
+            return []
+        hits = [h for h in (resp.json().get('hits', []) or []) if h.get('id') not in exclude_ids]
+        random.shuffle(hits)
+
+        def _download(hit) -> Optional[str]:
+            image_url = hit.get('largeImageURL') or hit.get('webformatURL')
+            if not image_url:
+                return None
+            try:
+                img_resp = requests.get(image_url, headers={'User-Agent': 'Mozilla/5.0'}, timeout=15)
+                if img_resp.status_code == 200:
+                    return save_optimized_image(img_resp.content, save_dir)
+            except Exception as e:
+                logger.warning(f"Pixabay: lỗi tải ảnh {hit.get('id')}: {e}")
+            return None
+
+        saved: List[str] = []
+        # Tải song song theo từng đợt; ảnh lỗi thì lấy hit tiếp theo bù vào
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            pos = 0
+            while len(saved) < count and pos < len(hits):
+                batch = hits[pos:pos + (count - len(saved))]
+                pos += len(batch)
+                for hit, path in zip(batch, pool.map(_download, batch)):
+                    if path:
+                        saved.append(path)
+                        exclude_ids.add(hit.get('id'))
+        logger.info(f"Pixabay: tải {len(saved)}/{count} ảnh cho '{query}'")
+        return saved
+    except Exception as e:
+        logger.error(f"Lỗi tải ảnh Pixabay: {e}")
+        return []
+
+
 def search_and_download_pixabay_image(query: str, pixabay_key: str, save_dir: str) -> Optional[str]:
     """Tìm ảnh trên Pixabay theo từ khóa và tải đúng 1 ảnh về thư mục máy."""
     if not pixabay_key or pixabay_key == "ĐIỀN_KEY_PIXABAY_VÀO_ĐÂY":
@@ -894,8 +1177,37 @@ IMAGE_EXTENSIONS = {'.jpg', '.jpeg', '.png', '.webp'}
 # Sử dụng cơ chế Explicit Wait thông minh để đợi Facebook transcoding video xong mới bấm chia sẻ.
 STORY_EXTENSIONS = REELS_EXTENSIONS | IMAGE_EXTENSIONS
 
+# Cache hash theo (đường dẫn, kích thước, mtime): quét lại thư mục (Gán thư mục / Đăng ngay / chiến dịch) không phải
+# đọc lại file chưa đổi. 300 nick × vài chục video trước đây đọc lại hàng GB mỗi lần bấm "Gán thư mục tự động".
+_HASH_CACHE: Dict[str, Any] = {}
+_HASH_CACHE_LOCK = threading.Lock()
+_HASH_CACHE_MAX = 50000
+# Số thư mục nick quét song song khi gán thư mục hàng loạt (đọc đĩa là chính → thread)
+MAP_SCAN_WORKERS = 8
+
+
 def calculate_file_hash(file_path: str, chunk_size: int = 65536) -> str:
-    """Tính mã MD5 nhanh của video để kiểm tra trùng lặp."""
+    """Tính mã MD5 nhanh của video để kiểm tra trùng lặp (có cache khi file không đổi)."""
+    try:
+        st = os.stat(file_path)
+        sig = (st.st_size, st.st_mtime_ns)
+    except OSError:
+        sig = None
+    if sig is not None:
+        with _HASH_CACHE_LOCK:
+            hit = _HASH_CACHE.get(file_path)
+        if hit and hit[0] == sig:
+            return hit[1]
+    value = _calculate_file_hash_uncached(file_path, chunk_size)
+    if sig is not None and value:
+        with _HASH_CACHE_LOCK:
+            if len(_HASH_CACHE) >= _HASH_CACHE_MAX:
+                _HASH_CACHE.clear()
+            _HASH_CACHE[file_path] = (sig, value)
+    return value
+
+
+def _calculate_file_hash_uncached(file_path: str, chunk_size: int = 65536) -> str:
     hasher = hashlib.md5()
     try:
         with open(file_path, 'rb') as f:
@@ -983,37 +1295,49 @@ def auto_map_accounts_to_subfolders(
     if not os.path.isdir(master_folder):
         return []
 
-    subdirs = [
-        os.path.join(master_folder, d)
-        for d in os.listdir(master_folder)
-        if os.path.isdir(os.path.join(master_folder, d))
-    ]
+    # Chuẩn hoá tên thư mục con 1 lần (trước đây chuẩn hoá lại cho từng nick: 300 nick × 300 thư mục)
+    subdirs = []
+    with os.scandir(master_folder) as it:
+        for entry in it:
+            try:
+                if entry.is_dir():
+                    subdirs.append((entry.path, normalize_string_key(entry.name)))
+            except OSError:
+                continue
 
-    posted_map = posted_hashes_map or {}
-    mappings = []
+    def _match(uid: str, name: str) -> Optional[str]:
+        norm_name = normalize_string_key(name)
+        norm_uid = normalize_string_key(uid)
+        # BR-M03-PUB-01: Tìm thư mục con khớp tên hoặc UID (giữ đúng thứ tự ưu tiên cũ)
+        for path, norm_base in subdirs:
+            if norm_name and norm_name == norm_base:
+                return path
+            if norm_uid and (norm_uid == norm_base or norm_uid in norm_base):
+                return path
+        return None
+
+    matched = []
     for acc in accounts:
         uid = str(acc.get('uid', '')).strip()
         name = str(acc.get('name', '')).strip()
-        norm_name = normalize_string_key(name)
-        norm_uid = normalize_string_key(uid)
+        matched.append((uid, name, _match(uid, name)))
 
-        matched_dir = None
-        # BR-M03-PUB-01: Tìm thư mục con khớp tên hoặc UID
-        for d in subdirs:
-            base = os.path.basename(d)
-            norm_base = normalize_string_key(base)
+    # Quét các thư mục đã khớp song song (mỗi thư mục chỉ quét 1 lần dù nhiều nick trùng thư mục)
+    unique_dirs = list(dict.fromkeys(d for _, _, d in matched if d))
+    scanned: Dict[str, List[Dict[str, Any]]] = {}
+    if unique_dirs:
+        from concurrent.futures import ThreadPoolExecutor
 
-            # Khớp chính xác tên (bỏ khoảng trắng và case)
-            if norm_name and norm_name == norm_base:
-                matched_dir = d
-                break
-            # Khớp UID
-            if norm_uid and (norm_uid == norm_base or norm_uid in norm_base):
-                matched_dir = d
-                break
+        workers = max(1, min(MAP_SCAN_WORKERS, len(unique_dirs)))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            for d, files in zip(unique_dirs, pool.map(lambda p: scan_folder_media(p, post_type=post_type), unique_dirs)):
+                scanned[d] = files
 
+    posted_map = posted_hashes_map or {}
+    mappings = []
+    for uid, name, matched_dir in matched:
         if matched_dir:
-            media_files = scan_folder_media(matched_dir, post_type=post_type)
+            media_files = scanned.get(matched_dir, [])
             total_count = len(media_files)
 
             # Lọc theo anti-duplicate

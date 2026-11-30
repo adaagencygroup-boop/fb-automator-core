@@ -71,6 +71,19 @@ if (!name) {
     break;
   }
 }
+// Bố cục mới (không h1, tiêu đề tab chỉ "Facebook", không hiện số bạn bè — hay gặp ở nick mới):
+// tên là dòng đầu khung chính, ngay sau là @username / nơi sống rồi tới hàng nút (Thêm bạn bè, Nhắn tin, Tìm kiếm...)
+const actionLine = /^(message|follow|following|search|call now|add friend|friends|nhắn tin|theo dõi|đang theo dõi|tìm kiếm|gọi ngay|thêm bạn bè|bạn bè)$/i;
+// Có nick xem không có nút kết bạn (chỉ có "More") → nhận thêm dấu hiệu hàng tab hồ sơ: All + About / Tất cả + Giới thiệu
+const tabRow = (ls, i) => /^(all|tất cả)$/i.test(ls[i] || '') && /^(about|giới thiệu)$/i.test(ls[i + 1] || '');
+if (!name && lines.length > 1) {
+  const first = lines[0];
+  const next = lines.slice(1, 6);
+  const looksProfile = next.slice(0, 3).some(l => actionLine.test(l)) || next.some((_, i) => tabRow(next, i));
+  if (ok(first) && first.length <= 80 && !actionLine.test(first) && !/^(all|tất cả|more|xem thêm)$/i.test(first) && looksProfile) {
+    name = first; source = 'top';
+  }
+}
 // Không có h1: lấy phần tử nhỏ nhất đang hiện tên để dò phần đầu trang
 let anchor = h1;
 if (!anchor && name) {

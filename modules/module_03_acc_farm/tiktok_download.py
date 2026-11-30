@@ -42,7 +42,12 @@ from core.media.tiktok_browser import (
     get_tiktok_auth_status,
     open_tiktok_login_browser,
 )
-from core.media.tiktok_scraper import download_tiktok_video, search_tiktok_videos
+from core.media.tiktok_scraper import (
+    TIKTOK_MAX_VIDEO_SECONDS as MAX_VIDEO_SECONDS,
+    download_tiktok_video,
+    mp4_duration_seconds,
+    search_tiktok_videos,
+)
 from config.constants import DATA_DIR
 from core.database.connection import db
 from modules.module_02_account_manager.api.router import scoped_owner
@@ -128,6 +133,28 @@ def account_folders(accounts: List[Dict[str, str]]) -> Dict[str, str]:
     return {uid: (uid if count[n.casefold()] > 1 else n) for uid, n in names.items()}
 
 
+# Id video đã thử tải nhưng lỗi (bài ảnh slideshow, bị xoá / riêng tư...) — lưu trong thư mục gốc để lần sau bỏ qua
+FAILED_IDS_FILE = ".tiktok_failed_ids.txt"
+# Video lỗi → tìm video khác bù tối đa bấy nhiêu lượt cho mỗi từ khóa
+REFILL_ROUNDS = 3
+
+
+def failed_ids(root: str) -> set:
+    try:
+        with open(os.path.join(root, FAILED_IDS_FILE), encoding="utf-8") as f:
+            return {line.strip() for line in f if re.fullmatch(r"\d{15,22}", line.strip())}
+    except OSError:
+        return set()
+
+
+def remember_failed_id(root: str, video_id: str) -> None:
+    try:
+        with open(os.path.join(root, FAILED_IDS_FILE), "a", encoding="utf-8") as f:
+            f.write(f"{video_id}\n")
+    except OSError:
+        pass
+
+
 def downloaded_ids(root: str) -> set:
     """Id video đã nằm trong thư mục gốc (mọi tài khoản) — chạy lại không tải trùng."""
     found = set()
@@ -154,7 +181,8 @@ class Job:
         self.folders = account_folders(accounts)
         self.keywords = keywords
         self.folder = folder
-        self.per_keyword = per_keyword
+        self.per_keyword = per_keyword  # số video MỖI TÀI KHOẢN cho mỗi từ khóa (không chia cho các acc)
+        self._per_account = Counter()  # uid -> số video đã giao
         self.threads = 1  # một Chrome đăng nhập dùng chung → tìm và tải tuần tự
         self.phase = "running"
         self.videos: List[Dict[str, Any]] = []
@@ -203,6 +231,10 @@ class Job:
         seen = downloaded_ids(self.folder)
         if seen:
             self.log(f"Thư mục đã có {len(seen)} video, sẽ bỏ qua video trùng.")
+        bad = failed_ids(self.folder) - seen
+        if bad:
+            self.log(f"Bỏ qua {len(bad)} video đã tải lỗi ở lần trước.")
+            seen |= bad
         self.log("Mở Chrome TikTok đã đăng nhập…")
         try:
             session = TikTokBrowserSession().__enter__()
@@ -215,41 +247,80 @@ class Job:
             for keyword in self.keywords:
                 if self.stop.is_set():
                     break
-                self.log(f'Quét từ khóa: "{keyword}"…')
-                found = self._search(session.driver, keyword, seen)
-                if self.stop.is_set():
-                    break
-                if not found:
-                    self.log(
-                        f'Từ khóa "{keyword}": không có video mới. Nếu nghi phiên TikTok hết hạn, hãy đăng nhập lại.', "warn")
-                    continue
-                self.log(f'Từ khóa "{keyword}": tìm thấy {len(found)} video mới.')
-                videos = [(self._add(item), item) for item in found]
-                for video, item in videos:
-                    if self.stop.is_set():
-                        break
-                    self._download(session.driver, video, item)
+                self._run_keyword(session.driver, keyword, seen)
         finally:
             session.close()
 
-    def _search(self, driver, keyword: str, seen: set) -> List[Dict[str, Any]]:
-        """Video mới (chưa có trong thư mục) của 1 từ khóa; bộ cuộn chỉ tính video chưa tải vào số cần lấy."""
+    def _run_keyword(self, driver, keyword: str, seen: set) -> None:
+        """Tìm + tải đủ per_keyword × số tài khoản video; video tải lỗi → tìm video khác bù (giao lại đúng acc thiếu)."""
+        need = self.per_keyword * len(self.accounts)
+        done = 0
+        self.log(f'Quét từ khóa: "{keyword}"…')
+        for round_no in range(1 + REFILL_ROUNDS):
+            if self.stop.is_set():
+                return
+            found = self._search(driver, keyword, seen, need - done)
+            if self.stop.is_set():
+                return
+            if round_no == 0:
+                if not found:
+                    self.log(
+                        f'Từ khóa "{keyword}": không có video mới. Nếu nghi phiên TikTok hết hạn, hãy đăng nhập lại.',
+                        "warn",
+                    )
+                    return
+                self.log(
+                    f'Từ khóa "{keyword}": tìm thấy {len(found)}/{need} video mới '
+                    f'({self.per_keyword} video × {len(self.accounts)} tài khoản).',
+                    "info" if len(found) >= need else "warn",
+                )
+            elif not found:
+                self.log(f'Từ khóa "{keyword}": không còn video mới để bù.', "warn")
+                return
+            else:
+                self.log(f'Từ khóa "{keyword}": tìm được {len(found)} video bù.')
+            failed = 0
+            for item in found:
+                if self.stop.is_set():
+                    return
+                video = self._add(item)
+                self._download(driver, video, item)
+                if video["status"] == "done":
+                    done += 1
+                elif video["status"] == "failed":
+                    failed += 1
+            if done >= need or not failed:
+                return  # đủ, hoặc thiếu do TikTok hết video (tìm lại cũng không ra thêm)
+            if round_no < REFILL_ROUNDS:
+                self.log(f'Từ khóa "{keyword}": {failed} video tải lỗi — tìm video khác bù…', "warn")
+
+    def _search(self, driver, keyword: str, seen: set, need: int) -> List[Dict[str, Any]]:
+        """Video mới (chưa có trong thư mục / chưa thử trong phiên) của 1 từ khóa, tối đa `need` video;
+        bộ cuộn chỉ tính video chưa tải vào số cần lấy."""
         data = search_tiktok_videos(
-            keyword, count=self.per_keyword, driver=driver, exclude_ids=seen, stop_check=self.stop.is_set,
+            keyword, count=need, driver=driver, exclude_ids=seen, stop_check=self.stop.is_set,
+            max_duration=MAX_VIDEO_SECONDS,
+            # Cần nhiều video → cho cuộn thêm (bộ cuộn tự dừng khi hết video mới)
+            max_scrolls=min(200, max(12, need // 4 + 8)),
         ) or {}
         found = []
         for row in (data.get("data") or {}).get("videos") or []:
             vid = str(row.get("video_id") or row.get("id") or "")
             if not re.fullmatch(r"\d{15,22}", vid) or vid in seen:
                 continue
+            dur = row.get("duration")
+            if dur and int(dur) > MAX_VIDEO_SECONDS:
+                continue
             seen.add(vid)
             found.append({**row, "_id": vid, "_keyword": keyword})
-            if len(found) >= self.per_keyword:
+            if len(found) >= need:
                 break
         return found
 
     def _add(self, item) -> Dict[str, Any]:
-        account = self.accounts[len(self.videos) % len(self.accounts)]
+        # Giao cho tài khoản đang có ít video nhất (thiếu video ở 1 từ khóa thì từ khóa sau bù cho acc đó)
+        account = min(self.accounts, key=lambda a: self._per_account[a["uid"]])
+        self._per_account[account["uid"]] += 1
         author = item.get("author")
         author = author.get("unique_id") if isinstance(author, dict) else None
         video = {
@@ -293,7 +364,17 @@ class Job:
             if self.stop.is_set():
                 raise Stopped()
             if not ok:
-                raise RuntimeError("Không tải được file video")
+                raise RuntimeError(
+                    "Không tải được file video (thường do bài là ảnh slideshow, video bị xoá / riêng tư "
+                    "hoặc chặn tải)"
+                )
+            # Lúc tìm có video chưa biết độ dài → đo lại trên file vừa tải
+            seconds = mp4_duration_seconds(path)
+            if seconds and seconds > MAX_VIDEO_SECONDS:
+                raise RuntimeError(
+                    f"Video dài {int(seconds) // 60}:{int(seconds) % 60:02d}, vượt giới hạn "
+                    f"{MAX_VIDEO_SECONDS // 60} phút — đã bỏ"
+                )
             title = (meta or {}).get("title") or item.get("title") or ""
             if title.endswith(f"Video {video['id']}"):  # tiêu đề tạm khi không đọc được caption
                 title = ""
@@ -312,6 +393,9 @@ class Job:
             _remove(sub)
             video.update(status="failed", percent=None, error=str(e))
             self.log(f"Video {video['id']}: {e}", "error", thread)
+            # Trả lại suất cho acc → video bù được giao đúng acc này; nhớ id để lần sau không thử lại
+            self._per_account[video["accountUid"]] -= 1
+            remember_failed_id(self.folder, video["id"])
 
     def _save_history(self, video, item, path: str):
         """Lỗi ghi lịch sử không làm hỏng video đã tải."""
