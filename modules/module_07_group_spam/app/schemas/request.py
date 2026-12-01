@@ -89,6 +89,7 @@ class SearchGroupInput(BaseModel):
     frequency_filter: str = Field(default="all")
     membership_filter: str = Field(default="all")
     account_uid: str | None = None
+    account_uids: list[str] | None = None
 
 
 class AccountDTO(BaseModel):

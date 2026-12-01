@@ -724,28 +724,126 @@ def get_scraping_account(
         return None
 
 
+def get_scraping_accounts(
+    account_uid: Optional[str] = None,
+    account_uids: Optional[List[str]] = None,
+    owner: str | None = None,
+) -> List[Dict[str, Any]]:
+    """
+    Trả về danh sách tài khoản ứng viên theo thứ tự ưu tiên để quét nhóm Facebook:
+    - Ưu tiên `account_uid` và các UID trong `account_uids` (nếu có).
+    - Tự động loại trùng lặp, giữ nguyên thứ tự người dùng đã chọn.
+    - Nếu không truyền UID cụ thể (hoặc để dự phòng thêm), bổ sung các tài khoản LIVE/NEW có cookie trong CSDL.
+    """
+    ordered_uids: List[str] = []
+    seen_uids: Set[str] = set()
+    for raw_uid in [account_uid, *(account_uids or [])]:
+        uid = str(raw_uid or "").strip()
+        if uid and uid not in seen_uids:
+            seen_uids.add(uid)
+            ordered_uids.append(uid)
+
+    candidates: List[Dict[str, Any]] = []
+    added_uids: Set[str] = set()
+    try:
+        from core.database.connection import db
+
+        for uid in ordered_uids:
+            acc = db.fetch_one(
+                """SELECT id, uid, user_id, cookie, proxy, profile_name, status
+                   FROM accounts WHERE uid = ? AND user_id IS NOT DISTINCT FROM ? LIMIT 1""",
+                (uid, owner),
+            )
+            if acc and str(acc.get("uid") or "").strip():
+                acc_uid = str(acc["uid"]).strip()
+                if acc_uid not in added_uids:
+                    added_uids.add(acc_uid)
+                    candidates.append(acc)
+
+        if not ordered_uids:
+            rows = db.fetch_all(
+                """SELECT id, uid, user_id, cookie, proxy, profile_name, status FROM accounts
+                   WHERE user_id IS NOT DISTINCT FROM ? AND cookie IS NOT NULL AND status != 'DIE'
+                   ORDER BY id ASC""",
+                (owner,),
+            ) or []
+            if not rows:
+                rows = db.fetch_all(
+                    """SELECT id, uid, user_id, cookie, proxy, profile_name, status FROM accounts
+                       WHERE user_id IS NOT DISTINCT FROM ? ORDER BY id ASC""",
+                    (owner,),
+                ) or []
+            for acc in rows:
+                acc_uid = str(acc.get("uid") or "").strip()
+                if acc_uid and acc_uid not in added_uids:
+                    added_uids.add(acc_uid)
+                    candidates.append(acc)
+    except Exception as e:
+        logger.warning(f"Lỗi khi truy vấn danh sách tài khoản cào nhóm từ CSDL: {e}")
+
+    if not candidates:
+        fallback = get_scraping_account(account_uid, owner)
+        if fallback:
+            candidates.append(fallback)
+    return candidates
+
+
 def search_facebook_via_browser(
     keyword: str,
     account_uid: Optional[str] = None,
     max_results: int = 10,
     owner: str | None = None,
+    account_uids: Optional[List[str]] = None,
 ) -> List[Dict[str, Any]]:
     """
     Quét trực tiếp nhóm Facebook bằng tài khoản thật qua Chrome.
-    - Tìm tài khoản chỉ định hoặc tài khoản đầu tiên trong CSDL.
-    - Tận dụng Chrome đang mở nếu có; nếu chưa mở thì tự khởi động Chrome với cookie & profile của nick.
-    - Điều hướng tới https://www.facebook.com/search/groups/?q=...
-    - Tự động cuộn trang và bóc tách thông tin nhóm thật: Tên, Link, UID, Quyền riêng tư, Số thành viên, Tần suất bài viết.
+    - Thử lần lượt từng tài khoản đã chọn (hoặc tài khoản hợp lệ trong CSDL).
+    - Nếu tài khoản đầu bị Facebook chuyển sang trang xác minh/đăng nhập, tự động chuyển sang tài khoản dự phòng tiếp theo.
+    - Chỉ báo lỗi xác minh nếu tất cả tài khoản ứng viên đều bị yêu cầu xác minh/đăng nhập.
     """
     clean_keyword = keyword.strip()
     if not clean_keyword:
         return []
 
-    account = get_scraping_account(account_uid, owner)
-    if not account:
+    candidates = get_scraping_accounts(account_uid=account_uid, account_uids=account_uids, owner=owner)
+    if not candidates:
         logger.warning("Không tìm thấy tài khoản Facebook nào trong CSDL để cào dữ liệu nhóm.")
         return []
 
+    auth_failed_uids: List[str] = []
+    last_auth_error: Optional[GroupSearchAuthenticationRequired] = None
+
+    for idx, account in enumerate(candidates):
+        target_uid = str(account.get("uid") or "").strip()
+        if not target_uid:
+            continue
+        try:
+            return _search_facebook_via_single_account(clean_keyword, account, max_results)
+        except GroupSearchAuthenticationRequired as exc:
+            auth_failed_uids.append(target_uid)
+            last_auth_error = exc
+            if idx + 1 < len(candidates):
+                logger.warning(
+                    f"[{target_uid}] Bị chuyển tới trang xác minh/đăng nhập khi quét nhóm, "
+                    "chuyển sang tài khoản dự phòng tiếp theo..."
+                )
+            continue
+
+    if last_auth_error is not None:
+        uid_note = f" ({', '.join(auth_failed_uids)})" if auth_failed_uids else ""
+        raise GroupSearchAuthenticationRequired(
+            f"Tài khoản Facebook dùng để quét{uid_note} đã bị chuyển tới trang xác minh/đăng nhập. "
+            "Hãy mở tài khoản này trong Quản lý tài khoản, hoàn tất xác minh Facebook rồi quét lại."
+        )
+    return []
+
+
+def _search_facebook_via_single_account(
+    clean_keyword: str,
+    account: Dict[str, Any],
+    max_results: int = 10,
+) -> List[Dict[str, Any]]:
+    """Thực thi quét nhóm Facebook bằng 1 tài khoản cụ thể qua Chrome."""
     target_uid = str(account.get("uid") or "").strip()
     if not target_uid:
         return []
@@ -1055,6 +1153,7 @@ def search_facebook_groups(
     account_uid: Optional[str] = None,
     owner: str | None = None,
     membership_filter: str = "all",
+    account_uids: Optional[List[str]] = None,
 ) -> List[Dict[str, Any]]:
     """
     Tìm kiếm nhóm Facebook thật theo từ khóa và bộ lọc.
@@ -1074,7 +1173,13 @@ def search_facebook_groups(
     candidate_limit = 200 if group_type == "private" else min(
         200, max_results * (10 if restrictive_filter else 2)
     )
-    browser_results = search_facebook_via_browser(clean_keyword, account_uid, candidate_limit, owner)
+    browser_results = search_facebook_via_browser(
+        clean_keyword,
+        account_uid,
+        candidate_limit,
+        owner,
+        account_uids=account_uids,
+    )
     if browser_results:
         filtered: List[Dict[str, Any]] = []
         for grp in browser_results:

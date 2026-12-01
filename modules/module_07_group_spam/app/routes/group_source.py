@@ -68,6 +68,7 @@ async def search_groups(item: SearchGroupInput, owner: str | None = Depends(scop
             item.account_uid,
             owner,
             item.membership_filter,
+            item.account_uids,
         )
         return {"groups": results, "count": len(results)}
     except Exception as exc:

@@ -99,14 +99,24 @@ export default function GroupSourceSection({
   const [showSearchFilters, setShowSearchFilters] = useState(false);
   const [showResultFilters, setShowResultFilters] = useState(false);
 
-  // Mặc định dùng tài khoản đầu tiên đã chọn ở Bước 2 để quét nhóm.
-  const activeScrapingAccount = useMemo(() => {
-    const firstSelectedKey = selectedAccountKeys[0];
-    if (!firstSelectedKey) return null;
-    return (accounts || []).find(
-      (account) => account.key === firstSelectedKey || account.uid === firstSelectedKey
-    ) || null;
+  // Danh sách các tài khoản đã chọn ở Bước 2 để quét nhóm (ưu tiên tài khoản đầu, tự động dự phòng các tài khoản tiếp theo).
+  const selectedScrapingAccounts = useMemo(() => {
+    const accountList = accounts || [];
+    const seen = new Set();
+    const resolved = [];
+    for (const selectedKey of selectedAccountKeys || []) {
+      const match = accountList.find(
+        (account) => account.key === selectedKey || account.uid === selectedKey
+      );
+      if (match && match.uid && !seen.has(match.uid)) {
+        seen.add(match.uid);
+        resolved.push(match);
+      }
+    }
+    return resolved;
   }, [selectedAccountKeys, accounts]);
+
+  const activeScrapingAccount = selectedScrapingAccounts[0] || null;
 
   // Danh sách nhóm đang hiển thị: dữ liệu thật từ Backend (file hoặc search/thủ công)
   const baseGroups = useMemo(() => {
@@ -273,6 +283,7 @@ export default function GroupSourceSection({
         frequency_filter: searchFrequencyFilter,
         membership_filter: searchMembershipFilter,
         account_uid: activeScrapingAccount.uid,
+        account_uids: selectedScrapingAccounts.map((acc) => acc.uid).filter(Boolean),
       });
       const foundGroups = res?.groups || [];
       if (foundGroups.length > 0) {

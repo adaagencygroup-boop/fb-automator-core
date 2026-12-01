@@ -55,6 +55,52 @@ class GroupSourceImportTests(unittest.TestCase):
         self.assertEqual(result["groups"][0]["name"], "Known Group")
         self.assertTrue(result["groups"][0]["verified"])
 
+    def test_search_falls_back_to_next_account_when_first_hits_checkpoint(self):
+        candidates = [
+            {"uid": "61571303210132", "user_id": "37"},
+            {"uid": "100049941467173", "user_id": "37"},
+        ]
+        expected_groups = [{"key": "group_1", "name": "Việc làm online", "url": "https://facebook.com/groups/1"}]
+
+        def fake_single(keyword, account, max_results):
+            if account["uid"] == "61571303210132":
+                raise group_source.GroupSearchAuthenticationRequired("checkpoint")
+            return expected_groups
+
+        with patch.object(group_source, "get_scraping_accounts", return_value=candidates), patch.object(
+            group_source, "_search_facebook_via_single_account", side_effect=fake_single
+        ) as single_mock:
+            result = group_source.search_facebook_via_browser(
+                "việc làm online",
+                account_uid="61571303210132",
+                account_uids=["61571303210132", "100049941467173"],
+                owner="37",
+            )
+
+        self.assertEqual(result, expected_groups)
+        self.assertEqual(single_mock.call_count, 2)
+
+    def test_search_raises_auth_error_only_when_all_accounts_require_verification(self):
+        candidates = [
+            {"uid": "111", "user_id": "37"},
+            {"uid": "222", "user_id": "37"},
+        ]
+        with patch.object(group_source, "get_scraping_accounts", return_value=candidates), patch.object(
+            group_source,
+            "_search_facebook_via_single_account",
+            side_effect=group_source.GroupSearchAuthenticationRequired("checkpoint"),
+        ):
+            with self.assertRaises(group_source.GroupSearchAuthenticationRequired) as ctx:
+                group_source.search_facebook_via_browser(
+                    "marketing",
+                    account_uid="111",
+                    account_uids=["111", "222"],
+                    owner="37",
+                )
+
+        self.assertIn("111", str(ctx.exception))
+        self.assertIn("222", str(ctx.exception))
+
 
 if __name__ == "__main__":
     unittest.main()
