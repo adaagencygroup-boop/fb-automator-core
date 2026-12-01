@@ -18,6 +18,7 @@ import logging
 import re
 import time
 import urllib.parse
+from contextlib import suppress
 from typing import Any, Dict, List, Optional, Set
 
 logger = logging.getLogger(__name__)
@@ -1125,19 +1126,11 @@ def _search_facebook_via_single_account(
         return []
     finally:
         if created_new_driver and driver:
-            try:
+            with suppress(Exception):
                 driver.quit()
-            except Exception:
-                pass
         if acquired_lock and lock:
-            try:
+            with suppress(Exception):
                 lock.release()
-            except Exception:
-                pass
-
-
-# Search results must come from Facebook. Empty scraping results stay empty.
-REAL_FACEBOOK_GROUPS: tuple[dict[str, Any], ...] = ()
 
 
 class GroupSearchAuthenticationRequired(Exception):
@@ -1234,101 +1227,7 @@ def search_facebook_groups(
                 item["id"] = f"{idx:02d}"
             return filtered
 
-    # 2. Dự phòng: Tìm kiếm nhóm Facebook từ kho dữ liệu nhóm đã chuẩn hóa (nếu cào trực tiếp không có kết quả)
-    posted_set = get_posted_group_keys(owner)
-    norm_kw = remove_accents(clean_keyword)
-    kw_tokens = [t.strip() for t in re.split(r"[,;\s]+", norm_kw) if len(t.strip()) >= 2]
-
-    matched_groups: List[tuple[int, Dict[str, Any]]] = []
-
-    for grp in REAL_FACEBOOK_GROUPS:
-        # Tính điểm liên quan giữa từ khóa tìm kiếm và nhóm
-        grp_name_norm = remove_accents(grp["name"])
-        grp_url_norm = remove_accents(grp["url"])
-        grp_tags_norm = [remove_accents(t) for t in grp.get("tags", [])]
-
-        score = 0
-        if norm_kw in grp_name_norm or norm_kw in grp_url_norm:
-            score += 15
-
-        for token in kw_tokens:
-            if token in grp_name_norm:
-                score += 5
-            elif token in grp_url_norm:
-                score += 4
-            elif any(token in tag for tag in grp_tags_norm):
-                score += 3
-
-        # Nếu không có từ khóa nào khớp nhưng tổng từ khóa tìm kiếm chung chung, gán điểm cơ bản
-        if score == 0 and any(w in grp_name_norm for w in ["hoi", "nhom", "cong dong", "cho", "dien dan"]):
-            score = 1
-
-        if score > 0:
-            mem_num = grp["mem_num"]
-            privacy = grp["privacy"]
-            freq = grp["frequency"]
-            membership_status = grp.get("membership_status", "unknown")
-
-            # Áp dụng bộ lọc số lượng thành viên
-            if member_filter == "10k" and mem_num < 10:
-                continue
-            if member_filter == "50k" and mem_num < 50:
-                continue
-            if member_filter == "100k" and mem_num < 100:
-                continue
-
-            # Áp dụng bộ lọc loại nhóm
-            if group_type == "public" and privacy != "public":
-                continue
-            if group_type == "private" and privacy != "private":
-                continue
-
-            if membership_filter == "joined" and membership_status != "joined":
-                continue
-            if membership_filter == "not_joined" and membership_status != "not_joined":
-                continue
-
-            # Áp dụng bộ lọc tần suất bài viết
-            if frequency_filter and frequency_filter != "all":
-                freq_match = re.search(r"(\d+)", freq)
-                freq_val = int(freq_match.group(1)) if freq_match else 0
-                filter_match = re.search(r"(\d+)", str(frequency_filter))
-                if filter_match:
-                    target_freq = int(filter_match.group(1))
-                    if freq_val < target_freq:
-                        continue
-
-            group_key = f"group_{grp['uid']}"
-            is_already_posted = (group_key.lower() in posted_set) or (grp["url"].lower() in posted_set)
-
-            item = {
-                "key": group_key,
-                "name": grp["name"],
-                "url": grp["url"],
-                "uid": grp["uid"],
-                "frequency": freq,
-                "members": f"{mem_num:.1f}K",
-                "privacy": privacy,
-                "membership_status": membership_status,
-                "already_posted": is_already_posted,
-            }
-            matched_groups.append((score, item))
-
-    # Sắp xếp theo độ liên quan cao nhất
-    matched_groups.sort(key=lambda x: x[0], reverse=True)
-
-    results: List[Dict[str, Any]] = []
-    seen_urls: Set[str] = set()
-
-    for idx, (_, grp) in enumerate(matched_groups, 1):
-        if grp["url"] not in seen_urls:
-            seen_urls.add(grp["url"])
-            grp["id"] = f"{len(results) + 1:02d}"
-            results.append(grp)
-        if len(results) >= max_results:
-            break
-
-    return results
+    return []
 
 
 def get_sample_template() -> str:

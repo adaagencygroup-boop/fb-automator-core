@@ -132,6 +132,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
   const [draftReady, setDraftReady] = useState(false);
   const [formResetVersion, setFormResetVersion] = useState(0);
   const rerunUidsRef = useRef(null);
+  const lastUnsavedStateRef = useRef({ dirty: null, scope: null });
 
   // The completion dialog keeps its own result snapshot. The campaign form itself
   // must be clean as soon as a run reaches a terminal state.
@@ -356,15 +357,21 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
       draftBaselineRef.current = draftSnapshot;
       draftUserEditedRef.current = false;
       writeGroupPostDraft(draft, draftScope);
-      setUnsavedChanges(false);
+      if (lastUnsavedStateRef.current.dirty !== false || lastUnsavedStateRef.current.scope !== draftScope) {
+        lastUnsavedStateRef.current = { dirty: false, scope: draftScope };
+        setUnsavedChanges(false);
+      }
       return;
     }
     writeGroupPostDraft(draft, draftScope);
     const hasUnsavedChanges = draftUserEditedRef.current && draftSnapshot !== draftBaselineRef.current;
-    setUnsavedChanges(hasUnsavedChanges, async () => {
-      await clearGroupPostDraft(draftScope);
-      await writeGroupPostDraftMedia([], draftScope);
-    });
+    if (lastUnsavedStateRef.current.dirty !== hasUnsavedChanges || lastUnsavedStateRef.current.scope !== draftScope) {
+      lastUnsavedStateRef.current = { dirty: hasUnsavedChanges, scope: draftScope };
+      setUnsavedChanges(hasUnsavedChanges, async () => {
+        await clearGroupPostDraft(draftScope);
+        await writeGroupPostDraftMedia([], draftScope);
+      });
+    }
   }, [
     draftReady, settingsLoading, accountsLoading, apiSource.loading, isRerun,
     campaignId, campaignName, campaignDescription, campaignLocked, draftScope,
