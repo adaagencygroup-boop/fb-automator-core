@@ -113,6 +113,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
   const [posts, setPosts] = useState(isComment ? [""] : [INITIAL_POST]);
   const [activePost, setActivePost] = useState(0);
   const [isGenerating, setIsGenerating] = useState(false);
+  const postAiControllerRef = useRef(null);
   const [hasGeneratedContent, setHasGeneratedContent] = useState(false);
   const [isContentLocked, setIsContentLocked] = useState(false);
 
@@ -528,7 +529,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
   const selectedAccountCount = selectedAccounts.length;
 
   useEffect(() => {
-    const maxThreads = Math.max(1, selectedAccountCount);
+    const maxThreads = Math.min(10, Math.max(1, selectedAccountCount));
     setThreads((current) => {
       const value = Number(current);
       if (!Number.isInteger(value) || value < 1) return "1";
@@ -538,8 +539,9 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
 
   const selectedGroups = currentGroupPool.filter((group) => selectedGroupKeys.includes(group.key));
   const activeGroupsCount = selectedGroups.length;
-  const postContentCount = aiCount === "multiple" || Number(aiCount) > 1 ? splitPostContent(prompt).length : Number(Boolean(prompt.trim()));
-  const generatedCount = isComment ? posts.filter((post) => post.trim()).length : hasGeneratedContent ? posts.filter((post) => post.trim()).length : postContentCount;
+  const isMultiplePostContent = !isComment && (aiCount === "multiple" || Number(aiCount) > 1);
+  const postContentCount = isMultiplePostContent ? splitPostContent(prompt).length : Number(Boolean(prompt.trim()));
+  const generatedCount = isComment || (hasGeneratedContent && !isMultiplePostContent) ? posts.filter((post) => post.trim()).length : postContentCount;
   const totalPlanned = activeGroupsCount * selectedAccounts.length * (scheduleEnabled ? scheduleTimes.length : 1);
   const hasApiKey = Boolean(apiSource.selected) && !apiSource.loading;
 
@@ -606,13 +608,21 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
     }
   };
 
+  const cancelPostGeneration = () => {
+    postAiControllerRef.current?.abort();
+    postAiControllerRef.current = null;
+    setIsGenerating(false);
+    setSettingsFeedback((current) => current?.source === "ai" ? null : current);
+  };
+
   const generatePosts = async (requestedCount) => {
+    if (isMultiplePostContent) return;
     const isDup = isComment ? aiCount === "duplicate" || aiCount === "1" || Number(aiCount) === 1 : Number(requestedCount) === 1;
     const amount = isDup
       ? 1
       : Math.max(1, Math.min(isComment ? 10 : 20, Number(isComment ? aiCount : requestedCount) || 1));
     if (!prompt.trim()) {
-      setSettingsFeedback({ type: "error", message: "Hãy nhập nội dung gốc / mô tả trước khi tạo nội dung AI" });
+      setSettingsFeedback({ source: "ai", type: "error", message: "Hãy nhập nội dung gốc / mô tả trước khi tạo nội dung AI" });
       toast.warning("Hãy nhập nội dung gốc trước khi tạo nội dung AI!", "THIẾU NỘI DUNG");
       return;
     }
@@ -622,12 +632,15 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
     }
     if (!hasApiKey) {
       setSettingsFeedback({
+        source: "ai",
         type: "error",
         message: "Chưa cấu hình API Key cho model đã chọn. Bạn vẫn có thể dùng nội dung gốc trực tiếp mà không cần AI.",
       });
       toast.error("Chưa cấu hình API Key. Bạn vẫn có thể dùng nội dung gốc trực tiếp!", "CHƯA CÓ API KEY");
       return;
     }
+    const controller = isComment ? null : new AbortController();
+    if (controller) postAiControllerRef.current = controller;
     setIsGenerating(true);
     setSettingsFeedback(null);
     try {
@@ -636,7 +649,8 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
         credential_id: apiSource.selectedId,
         prompt: prompt.trim(),
         count: amount,
-      });
+      }, controller?.signal);
+      if (controller?.signal.aborted) return;
       const generatedContent = result[isComment ? "comments" : "posts"] || [];
       const generatedPosts = isDup ? generatedContent.slice(0, 1) : generatedContent;
       setPosts(generatedPosts);
@@ -648,12 +662,16 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
           : `Đã tạo thành công ${generatedPosts.length} ${contentLabel} bằng AI!`,
         "TẠO NỘI DUNG THÀNH CÔNG"
       );
-      setSettingsFeedback({ type: "success", message: `Đã tạo ${generatedPosts.length} bài bằng ${model}` });
+      setSettingsFeedback({ source: "ai", type: "success", message: `Đã tạo ${generatedPosts.length} ${contentLabel} bằng ${modelDisplayName}` });
     } catch (error) {
+      if (controller?.signal.aborted) return;
       toast.error(error.message || "Không thể tạo nội dung AI", "LỖI TẠO NỘI DUNG");
-      setSettingsFeedback({ type: "error", message: error.message || "Không thể tạo nội dung AI" });
+      setSettingsFeedback({ source: "ai", type: "error", message: error.message || "Không thể tạo nội dung AI" });
     } finally {
-      setIsGenerating(false);
+      if (!controller || postAiControllerRef.current === controller) {
+        postAiControllerRef.current = null;
+        setIsGenerating(false);
+      }
     }
   };
 
@@ -687,7 +705,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
         selectedGroupKeys: activeGroups.map((group) => group.key),
       }, draftScope);
     }
-    const hasPostContent = !isComment ? (hasGeneratedContent ? posts.some((post) => String(post || "").replace(/<[^>]*>/g, "").trim()) : aiCount === "multiple" || Number(aiCount) > 1 ? splitPostContent(prompt).length > 0 : Boolean(prompt.trim())) : hasGeneratedContent
+    const hasPostContent = !isComment ? (isMultiplePostContent ? splitPostContent(prompt).length > 0 : hasGeneratedContent ? posts.some((post) => String(post || "").replace(/<[^>]*>/g, "").trim()) : Boolean(prompt.trim())) : hasGeneratedContent
       ? posts.some((post) => String(post || "").replace(/<[^>]*>/g, "").trim())
       : Boolean(prompt.trim());
     const missingSteps = [];
@@ -806,7 +824,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
         ? [contentPool[0] || prompt.trim()]
         : contentPool.slice(0, targetCount).map((p) => p?.trim()).filter(Boolean);
       const finalPosts = !isComment
-        ? (hasGeneratedContent ? posts.map((post) => post?.trim()).filter(Boolean) : aiCount === "multiple" || Number(aiCount) > 1 ? splitPostContent(prompt) : [prompt.trim()])
+        ? (isMultiplePostContent ? splitPostContent(prompt) : hasGeneratedContent ? posts.map((post) => post?.trim()).filter(Boolean) : [prompt.trim()])
         : validPosts.length > 0 ? validPosts : [contentPool[0] || prompt.trim()];
 
       appendCampaignLog("INFO", `Đang gửi chiến dịch ${selectedAccounts.length} tài khoản × ${activeGroups.length} nhóm tới worker...`);
@@ -1027,6 +1045,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
             hasGeneratedContent={hasGeneratedContent}
             setHasGeneratedContent={setHasGeneratedContent}
             onGeneratePosts={generatePosts}
+            onCancelPostGeneration={cancelPostGeneration}
             isLocked={false}
             editorRef={editorRef}
           />
@@ -1064,7 +1083,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
           hasApiKey={hasApiKey}
           modelDisplayName={modelDisplayName}
           generatedCount={generatedCount}
-          postsCount={isComment || hasGeneratedContent ? posts.length : postContentCount}
+          postsCount={isComment || (hasGeneratedContent && !isMultiplePostContent) ? posts.length : postContentCount}
           groupSource={groupSource}
           groupSearch={groupSearch}
           groupFileName={groupFile?.name}

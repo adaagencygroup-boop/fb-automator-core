@@ -66,8 +66,8 @@ export default function GroupSummarySection({
     ],
     [
       <Sparkles key="c" className="size-3.5" />,
-      "API Key",
-      hasApiKey ? `Đã cấu hình (${modelDisplayName})` : "Chưa cấu hình",
+      "API AI",
+      hasApiKey ? `Đã cấu hình (${modelDisplayName})` : "Chưa chọn (chỉ cần khi dùng AI)",
     ],
     [
       <Sparkles key="d" className="size-3.5" />,
@@ -79,14 +79,16 @@ export default function GroupSummarySection({
       "Nguồn nhóm",
       groupSource === "search"
         ? (groupSearch ? `Từ khóa "${groupSearch}" (${activeGroupsCount} nhóm)` : `Tìm theo từ khóa (${activeGroupsCount} nhóm)`)
-        : (groupFileName ? `${groupFileName} (${activeGroupsCount} nhóm)` : `Từ file link nhóm (${activeGroupsCount} nhóm)`),
+        : groupSource === "paste"
+          ? `Dán link (${activeGroupsCount} nhóm)`
+          : (groupFileName ? `${groupFileName} (${activeGroupsCount} nhóm)` : `Nhập từ file (${activeGroupsCount} nhóm)`),
     ],
     [
       <ImageIcon key="f" className="size-3.5" />,
-      "Media đính kèm",
+      "Ảnh/video đính kèm",
       mediaFilesCount
-        ? `${mediaFilesCount} tệp đã chọn (${minMedia} – ${maxMedia} ảnh/${itemLabel})`
-        : "Không kèm media (Văn bản thuần)",
+        ? `${mediaFilesCount} tệp đã chọn (${minMedia} – ${maxMedia} tệp/${itemLabel})`
+        : "Văn bản thuần",
     ],
     [<RefreshCw key="g" className="size-3.5" />, "Luồng chạy", `${threads} luồng · ${browserMode === "hidden" ? "Ẩn trình duyệt" : "Mở trình duyệt"}`],
     [
@@ -105,12 +107,12 @@ export default function GroupSummarySection({
     <div className="space-y-2.5 text-left">
       <p className="flex items-center gap-1.5 border-b border-slate-200 pb-2 text-base font-semibold text-slate-800">
         <Info className="size-3.5 text-primary" />
-        Lưu ý vận hành an toàn
+        Lưu ý cấu hình
       </p>
-      <p className="text-sm text-slate-600">Cần nhập API Key hợp lệ khi muốn tạo tự động nội dung {itemLabel} bằng AI.</p>
-      <p className="text-sm text-slate-600">Thiết lập luồng (1 - 3) và thời gian nghỉ tối thiểu 10 phút để tránh checkpoint.</p>
-      <p className="text-sm text-slate-600">Bật chế độ xáo trộn ngẫu nhiên để nội dung mỗi nhóm là duy nhất.</p>
-      <p className="text-sm text-slate-600">Kiểm tra trạng thái tài khoản Live trước khi nhấn bắt đầu tác vụ.</p>
+      <p className="text-sm text-slate-600">API chỉ cần thiết khi tạo nội dung bằng AI. Bạn có thể dùng nội dung nhập trực tiếp.</p>
+      <p className="text-sm text-slate-600">Số luồng tối đa phụ thuộc số tài khoản đã chọn và không vượt quá 10.</p>
+      <p className="text-sm text-slate-600">Kiểm tra tài khoản, nhóm, nội dung và khoảng nghỉ trước khi bắt đầu.</p>
+      <p className="text-sm text-slate-600">Khi bật hẹn giờ, chiến dịch chạy tại từng khung giờ đã chọn trong hôm nay.</p>
     </div>
   );
 
@@ -130,7 +132,7 @@ export default function GroupSummarySection({
         >
           <button
             type="button"
-            aria-label="Xem lưu ý vận hành an toàn"
+            aria-label="Xem lưu ý cấu hình"
             className="inline-flex rounded-full text-primary transition-colors hover:text-blue-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
           >
             <Info size={20} />
@@ -140,19 +142,19 @@ export default function GroupSummarySection({
     >
       <div className="grid gap-x-10 gap-y-3 text-sm md:grid-cols-2">
         {summaryItems.map(([icon, label, value]) => (
-          <div key={label} className="flex items-center justify-between border-b border-slate-100 pb-2.5">
-            <span className="flex items-center gap-2 text-slate-500">
+          <div key={label} className="flex flex-wrap items-start justify-between gap-x-4 gap-y-1 border-b border-slate-100 pb-2.5">
+            <span className="flex shrink-0 items-center gap-2 text-slate-500 [&>svg]:shrink-0">
               {icon}
               {label}
             </span>
             <strong
-              className={
+              className={`min-w-0 max-w-full break-words text-left font-semibold sm:text-right ${
                 value?.startsWith?.("Đã cấu hình") || (label === "Hẹn giờ" && scheduleEnabled)
                   ? "text-emerald-600"
                   : value === "Chưa cấu hình" || value === "Chưa chọn tài khoản"
                     ? "text-amber-600"
                     : "text-slate-700"
-              }
+              }`}
             >
               {value}
             </strong>

@@ -238,13 +238,15 @@ export function SectionCard({ number, title, description, aside, children, class
   );
 }
 
-export function Field({ label, required = false, children, className = "" }) {
+export function Field({ label, required = false, htmlFor, hint, children, className = "" }) {
+  const Label = htmlFor ? "label" : "span";
   return (
     <div className={`block space-y-1.5 ${className}`}>
-      <span className="block text-sm font-semibold text-slate-600">
+      <Label htmlFor={htmlFor} className="block text-sm font-semibold text-slate-600">
         {label} {required && <span className="text-slate-400">(bắt buộc)</span>}
-      </span>
+      </Label>
       {children}
+      {hint && <p className="text-xs leading-5 text-slate-500">{hint}</p>}
     </div>
   );
 }

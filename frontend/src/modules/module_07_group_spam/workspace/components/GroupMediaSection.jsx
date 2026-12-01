@@ -63,7 +63,8 @@ function LocalMediaPreviewItem({ file, index, onRemove, isLocked }) {
               onRemove(index);
             }}
             className="absolute right-1 top-1 flex size-5 items-center justify-center rounded-full bg-rose-500/90 text-white opacity-90 shadow-sm transition-transform hover:scale-110 hover:bg-rose-600 sm:opacity-0 sm:group-hover:opacity-100"
-            title="Xoá ảnh này"
+            title="Xóa tệp này"
+            aria-label={`Xóa tệp ${file.name}`}
           >
             <X className="size-3" />
           </button>
@@ -151,7 +152,8 @@ function CloudMediaPreviewItem({ item, index, onRemove, isLocked }) {
               onRemove(index);
             }}
             className="absolute right-1 top-1 flex size-5 items-center justify-center rounded-full bg-rose-500/90 text-white opacity-90 shadow-sm transition-transform hover:scale-110 hover:bg-rose-600 sm:opacity-0 sm:group-hover:opacity-100"
-            title="Xoá ảnh này"
+            title="Xóa tệp này"
+            aria-label={`Xóa tệp ${itemName}`}
           >
             <X className="size-3" />
           </button>
@@ -258,7 +260,8 @@ export default function GroupMediaSection({
   return (
     <SectionCard
       number={stepNumber}
-      title="Chọn media (ảnh/video)"
+      title="Chọn ảnh/video"
+      description={`Thêm tối đa 20 tệp ảnh hoặc video, hoặc để trống để ${actionLabel} văn bản thuần.`}
     >
 
       <input
@@ -282,16 +285,16 @@ export default function GroupMediaSection({
             handleFiles(event.dataTransfer.files);
           }}
           disabled={isLocked || totalCount >= MAX_MEDIA_FILES}
-          className={`flex h-[360px] w-full flex-col items-center justify-center rounded-lg border border-dashed transition-colors text-center disabled:cursor-not-allowed disabled:opacity-60`}
+          className="flex min-h-44 w-full flex-col items-center justify-center rounded-lg border border-dashed border-slate-300 px-4 py-8 text-center transition-colors hover:border-primary hover:bg-blue-50/30 disabled:cursor-not-allowed disabled:opacity-60"
         >
           <span className="flex size-10 items-center justify-center rounded-full bg-blue-100 text-primary">
             <Plus size={16} />
           </span>
           <span className="mt-2 text-sm font-bold text-slate-700">
-            {totalCount === 0 ? "Nhấp để tải ảnh/video lên hoặc kéo thả (Tuỳ chọn)" : "Nhấp để chọn thêm ảnh/video"}
+            Nhấp để chọn hoặc kéo thả ảnh/video (không bắt buộc)
           </span>
           <span className="mt-1 text-sm text-slate-400">
-            Hỗ trợ JPG, PNG, MP4 (tối đa {MAX_MEDIA_FILES} tệp) — Nếu không chọn ảnh, hệ thống sẽ tự động {actionLabel} thuần văn bản
+            Hỗ trợ ảnh và video, tối đa {MAX_MEDIA_FILES} tệp.
           </span>
         </button>
       )}
@@ -302,7 +305,7 @@ export default function GroupMediaSection({
         <div className="mt-4 space-y-3">
           <div className="flex items-center justify-between">
             <span className="text-sm font-semibold text-slate-700">
-              Tệp media đã chọn ({totalCount}/{MAX_MEDIA_FILES}):
+              Ảnh/video đã chọn ({totalCount}/{MAX_MEDIA_FILES})
             </span>
             {!isLocked && (
               <button
@@ -311,7 +314,7 @@ export default function GroupMediaSection({
                 className="inline-flex items-center gap-1 text-sm font-medium text-rose-500 transition-colors hover:text-rose-700 hover:underline disabled:opacity-50"
               >
                 <Trash2 size={16} />
-                Xoá tất cả
+                Xóa tất cả
               </button>
             )}
           </div>
@@ -322,13 +325,13 @@ export default function GroupMediaSection({
                 type="button"
                 onClick={() => mediaInputRef.current?.click()}
                 className="group flex aspect-square min-h-28 flex-col items-center justify-center rounded-lg border border-dashed border-blue-200 bg-slate-50/60 text-primary transition-colors hover:border-primary hover:bg-blue-50/50 disabled:cursor-not-allowed disabled:opacity-50"
-                title="Thêm media"
-                aria-label="Thêm media"
+                title="Thêm ảnh/video"
+                aria-label="Thêm ảnh/video"
               >
                 <span className="flex size-10 items-center justify-center rounded-full bg-blue-100 transition-transform group-hover:scale-105">
                   <Plus size={20} />
                 </span>
-                <span className="mt-2 text-sm font-semibold">Thêm ảnh</span>
+                <span className="mt-2 text-sm font-semibold">Thêm ảnh/video</span>
               </button>
             )}
 
@@ -357,8 +360,9 @@ export default function GroupMediaSection({
 
           {/* CHỈ HIỆN KHI CÓ MEDIA: Tối thiểu và Tối đa media mỗi bài / bình luận */}
           <div className="mt-4 grid gap-4 border-t border-slate-100 pt-3 sm:grid-cols-2">
-            <Field label={`Tối thiểu media mỗi ${actionLabel}`}>
+            <Field label={`Số tệp tối thiểu mỗi ${isComment ? "bình luận" : "bài viết"}`} htmlFor="group-media-min">
               <Input
+                id="group-media-min"
                 type="number"
                 min="1"
                 max={totalCount || undefined}
@@ -367,8 +371,9 @@ export default function GroupMediaSection({
                 disabled={isLocked}
               />
             </Field>
-            <Field label={`Tối đa media mỗi ${actionLabel}`}>
+            <Field label={`Số tệp tối đa mỗi ${isComment ? "bình luận" : "bài viết"}`} htmlFor="group-media-max">
               <Input
+                id="group-media-max"
                 type="number"
                 min={minMedia || "1"}
                 max={totalCount || undefined}
@@ -390,7 +395,7 @@ export default function GroupMediaSection({
               </p>
             ) : (
               <p className="text-sm text-slate-500">
-                💡 Hệ thống sẽ <strong>chọn ngẫu nhiên từ {minMedia || 1} đến {maxMedia || 1} tệp</strong> trong tổng số {totalCount} tệp cho mỗi lượt {actionLabel} vào nhóm. Ảnh sẽ được tự động lưu lên Supabase Storage sau khi chạy hoàn thành.
+                Hệ thống sẽ <strong>chọn ngẫu nhiên từ {minMedia || 1} đến {maxMedia || 1} tệp</strong> trong tổng số {totalCount} tệp cho mỗi lượt {actionLabel}.
               </p>
             )}
           </div>

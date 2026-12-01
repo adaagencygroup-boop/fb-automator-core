@@ -524,7 +524,7 @@ export default function GroupSourceSection({
       description="Tìm nhóm trên Facebook hoặc nhập danh sách có sẵn."
       className="relative z-20 !overflow-visible"
       aside={
-        <span className="rounded-full bg-blue-50 px-2.5 py-1 text-[11px] font-semibold text-primary">
+        <span className="shrink-0 whitespace-nowrap rounded-full bg-blue-50 px-2.5 py-1 text-xs font-semibold text-primary">
           {selectedGroupKeys.length}/{baseGroups.length} đã chọn
         </span>
       }
@@ -533,12 +533,13 @@ export default function GroupSourceSection({
         disabled={isLocked}
         className={`min-w-0 ${isLocked ? "pointer-events-none opacity-70" : ""}`}
       >
-        <div className="inline-flex w-full rounded-lg bg-slate-100 p-1 sm:w-auto">
+        <div className="flex w-full flex-wrap gap-1 rounded-lg bg-slate-100 p-1 sm:inline-flex sm:w-auto" role="group" aria-label="Nguồn danh sách nhóm">
           <button
             type="button"
             disabled={isFileProcessing}
+            aria-pressed={groupSource === "search"}
             onClick={() => setGroupSource("search")}
-            className={`flex flex-1 items-center justify-center gap-2 rounded-md px-4 py-2 text-sm font-semibold transition-colors sm:flex-none ${groupSource === "search"
+            className={`flex flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-md px-2 py-2 text-xs font-semibold transition-colors sm:flex-none sm:px-4 sm:text-sm ${groupSource === "search"
               ? "bg-white text-primary shadow-xs"
               : "text-slate-500 hover:text-slate-800"
               }`}
@@ -548,8 +549,9 @@ export default function GroupSourceSection({
           <button
             type="button"
             disabled={isFileProcessing}
+            aria-pressed={groupSource === "file"}
             onClick={() => setGroupSource("file")}
-            className={`flex flex-1 items-center justify-center gap-2 rounded-md px-4 py-2 text-sm font-semibold transition-colors sm:flex-none ${groupSource === "file"
+            className={`flex flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-md px-2 py-2 text-xs font-semibold transition-colors sm:flex-none sm:px-4 sm:text-sm ${groupSource === "file"
               ? "bg-white text-primary shadow-xs"
               : "text-slate-500 hover:text-slate-800"
               }`}
@@ -559,8 +561,9 @@ export default function GroupSourceSection({
           <button
             type="button"
             disabled={isFileProcessing}
+            aria-pressed={groupSource === "paste"}
             onClick={() => setGroupSource("paste")}
-            className={`flex flex-1 items-center justify-center gap-2 rounded-md px-4 py-2 text-sm font-semibold transition-colors sm:flex-none ${groupSource === "paste"
+            className={`flex flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-md px-2 py-2 text-xs font-semibold transition-colors sm:flex-none sm:px-4 sm:text-sm ${groupSource === "paste"
               ? "bg-white text-primary shadow-xs"
               : "text-slate-500 hover:text-slate-800"
               }`}
@@ -573,6 +576,7 @@ export default function GroupSourceSection({
           <div className="mt-3">
             <textarea
               id="module7-group-links"
+              aria-label="Danh sách link nhóm, mỗi link một dòng"
               value={pastedLinks}
               onChange={(event) => setPastedLinks(event.target.value)}
               placeholder={"https://www.facebook.com/groups/123456789\nhttps://www.facebook.com/groups/ten-nhom"}

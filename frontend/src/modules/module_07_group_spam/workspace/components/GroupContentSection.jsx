@@ -96,6 +96,7 @@ export default function GroupContentSection({
   hasGeneratedContent,
   setHasGeneratedContent,
   onGeneratePosts,
+  onCancelPostGeneration,
   isLocked = false,
   editorRef: externalEditorRef,
   stepNumber = "6",
@@ -317,55 +318,57 @@ export default function GroupContentSection({
   const recognizedPosts = splitPostContent(prompt);
   const visiblePosts = multiple ? recognizedPosts : prompt.trim() ? [prompt.trim()] : [];
   const changeMode = (nextMultiple) => {
-      if (nextMultiple === multiple) return;
-      const nextPrompt = nextMultiple ? prompt : recognizedPosts[0] || "";
-      setAiCount(nextMultiple ? "multiple" : "1");
-      setPrompt(nextPrompt);
-      setPosts(nextPrompt.trim() ? (nextMultiple ? splitPostContent(nextPrompt) : [nextPrompt.trim()]) : []);
-      setHasGeneratedContent(false);
+    if (nextMultiple === multiple) return;
+    onCancelPostGeneration?.();
+    const nextPrompt = nextMultiple ? prompt : recognizedPosts[0] || "";
+    setAiCount(nextMultiple ? "multiple" : "1");
+    setPrompt(nextPrompt);
+    setPosts(nextPrompt.trim() ? (nextMultiple ? splitPostContent(nextPrompt) : [nextPrompt.trim()]) : []);
+    setHasGeneratedContent(false);
   };
 
   const postControls = (
-        <div className="space-y-2">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <label htmlFor="group-post-content" className="text-sm font-semibold text-slate-700">Nội dung gốc bài viết</label>
-            <span className="rounded-full border border-blue-200 bg-blue-50 px-3 py-0.5 text-xs font-semibold text-blue-600">
-              Đã nhận diện {visiblePosts.length} nội dung
-            </span>
-          </div>
-          <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5" role="group" aria-label="Chế độ nội dung bài viết">
-            <button type="button" disabled={isLocked} aria-pressed={!multiple} onClick={() => changeMode(false)} className={`rounded-md px-3 py-1 text-sm font-semibold ${!multiple ? "bg-primary text-white" : "text-slate-600 hover:bg-white"}`}>
-              1 nội dung
-            </button>
-            <button type="button" disabled={isLocked} aria-pressed={multiple} onClick={() => changeMode(true)} className={`rounded-md px-3 py-1 text-sm font-semibold ${multiple ? "bg-primary text-white" : "text-slate-600 hover:bg-white"}`}>
-              Nhiều nội dung
-            </button>
-          </div>
-          <Textarea
-            id="group-post-content"
-            value={prompt}
-            onChange={(event) => {
-              const value = event.target.value;
-              setPrompt(value);
-              setPosts(value.trim() ? (multiple ? splitPostContent(value) : [value.trim()]) : []);
-              setHasGeneratedContent(false);
-            }}
-            disabled={isLocked}
-            placeholder={multiple ? `Nhập bài viết thứ nhất\n${POST_SEPARATOR}\nNhập bài viết thứ hai` : "Nhập nội dung bài viết tại đây..."}
-            className="min-h-44 resize-y text-sm leading-6"
-          />
-          {multiple && <p className="text-xs text-slate-500">Đặt ít nhất 3 dấu gạch ngang trên một dòng riêng để ngăn cách các bài viết (ví dụ: <code>{POST_SEPARATOR}</code>).</p>}
-          <div className="flex flex-wrap items-end gap-3 rounded-lg border border-purple-100 bg-purple-50/40 p-3">
-            <label className="space-y-1 text-xs font-semibold text-slate-600">
-              <span className="block">Số bài AI tạo (1–20)</span>
-              <Input type="number" min={1} max={20} value={postAiCount} disabled={isLocked || isGenerating} onChange={(event) => setPostAiCount(event.target.value)} onBlur={() => setPostAiCount(String(Math.max(1, Math.min(20, Number(postAiCount) || 1))))} className="h-9 w-24 bg-white text-center" />
-            </label>
-            <Button type="button" variant="outline" disabled={isLocked || isGenerating || !prompt.trim() || prompt.length > 2000} onClick={() => onGeneratePosts(Number(postAiCount) || 1)} className="border-purple-200 bg-white text-purple-700 hover:bg-purple-100 hover:text-purple-800">
-              <Sparkles className="mr-2" size={16} />{isGenerating ? "Đang tạo nội dung AI..." : "Tạo nội dung AI (Hỗ trợ)"}
-            </Button>
-            <p className="w-full text-xs text-slate-500">AI dùng nội dung gốc phía trên làm gợi ý, tối đa 2.000 ký tự. Bạn có thể chỉnh từng kết quả trước khi đăng.</p>
-          </div>
-        </div>
+    <div className="space-y-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <label htmlFor="group-post-content" className="text-sm font-semibold text-slate-700">Nội dung gốc bài viết</label>
+        <span role="status" className="rounded-full border border-blue-200 bg-blue-50 px-3 py-0.5 text-xs font-semibold text-blue-600">
+          Đã nhận diện {visiblePosts.length} nội dung
+        </span>
+      </div>
+      <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5" role="group" aria-label="Chế độ nội dung bài viết">
+        <button type="button" disabled={isLocked} aria-pressed={!multiple} onClick={() => changeMode(false)} className={`rounded-md px-3 py-1 text-sm font-semibold ${!multiple ? "bg-primary text-white" : "text-slate-600 hover:bg-white"}`}>
+          Nội dung mẫu
+        </button>
+        <button type="button" disabled={isLocked} aria-pressed={multiple} onClick={() => changeMode(true)} className={`rounded-md px-3 py-1 text-sm font-semibold ${multiple ? "bg-primary text-white" : "text-slate-600 hover:bg-white"}`}>
+          Nhiều nội dung
+        </button>
+      </div>
+      <Textarea
+        id="group-post-content"
+        value={prompt}
+        onChange={(event) => {
+          const value = event.target.value;
+          setPrompt(value);
+          setPosts(value.trim() ? (multiple ? splitPostContent(value) : [value.trim()]) : []);
+          setHasGeneratedContent(false);
+        }}
+        disabled={isLocked}
+        aria-describedby={multiple ? "group-post-separator-hint" : undefined}
+        placeholder={multiple ? `Nhập bài viết thứ nhất\n${POST_SEPARATOR}\nNhập bài viết thứ hai` : "Nhập nội dung bài viết tại đây..."}
+        className="min-h-44 resize-y text-sm leading-6"
+      />
+      {multiple && <p id="group-post-separator-hint" className="text-xs text-slate-500">Đặt ít nhất 3 dấu gạch ngang trên một dòng riêng để ngăn cách các bài viết (ví dụ: <code>{POST_SEPARATOR}</code>).</p>}
+      {!multiple && <div className="flex flex-wrap items-end gap-3 rounded-lg border border-purple-100 bg-purple-50/40 p-3">
+        <label className="space-y-1 text-xs font-semibold text-slate-600">
+          <span className="block">Số bài AI tạo (1–20)</span>
+          <Input type="number" min={1} max={20} value={postAiCount} disabled={isLocked || isGenerating} onChange={(event) => setPostAiCount(event.target.value)} onBlur={() => setPostAiCount(String(Math.max(1, Math.min(20, Number(postAiCount) || 1))))} className="h-9 w-24 bg-white text-center" />
+        </label>
+        <Button type="button" variant="outline" disabled={isLocked || isGenerating || !prompt.trim() || prompt.length > 2000} onClick={() => onGeneratePosts(Number(postAiCount) || 1)} className="border-purple-200 bg-white text-purple-700 hover:bg-purple-100 hover:text-purple-800">
+          <Sparkles className="mr-2" size={16} />{isGenerating ? "Đang tạo nội dung AI..." : "Tạo nội dung AI (Hỗ trợ)"}
+        </Button>
+        <p className="w-full text-xs text-slate-500">AI dùng nội dung gốc phía trên làm gợi ý, tối đa 2.000 ký tự. Bạn có thể chỉnh từng kết quả trước khi đăng.</p>
+      </div>}
+    </div>
   );
 
   return (
@@ -373,6 +376,7 @@ export default function GroupContentSection({
       <SectionCard
         number={stepNumber}
         title={isComment ? "Tạo nội dung bình luận" : "Tạo nội dung bài viết"}
+        description={isComment ? "Nhập bình luận mẫu hoặc tạo các biến thể bằng AI." : "Nhập nội dung mẫu hoặc nhiều bài viết, mỗi bài ngăn cách bằng một dòng dấu gạch ngang."}
       >
         {isComment ? <div className="grid gap-4 md:grid-cols-[1fr_320px]">
           <Field
@@ -455,7 +459,7 @@ export default function GroupContentSection({
           </div>
         </div> : postControls}
 
-        {hasGeneratedContent && posts.some((p) => p && p.trim()) && (
+        {hasGeneratedContent && (isComment || !multiple) && posts.some((p) => p && p.trim()) && (
           <div className="mt-5 rounded-lg border border-slate-100 bg-slate-50/50 p-4">
             <div className="mb-3 flex items-center justify-between">
               <div>
@@ -474,7 +478,7 @@ export default function GroupContentSection({
                   className="text-slate-600 hover:text-slate-800 text-sm"
                   disabled={isLocked || !prompt.trim()}
                   onClick={isComment ? handleConfirmOriginalContent : () => {
-                    setPosts(multiple ? splitPostContent(prompt) : [prompt.trim()]);
+                    setPosts([prompt.trim()]);
                     setActivePost(0);
                     setHasGeneratedContent(false);
                   }}

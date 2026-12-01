@@ -56,6 +56,8 @@ export default function GroupAccountSection({
     () => filteredAccounts.filter((account) => String(account.login_status || "").toLowerCase() === "logged_in"),
     [filteredAccounts]
   );
+  const eligibleDisplayedAccounts = displayedAccounts.filter(isEligible);
+  const allDisplayedSelected = eligibleDisplayedAccounts.length > 0 && eligibleDisplayedAccounts.every((account) => selectedAccountKeys.includes(account.key));
 
   const tableContainerRef = useRef(null);
   const rowsRef = useRef(filteredAccounts);
@@ -104,7 +106,10 @@ export default function GroupAccountSection({
 
   // Chọn tất cả tài khoản trong kết quả lọc
   const handleSelectAll = () => {
-    setSelectedAccountKeys(filteredAccounts.filter(isEligible).map((account) => account.key));
+    const visibleKeys = new Set(eligibleDisplayedAccounts.map((account) => account.key));
+    setSelectedAccountKeys((current) => allDisplayedSelected
+      ? current.filter((key) => !visibleKeys.has(key))
+      : [...new Set([...current, ...visibleKeys])]);
   };
 
   // Làm mới và đồng bộ lại danh sách tài khoản
@@ -117,15 +122,16 @@ export default function GroupAccountSection({
     <SectionCard
       number={stepNumber}
       title="Chọn tài khoản"
-      description="Chọn danh sách tài khoản Facebook sẽ thực hiện đăng bài và tương tác"
+      description="Chọn tài khoản Facebook đang Live và đã đăng nhập để thực hiện chiến dịch."
     >
       <div className="mb-4 flex flex-wrap items-center gap-2">
-        <div className="relative min-w-[240px] flex-1">
+        <div className="relative min-w-0 basis-full flex-1 sm:basis-0">
           <Search className="absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-slate-400" />
           <Input
             value={accountSearch}
             onChange={(event) => setAccountSearch(event.target.value)}
             placeholder="Tìm kiếm UID, tên tài khoản Facebook..."
+            aria-label="Tìm tài khoản theo UID, tên hoặc email"
             className="pl-9 disabled:cursor-not-allowed disabled:bg-slate-50 disabled:text-slate-500"
           />
         </div>
@@ -133,9 +139,13 @@ export default function GroupAccountSection({
           type="button"
           variant="outline"
           onClick={handleSelectAll}
+          disabled={accountsLoading || eligibleDisplayedAccounts.length === 0}
           className="cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
         >
-          <Check className="mr-1.5 size-3.5" /> Chọn tất cả
+          <Check className="mr-1.5 size-3.5" /> {allDisplayedSelected ? "Bỏ chọn tất cả" : "Chọn tất cả"}
+        </Button>
+        <Button type="button" variant="outline" onClick={handleRefresh} disabled={accountsLoading}>
+          <RefreshCw className={`mr-1.5 size-3.5 ${accountsLoading ? "animate-spin" : ""}`} /> Làm mới
         </Button>
       </div>
 
@@ -146,13 +156,10 @@ export default function GroupAccountSection({
               <tr className="border-b border-slate-200">
                 <th className="w-12 px-4 py-3">
                   <Checkbox
-                    checked={
-                      displayedAccounts.some(isEligible) &&
-                      displayedAccounts.filter(isEligible).every((account) => selectedAccountKeys.includes(account.key))
-                    }
-                    onCheckedChange={(checked) =>
-                      setSelectedAccountKeys(checked ? displayedAccounts.filter(isEligible).map((account) => account.key) : [])
-                    }
+                    checked={allDisplayedSelected}
+                    disabled={accountsLoading || eligibleDisplayedAccounts.length === 0}
+                    aria-label={allDisplayedSelected ? "Bỏ chọn tất cả tài khoản đang hiển thị" : "Chọn tất cả tài khoản đang hiển thị"}
+                    onCheckedChange={handleSelectAll}
                   />
                 </th>
                 <th className="px-3 py-3 font-semibold">Tài khoản Facebook</th>
@@ -179,6 +186,7 @@ export default function GroupAccountSection({
                       <Checkbox
                         checked={selected}
                         disabled={!eligible}
+                        aria-label={`Chọn tài khoản ${account.name || account.uid}`}
                         onCheckedChange={(checked) => toggleAccount(account.key, checked)}
                       />
                     </td>
@@ -208,7 +216,7 @@ export default function GroupAccountSection({
                         <span className="font-semibold text-red-500">● Die</span>
                       ) : (
                         <span className="font-semibold text-slate-400">
-                          ● {account.status || "Chưa check"}
+                          ● {account.status || "Chưa kiểm tra"}
                         </span>
                       )}
                     </td>
@@ -226,13 +234,13 @@ export default function GroupAccountSection({
                       <Users className="size-8 text-slate-300" />
                       <p className="text-xs font-semibold text-slate-600">
                         {effectiveAccounts.length === 0
-                          ? "Chưa có tài khoản Facebook nào trong Module 2 (Quản lý tài khoản)"
+                          ? "Chưa có tài khoản Facebook"
                           : "Không tìm thấy tài khoản Facebook phù hợp"}
                       </p>
                       <p className="max-w-md text-[11px] text-slate-400">
                         {effectiveAccounts.length === 0
-                          ? "Vui lòng vào Module 2 để thêm hoặc import tài khoản Facebook, sau đó quay lại để chọn tài khoản đi seeding."
-                          : "Thử tìm kiếm với từ khóa khác hoặc bấm nút làm mới."}
+                          ? "Thêm tài khoản trong Quản lý tài khoản Facebook, sau đó quay lại để chọn."
+                          : "Chỉ tài khoản đã đăng nhập được hiển thị. Thử từ khóa khác hoặc làm mới danh sách."}
                       </p>
                       {effectiveAccounts.length === 0 ? (
                         <div className="pt-2">
@@ -240,7 +248,7 @@ export default function GroupAccountSection({
                             href="/accounts"
                             className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-semibold text-white shadow-xs hover:bg-primary/90"
                           >
-                            <Plus className="size-3.5" /> Thêm tài khoản tại Module 2
+                            <Plus className="size-3.5" /> Quản lý tài khoản Facebook
                           </Link>
                         </div>
                       ) : null}
@@ -281,7 +289,7 @@ export default function GroupAccountSection({
       </div>
 
       {/* THÔNG TIN HỖ TRỢ & HƯỚNG DẪN CHỌN */}
-      <div className="mt-2.5 flex items-center justify-between text-sm text-slate-400">
+      <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
         <span className="flex items-center gap-1 text-slate-400">
           {effectiveAccounts.length > 0 && (
             <span>Tổng cộng: <strong className="text-slate-600">{effectiveAccounts.length}</strong> tài khoản</span>
@@ -295,7 +303,7 @@ export default function GroupAccountSection({
 
       <div className="mt-4 border-t border-slate-100 pt-4 text-xs text-slate-500">
         {selectedAccountKeys.length > 0
-          ? `Đã chọn ${selectedAccountKeys.length}/${effectiveAccounts.length} Tài khoản`
+          ? `Đã chọn ${selectedAccountKeys.length}/${effectiveAccounts.length} tài khoản`
           : "Chưa chọn tài khoản nào"}
       </div>
     </SectionCard>

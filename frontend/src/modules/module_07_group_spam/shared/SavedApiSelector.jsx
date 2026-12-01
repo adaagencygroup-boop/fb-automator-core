@@ -4,7 +4,7 @@ import CustomSelect from "@/components/ui/custom-select";
 import { Button } from "@/components/ui/button";
 import { modelLabel } from "./aiModels";
 
-export default function SavedApiSelector({ source, disabled = false, onChange, showActions = true }) {
+export default function SavedApiSelector({ source, disabled = false, onChange, showActions = true, required = true }) {
   const configuredApis = (source.apis || []).filter((item) => item.configured);
   const options = configuredApis.map((item) => ({
     value: item.id,
@@ -16,7 +16,7 @@ export default function SavedApiSelector({ source, disabled = false, onChange, s
       {source.loading ? (
         <p role="status" className="text-xs text-slate-500">Đang tải API đã cấu hình...</p>
       ) : configuredApis.length > 0 ? (
-        <Field label="API đã cấu hình" required>
+        <Field label="API đã cấu hình" required={required}>
           <CustomSelect
             value={source.selected?.id || ""}
             onChange={(val) => {
@@ -24,7 +24,7 @@ export default function SavedApiSelector({ source, disabled = false, onChange, s
               onChange?.();
             }}
             options={options}
-            placeholder="Chọn API từ User Profile"
+            placeholder="Chọn API trong Hồ sơ cá nhân"
             disabled={disabled}
             size="md"
           />

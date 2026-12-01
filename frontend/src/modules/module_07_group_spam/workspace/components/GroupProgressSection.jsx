@@ -67,12 +67,14 @@ return (
           disabled={!logs.length}
           className="rounded-lg px-2.5 py-1 text-sm font-semibold text-slate-500 transition-colors hover:bg-slate-200/50 hover:text-slate-800 disabled:opacity-40"
         >
-          Xóa logs
+          Xóa nhật ký
         </button>
         <button
           type="button"
           onClick={() => setExpanded((value) => !value)}
           title={expanded ? "Thu nhỏ nhật ký" : "Mở rộng nhật ký"}
+          aria-label={expanded ? "Thu nhỏ nhật ký" : "Mở rộng nhật ký"}
+          aria-expanded={expanded}
           className="rounded-lg p-1 text-slate-400 transition-colors hover:bg-slate-200/50 hover:text-slate-800"
         >
           {expanded ? <Minimize2 className="size-3.5" /> : <Maximize2 className="size-3.5" />}

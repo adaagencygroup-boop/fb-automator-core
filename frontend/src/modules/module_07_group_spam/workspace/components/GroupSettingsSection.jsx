@@ -18,13 +18,13 @@ export default function GroupSettingsSection({
   stepNumber = "3",
 }) {
   const busy = settingsLoading;
-  const maxThreads = Math.max(1, selectedAccountCount);
+  const maxThreads = Math.min(10, Math.max(1, selectedAccountCount));
 
   return (
     <SectionCard
       number={stepNumber}
       title="Cấu hình API & thông số chung"
-      description="Chọn API đã cấu hình trong Hồ sơ cá nhân để tạo nội dung và số luồng xử lý song song."
+      description="Thiết lập trình duyệt, số luồng chạy và API khi cần tạo nội dung bằng AI."
       className="relative z-20 !overflow-visible"
     >
       <div className="grid gap-3 lg:grid-cols-2">
@@ -37,10 +37,10 @@ export default function GroupSettingsSection({
               </span>
               <div className="min-w-0">
                 <p className="text-base font-semibold text-slate-700">Mô hình và API AI</p>
-                <p className="text-xs text-slate-400">Chọn API để tự động sinh nội dung bài viết và bình luận</p>
+                <p className="text-xs text-slate-500">Chỉ cần chọn API khi tạo nội dung bằng AI.</p>
               </div>
             </div>
-            <SavedApiSelector source={apiSource} disabled={busy} showActions={false} />
+            <SavedApiSelector source={apiSource} disabled={busy} showActions={false} required={false} />
           </div>
         </div>
 
@@ -58,8 +58,9 @@ export default function GroupSettingsSection({
             </div>
 
             <div className="space-y-3">
-              <Field label={`Số luồng (${maxThreads})`}>
+              <Field label={`Số luồng (1–${maxThreads})`} htmlFor="group-thread-count">
                 <Input
+                  id="group-thread-count"
                   type="number"
                   min="1"
                   max={maxThreads}
@@ -73,9 +74,10 @@ export default function GroupSettingsSection({
                     const nextThreads = Number(nextValue);
                     setThreads(String(Math.min(Math.max(1, nextThreads), maxThreads)));
                   }}
+                  onBlur={() => setThreads(String(Math.min(maxThreads, Math.max(1, Math.trunc(Number(threads) || 1)))))}
                   disabled={busy}
                   placeholder={`1 - ${maxThreads}`}
-                  className="h-9 bg-white text-xs font-medium"
+                  className="h-9 bg-white text-sm font-medium"
                 />
               </Field>
               <div>
