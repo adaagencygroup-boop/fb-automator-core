@@ -35,6 +35,7 @@ MAX_KEYWORDS = 20
 NO_GROWTH_ROUNDS = 8        # 8 lượt liên tiếp (~30s) không ra nhóm mới và không còn đang tải → hết kết quả
 MAX_LOADING_WAITS = 6       # Facebook đang tải (spinner) thì chờ thêm, không tính là "không có gì mới"
 MAX_ROUNDS = 400            # chặn an toàn cho 1 từ khóa
+MAX_CAPACITY_GROUPS = 500   # Kiểm tra dừng khi đã đếm đủ 500 nhóm quét được
 LOG_LIMIT = 400
 
 # Trạng thái trang kết quả. Chỉ xét phần CUỐI khung kết quả (không đọc mô tả nhóm ở giữa trang),
@@ -296,8 +297,14 @@ def count_keyword_groups(
                 count += 1
                 if not gid or gid not in known_ids:
                     fresh += 1
+                if count >= MAX_CAPACITY_GROUPS:
+                    break
         if on_progress:
             on_progress(total=total, count=count, fresh=fresh)
+        if count >= MAX_CAPACITY_GROUPS:
+            reason = f"đã đủ tối đa {MAX_CAPACITY_GROUPS} nhóm — dừng kiểm tra"
+            log(f"✅ «{keyword}» đã đủ {MAX_CAPACITY_GROUPS} nhóm quét được — dừng cuộn.", "info")
+            break
         try:
             flags = driver.execute_script(_END_OF_RESULTS_JS) or {}
         except Exception as exc:
@@ -359,6 +366,8 @@ def summarize_groups(
             count += 1
             if str(g.get("id") or "") not in known_ids:
                 fresh += 1
+            if count >= MAX_CAPACITY_GROUPS:
+                break  # kết quả lưu từ trước khi có giới hạn cũng chỉ tính tối đa 500
     return {"total": total, "count": count, "fresh": fresh}
 
 
