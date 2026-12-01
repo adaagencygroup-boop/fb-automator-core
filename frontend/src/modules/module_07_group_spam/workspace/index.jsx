@@ -539,7 +539,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
   const selectedGroups = currentGroupPool.filter((group) => selectedGroupKeys.includes(group.key));
   const activeGroupsCount = selectedGroups.length;
   const postContentCount = aiCount === "multiple" || Number(aiCount) > 1 ? splitPostContent(prompt).length : Number(Boolean(prompt.trim()));
-  const generatedCount = isComment ? posts.filter((post) => post.trim()).length : postContentCount;
+  const generatedCount = isComment ? posts.filter((post) => post.trim()).length : hasGeneratedContent ? posts.filter((post) => post.trim()).length : postContentCount;
   const totalPlanned = activeGroupsCount * selectedAccounts.length * (scheduleEnabled ? scheduleTimes.length : 1);
   const hasApiKey = Boolean(apiSource.selected) && !apiSource.loading;
 
@@ -606,22 +606,26 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
     }
   };
 
-  const generatePosts = async () => {
-    const isDup = aiCount === "duplicate" || aiCount === "1" || Number(aiCount) === 1;
+  const generatePosts = async (requestedCount) => {
+    const isDup = isComment ? aiCount === "duplicate" || aiCount === "1" || Number(aiCount) === 1 : Number(requestedCount) === 1;
     const amount = isDup
       ? 1
-      : Math.max(1, Math.min(10, Number(aiCount) || 1));
+      : Math.max(1, Math.min(isComment ? 10 : 20, Number(isComment ? aiCount : requestedCount) || 1));
     if (!prompt.trim()) {
       setSettingsFeedback({ type: "error", message: "Hãy nhập nội dung gốc / mô tả trước khi tạo nội dung AI" });
       toast.warning("Hãy nhập nội dung gốc trước khi tạo nội dung AI!", "THIẾU NỘI DUNG");
       return;
     }
+    if (prompt.length > 2000) {
+      toast.warning("AI chỉ nhận tối đa 2.000 ký tự nội dung gốc.", "NỘI DUNG QUÁ DÀI");
+      return;
+    }
     if (!hasApiKey) {
       setSettingsFeedback({
         type: "error",
-        message: "Chưa cấu hình API Key cho model đã chọn. Bạn có thể nhấn 'Xác nhận nội dung gốc' để sử dụng trực tiếp mà không cần AI.",
+        message: "Chưa cấu hình API Key cho model đã chọn. Bạn vẫn có thể dùng nội dung gốc trực tiếp mà không cần AI.",
       });
-      toast.error("Chưa cấu hình API Key. Bạn có thể bấm 'Xác nhận nội dung gốc' để sử dụng trực tiếp!", "CHƯA CÓ API KEY");
+      toast.error("Chưa cấu hình API Key. Bạn vẫn có thể dùng nội dung gốc trực tiếp!", "CHƯA CÓ API KEY");
       return;
     }
     setIsGenerating(true);
@@ -683,7 +687,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
         selectedGroupKeys: activeGroups.map((group) => group.key),
       }, draftScope);
     }
-    const hasPostContent = !isComment ? (aiCount === "multiple" || Number(aiCount) > 1 ? splitPostContent(prompt).length > 0 : Boolean(prompt.trim())) : hasGeneratedContent
+    const hasPostContent = !isComment ? (hasGeneratedContent ? posts.some((post) => String(post || "").replace(/<[^>]*>/g, "").trim()) : aiCount === "multiple" || Number(aiCount) > 1 ? splitPostContent(prompt).length > 0 : Boolean(prompt.trim())) : hasGeneratedContent
       ? posts.some((post) => String(post || "").replace(/<[^>]*>/g, "").trim())
       : Boolean(prompt.trim());
     const missingSteps = [];
@@ -802,7 +806,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
         ? [contentPool[0] || prompt.trim()]
         : contentPool.slice(0, targetCount).map((p) => p?.trim()).filter(Boolean);
       const finalPosts = !isComment
-        ? (aiCount === "multiple" || Number(aiCount) > 1 ? splitPostContent(prompt) : [prompt.trim()])
+        ? (hasGeneratedContent ? posts.map((post) => post?.trim()).filter(Boolean) : aiCount === "multiple" || Number(aiCount) > 1 ? splitPostContent(prompt) : [prompt.trim()])
         : validPosts.length > 0 ? validPosts : [contentPool[0] || prompt.trim()];
 
       appendCampaignLog("INFO", `Đang gửi chiến dịch ${selectedAccounts.length} tài khoản × ${activeGroups.length} nhóm tới worker...`);
@@ -1060,7 +1064,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
           hasApiKey={hasApiKey}
           modelDisplayName={modelDisplayName}
           generatedCount={generatedCount}
-          postsCount={isComment ? posts.length : postContentCount}
+          postsCount={isComment || hasGeneratedContent ? posts.length : postContentCount}
           groupSource={groupSource}
           groupSearch={groupSearch}
           groupFileName={groupFile?.name}

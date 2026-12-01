@@ -52,6 +52,10 @@ class ConnectionTestInput(BaseModel):
 
 class GeneratePostsInput(ConnectionTestInput):
     prompt: str = Field(min_length=3, max_length=2000)
+    count: int = Field(ge=1, le=20)
+
+
+class GenerateCommentsInput(GeneratePostsInput):
     count: int = Field(ge=1, le=10)
 
 
@@ -190,6 +194,7 @@ __all__ = [
     "CampaignInput",
     "ConnectionTestInput",
     "GeneratePostsInput",
+    "GenerateCommentsInput",
     "AccountDTO",
     "GroupDTO",
     "ModelListInput",

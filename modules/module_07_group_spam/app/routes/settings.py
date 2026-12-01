@@ -16,6 +16,7 @@ from ..schemas.request import (
     CredentialInput,
     ConnectionTestInput,
     GeneratePostsInput,
+    GenerateCommentsInput,
     ModelListInput,
     SettingsInput,
 )
@@ -109,7 +110,7 @@ async def list_credentials():
 
 
 @router.post("/ai/generate-comments")
-async def create_ai_comments(item: GeneratePostsInput):
+async def create_ai_comments(item: GenerateCommentsInput):
     key = _resolved_key(item.model, item.api_key, item.credential_id)
     try:
         comments = await asyncio.to_thread(generate_posts, item.model, key, item.prompt, item.count, comment=True)

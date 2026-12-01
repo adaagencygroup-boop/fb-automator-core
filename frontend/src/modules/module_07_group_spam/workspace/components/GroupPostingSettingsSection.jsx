@@ -1,6 +1,6 @@
 "use client";
 
-import React from "react";
+import React, { useState } from "react";
 import { CalendarDays, Clock3, Plus, X } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import CustomSelect from "@/components/ui/custom-select";
@@ -21,6 +21,8 @@ export default function GroupPostingSettingsSection({
   stepNumber = "7",
   contentType = "post",
 }) {
+  const [duplicateTimeWarning, setDuplicateTimeWarning] = useState(false);
+  const hasDuplicateTimes = new Set(scheduleTimes.filter(Boolean)).size !== scheduleTimes.filter(Boolean).length;
   const minDelay = delayUnit === "minutes" ? 1 : 10;
   const maxDelay = 60;
   const limitDelay = (value, setter) => {
@@ -39,17 +41,15 @@ export default function GroupPostingSettingsSection({
     setDelayUnit(nextUnit);
   };
   const addScheduleTime = () => {
-    setScheduleTimes((current) => {
-      const used = new Set(current);
-      const [hours, minutes] = (current.at(-1) || "08:00").split(":").map(Number);
-      const start = hours * 60 + minutes;
-      for (let offset = 60; offset < 1500; offset += 60) {
-        const total = (start + offset) % 1440;
-        const next = `${String(Math.floor(total / 60)).padStart(2, "0")}:${String(total % 60).padStart(2, "0")}`;
-        if (!used.has(next)) return [...current, next];
-      }
-      return current;
-    });
+    const [hours, minutes] = (scheduleTimes.at(-1) || "08:00").split(":").map(Number);
+    const total = (hours * 60 + minutes + 60) % 1440;
+    const next = `${String(Math.floor(total / 60)).padStart(2, "0")}:${String(total % 60).padStart(2, "0")}`;
+    if (scheduleTimes.includes(next)) {
+      setDuplicateTimeWarning(true);
+      return;
+    }
+    setDuplicateTimeWarning(false);
+    setScheduleTimes((current) => [...current, next]);
   };
   const actionLabel = contentType === "comment" ? "bình luận" : "đăng bài";
   return (
@@ -160,14 +160,24 @@ export default function GroupPostingSettingsSection({
                   <label className="relative min-w-0 flex-1">
                     <span className="sr-only">Khung giờ {index + 1}</span>
                     <Clock3 className="absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-slate-400" />
-                    <Input type="time" disabled={isLocked || !scheduleEnabled} value={time} onChange={(event) => setScheduleTimes((current) => current.map((item, itemIndex) => itemIndex === index ? event.target.value : item))} className="h-9 bg-white pl-9 text-xs" />
+                    <Input type="time" disabled={isLocked || !scheduleEnabled} value={time} aria-invalid={Boolean(time && scheduleTimes.some((item, itemIndex) => itemIndex !== index && item === time))} onChange={(event) => {
+                      const nextTime = event.target.value;
+                      if (nextTime && scheduleTimes.some((item, itemIndex) => itemIndex !== index && item === nextTime)) {
+                        setScheduleTimes((current) => [...current]);
+                        setDuplicateTimeWarning(true);
+                        return;
+                      }
+                      setDuplicateTimeWarning(false);
+                      setScheduleTimes((current) => current.map((item, itemIndex) => itemIndex === index ? nextTime : item));
+                    }} className={`h-9 bg-white pl-9 text-xs ${time && scheduleTimes.some((item, itemIndex) => itemIndex !== index && item === time) ? "border-red-400" : ""}`} />
                   </label>
-                  <button type="button" aria-label={`Xóa khung giờ ${index + 1}`} disabled={isLocked || !scheduleEnabled || scheduleTimes.length === 1} onClick={() => setScheduleTimes((current) => current.filter((_, itemIndex) => itemIndex !== index))} className="flex size-9 shrink-0 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-400 hover:text-red-600 disabled:cursor-not-allowed disabled:opacity-40">
+                  <button type="button" aria-label={`Xóa khung giờ ${index + 1}`} disabled={isLocked || !scheduleEnabled || scheduleTimes.length === 1} onClick={() => { setDuplicateTimeWarning(false); setScheduleTimes((current) => current.filter((_, itemIndex) => itemIndex !== index)); }} className="flex size-9 shrink-0 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-400 hover:text-red-600 disabled:cursor-not-allowed disabled:opacity-40">
                     <X size={15} />
                   </button>
                 </div>
               ))}
             </div>
+            {scheduleEnabled && (duplicateTimeWarning || hasDuplicateTimes) && <p role="alert" className="mt-2 text-xs text-red-600">Khung giờ này đã được chọn. Vui lòng chọn giờ khác.</p>}
             {scheduleEnabled && <p className="mt-2 text-xs text-slate-400">Chiến dịch sẽ chạy một lượt tại mỗi khung giờ đã chọn trong hôm nay.</p>}
           </div>
         </div>

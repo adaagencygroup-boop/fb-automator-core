@@ -1,6 +1,7 @@
 """AI provider adapters used by the local Module 7 API."""
 from __future__ import annotations
 import re
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, Protocol
 
 import requests
@@ -297,6 +298,18 @@ def generate_posts(
     comment: bool = False,
     caller: Callable[[str, str, str], str] = call_model,
 ) -> list[str]:
-    prompt = _build_generation_prompt(topic, count, comment=comment)
-    raw = caller(model, api_key, prompt)
-    return _parse_generated_items(raw, count)
+    batch_limit = 10 if comment else 3
+    batch_sizes = [min(batch_limit, count - start) for start in range(0, count, batch_limit)]
+
+    def generate_batch(batch: tuple[int, int]) -> list[str]:
+        index, batch_size = batch
+        prompt = _build_generation_prompt(topic, batch_size, comment=comment)
+        if len(batch_sizes) > 1:
+            prompt += f"\n\nĐợt {index + 1}/{len(batch_sizes)}: hãy diễn đạt khác các đợt còn lại."
+        return _parse_generated_items(caller(model, api_key, prompt), batch_size)
+
+    if len(batch_sizes) == 1:
+        return generate_batch((0, batch_sizes[0]))
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        batches = executor.map(generate_batch, enumerate(batch_sizes))
+        return [post for batch in batches for post in batch]

@@ -48,7 +48,7 @@ export function getGeminiModels(data) {
 }
 
 export function generateGroupPosts(data) {
-  return api.post("/api/groups/ai/generate-posts", data);
+  return api.post("/api/groups/ai/generate-posts", data, { timeout: 240000 });
 }
 
 export const generateGroupComments = (data) => api.post("/api/groups/ai/generate-comments", data);

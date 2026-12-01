@@ -115,6 +115,7 @@ export default function GroupContentSection({
   const [linkUrl, setLinkUrl] = useState("");
   const [linkText, setLinkText] = useState("");
   const [linkError, setLinkError] = useState("");
+  const [postAiCount, setPostAiCount] = useState("1");
 
   useEffect(() => {
     postsRef.current = posts;
@@ -134,9 +135,11 @@ export default function GroupContentSection({
     }
   }, [activePost, posts, hasGeneratedContent, editorRef]);
 
-  const isDuplicateContent = aiCount === "duplicate" || aiCount === "1" || Number(aiCount) === 1;
+  const isDuplicateContent = isComment
+    ? aiCount === "duplicate" || aiCount === "1" || Number(aiCount) === 1
+    : posts.length <= 1;
   const numCount = isDuplicateContent ? 1 : Math.max(1, Math.min(10, parseInt(aiCount, 10) || 1));
-  const targetLength = isDuplicateContent ? 1 : numCount;
+  const targetLength = isComment ? (isDuplicateContent ? 1 : numCount) : Math.max(1, posts.length);
   const displayPosts = Array.from({ length: targetLength }, (_, i) => posts[i] ?? "");
   const activePostLength = String(posts[activePost] || "").replace(/<[^>]*>/g, "").length;
 
@@ -310,21 +313,19 @@ export default function GroupContentSection({
     reader.readAsDataURL(file);
   };
 
-  if (!isComment) {
-    const multiple = aiCount === "multiple" || Number(aiCount) > 1;
-    const recognizedPosts = splitPostContent(prompt);
-    const visiblePosts = multiple ? recognizedPosts : prompt.trim() ? [prompt.trim()] : [];
-    const changeMode = (nextMultiple) => {
+  const multiple = aiCount === "multiple" || Number(aiCount) > 1;
+  const recognizedPosts = splitPostContent(prompt);
+  const visiblePosts = multiple ? recognizedPosts : prompt.trim() ? [prompt.trim()] : [];
+  const changeMode = (nextMultiple) => {
       if (nextMultiple === multiple) return;
       const nextPrompt = nextMultiple ? prompt : recognizedPosts[0] || "";
       setAiCount(nextMultiple ? "multiple" : "1");
       setPrompt(nextPrompt);
       setPosts(nextPrompt.trim() ? (nextMultiple ? splitPostContent(nextPrompt) : [nextPrompt.trim()]) : []);
       setHasGeneratedContent(false);
-    };
+  };
 
-    return (
-      <SectionCard number={stepNumber} title="Tạo nội dung bài viết">
+  const postControls = (
         <div className="space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <label htmlFor="group-post-content" className="text-sm font-semibold text-slate-700">Nội dung gốc bài viết</label>
@@ -354,10 +355,18 @@ export default function GroupContentSection({
             className="min-h-44 resize-y text-sm leading-6"
           />
           {multiple && <p className="text-xs text-slate-500">Đặt ít nhất 3 dấu gạch ngang trên một dòng riêng để ngăn cách các bài viết (ví dụ: <code>{POST_SEPARATOR}</code>).</p>}
+          <div className="flex flex-wrap items-end gap-3 rounded-lg border border-purple-100 bg-purple-50/40 p-3">
+            <label className="space-y-1 text-xs font-semibold text-slate-600">
+              <span className="block">Số bài AI tạo (1–20)</span>
+              <Input type="number" min={1} max={20} value={postAiCount} disabled={isLocked || isGenerating} onChange={(event) => setPostAiCount(event.target.value)} onBlur={() => setPostAiCount(String(Math.max(1, Math.min(20, Number(postAiCount) || 1))))} className="h-9 w-24 bg-white text-center" />
+            </label>
+            <Button type="button" variant="outline" disabled={isLocked || isGenerating || !prompt.trim() || prompt.length > 2000} onClick={() => onGeneratePosts(Number(postAiCount) || 1)} className="border-purple-200 bg-white text-purple-700 hover:bg-purple-100 hover:text-purple-800">
+              <Sparkles className="mr-2" size={16} />{isGenerating ? "Đang tạo nội dung AI..." : "Tạo nội dung AI (Hỗ trợ)"}
+            </Button>
+            <p className="w-full text-xs text-slate-500">AI dùng nội dung gốc phía trên làm gợi ý, tối đa 2.000 ký tự. Bạn có thể chỉnh từng kết quả trước khi đăng.</p>
+          </div>
         </div>
-      </SectionCard>
-    );
-  }
+  );
 
   return (
     <>
@@ -365,7 +374,7 @@ export default function GroupContentSection({
         number={stepNumber}
         title={isComment ? "Tạo nội dung bình luận" : "Tạo nội dung bài viết"}
       >
-        <div className="grid gap-4 md:grid-cols-[1fr_320px]">
+        {isComment ? <div className="grid gap-4 md:grid-cols-[1fr_320px]">
           <Field
             label={`Nội dung gốc ${itemLabel}`}
             hint={isComment
@@ -444,16 +453,17 @@ export default function GroupContentSection({
               </Button>
             </div>
           </div>
-        </div>
+        </div> : postControls}
 
         {hasGeneratedContent && posts.some((p) => p && p.trim()) && (
           <div className="mt-5 rounded-lg border border-slate-100 bg-slate-50/50 p-4">
             <div className="mb-3 flex items-center justify-between">
               <div>
                 <p className="text-base font-bold text-slate-800 uppercase  ">
-                  {isDuplicateContent
+                  {!isComment && "Kết quả nội dung AI"}
+                  {isComment && (isDuplicateContent
                     ? "Kết quả nội dung (Trùng lặp nội dung)"
-                    : `Kết quả nội dung (${displayPosts.filter((p) => p && p.trim()).length} ${itemLabel})`}
+                    : `Kết quả nội dung (${displayPosts.filter((p) => p && p.trim()).length} ${itemLabel})`)}
                 </p>
 
               </div>
@@ -463,7 +473,11 @@ export default function GroupContentSection({
                   variant="outline"
                   className="text-slate-600 hover:text-slate-800 text-sm"
                   disabled={isLocked || !prompt.trim()}
-                  onClick={handleConfirmOriginalContent}
+                  onClick={isComment ? handleConfirmOriginalContent : () => {
+                    setPosts(multiple ? splitPostContent(prompt) : [prompt.trim()]);
+                    setActivePost(0);
+                    setHasGeneratedContent(false);
+                  }}
                   title="Áp dụng lại nội dung từ ô nhập phía trên"
                 >
                   <RotateCcw className="mr-2" size={16} /> Nạp lại nội dung gốc
@@ -474,20 +488,20 @@ export default function GroupContentSection({
                   variant="outline"
                   className="text-purple-600 border-purple-200 hover:bg-purple-50 text-sm"
                   disabled={isLocked || isGenerating || !prompt.trim()}
-                  onClick={onGeneratePosts}
+                  onClick={isComment ? onGeneratePosts : () => onGeneratePosts(Number(postAiCount) || 1)}
                   title={`Yêu cầu AI sinh lại các ${itemLabel}`}
                 >
                   <Sparkles className="mr-2" size={16} /> Tạo lại bằng AI
                 </Button>
               </div>
             </div>
-            <div className="flex overflow-hidden rounded-lg border border-slate-200 bg-slate-50">
+            <div className="flex overflow-x-auto rounded-lg border border-slate-200 bg-slate-50">
               {displayPosts.map((_, index) => (
                 <button
                   type="button"
                   key={index}
                   onClick={() => setActivePost(index)}
-                  className={`h-9 min-w-20 flex-1 text-sm font-semibold transition-colors ${activePost === index ? "bg-primary text-white shadow-sm" : "text-slate-500 hover:bg-white"
+                  className={`h-9 min-w-20 shrink-0 flex-1 text-sm font-semibold transition-colors ${activePost === index ? "bg-primary text-white shadow-sm" : "text-slate-500 hover:bg-white"
                     }`}
                 >
                   {isDuplicateContent ? `${itemTitle} 1` : `${itemTitle} ${index + 1}`}
