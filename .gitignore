@@ -42,6 +42,11 @@ Thumbs.db
 *.py[cod]
 *.tsbuildinfo
 npm-debug.log*
+<<<<<<< HEAD
 ai_reviews/
 !ai_review/.gitkeep
 AGENTS.md
+=======
+# Module 11: mẫu header scanner tự ghi khi chạy live (không phải fixture test)
+modules/module_11_page_scanner/fixtures/classify_headers_live.jsonl
+>>>>>>> b3f9b55499448c48a236a6db09a327bdc058f49a

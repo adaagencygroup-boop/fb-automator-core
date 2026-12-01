@@ -622,8 +622,21 @@ export default function PageScannerListFollowers() {
                     key={p.page_key}
                     active={activePageKey === p.page_key}
                     onClick={() => selectPage(p.page_key)}
-                    title={p.page_name || p.page_key}
-                    tooltip={`${p.page_name || p.page_key} · ID: ${pid}`}
+                    title={
+                      p.in_store === false ? (
+                        <span className="flex min-w-0 items-center gap-1.5">
+                          <span className="truncate text-slate-500">{p.page_name || p.page_key}</span>
+                          <span className="shrink-0 rounded border border-slate-200 bg-slate-50 px-1 text-[9px] font-semibold uppercase tracking-wide text-slate-400">
+                            Đã xoá
+                          </span>
+                        </span>
+                      ) : (
+                        p.page_name || p.page_key
+                      )
+                    }
+                    tooltip={`${p.page_name || p.page_key} · ID: ${pid}${
+                      p.in_store === false ? " · đã xoá khỏi DS page (followers vẫn giữ)" : ""
+                    }`}
                     icon={
                       <Avatar className="size-5 border border-slate-200">
                         {p.avatar_url && <AvatarImage src={p.avatar_url} />}

@@ -4,6 +4,7 @@ MODULE 11: FACEBOOK PAGE SCANNER - DATABASE MODELS & DDL SCHEMA
 =============================================================================
 """
 import logging
+import re
 from typing import Any, Dict, List, Optional
 from core.database.connection import db
 
@@ -378,6 +379,75 @@ MIGRATION_STATEMENTS = [
 ]
 
 
+DDL_LOCK_TIMEOUT = "3s"
+
+_RE_ADD_COLUMN = re.compile(r"ALTER TABLE (\w+) ADD COLUMN IF NOT EXISTS (\w+)", re.I)
+_RE_ALTER_TYPE = re.compile(r"ALTER TABLE (\w+) ALTER COLUMN (\w+) TYPE (\w+)", re.I)
+_RE_DROP_CONSTRAINT = re.compile(r"ALTER TABLE (\w+) DROP CONSTRAINT IF EXISTS (\w+)", re.I)
+_RE_ADD_CHECK = re.compile(r"ALTER TABLE (\w+) ADD CONSTRAINT (\w+) CHECK", re.I)
+_RE_CREATE_INDEX = re.compile(r"CREATE (?:UNIQUE )?INDEX IF NOT EXISTS (\w+)", re.I)
+
+
+def _load_schema_snapshot() -> Dict[str, Any]:
+    """Đọc catalog (không lấy khóa bảng) để biết cột/index/constraint nào đã có."""
+    cols = db.fetch_all(
+        "SELECT table_name, column_name, data_type FROM information_schema.columns "
+        "WHERE table_schema = current_schema()"
+    )
+    idx = db.fetch_all("SELECT indexname FROM pg_indexes WHERE schemaname = current_schema()")
+    cons = db.fetch_all(
+        "SELECT conname, pg_get_constraintdef(c.oid) AS def FROM pg_constraint c "
+        "JOIN pg_namespace n ON n.oid = c.connamespace WHERE n.nspname = current_schema()"
+    )
+    return {
+        "columns": {(r["table_name"], r["column_name"]): r["data_type"] for r in cols},
+        "indexes": {r["indexname"] for r in idx},
+        "constraints": {r["conname"]: r["def"] for r in cons},
+    }
+
+
+def _check_values(text: str) -> set:
+    return set(re.findall(r"'([A-Za-z_]+)'", text or ""))
+
+
+def _pending_statements(statements: List[str], schema: Dict[str, Any]) -> List[str]:
+    """Bỏ các lệnh DDL mà schema hiện tại đã thỏa → lần khởi động bình thường không lấy khóa nào."""
+    cols, idx, cons = schema["columns"], schema["indexes"], schema["constraints"]
+    # Constraint CHECK đã đúng tập giá trị → bỏ cả cặp DROP + ADD
+    satisfied_checks = set()
+    for s in statements:
+        m = _RE_ADD_CHECK.search(s)
+        if m and m.group(2) in cons and _check_values(cons[m.group(2)]) == _check_values(s):
+            satisfied_checks.add(m.group(2))
+
+    pending = []
+    for s in statements:
+        m = _RE_ADD_COLUMN.search(s)
+        if m and (m.group(1), m.group(2)) in cols:
+            continue
+        m = _RE_ALTER_TYPE.search(s)
+        if m and cols.get((m.group(1), m.group(2)), "").lower() == m.group(3).lower():
+            continue
+        m = _RE_DROP_CONSTRAINT.search(s) or _RE_ADD_CHECK.search(s)
+        if m and m.group(2) in satisfied_checks:
+            continue
+        m = _RE_CREATE_INDEX.search(s)
+        if m and m.group(1) in idx:
+            continue
+        pending.append(s)
+    return pending
+
+
+def _execute_ddl(statement: str) -> None:
+    """Chạy DDL với lock_timeout: bảng đang bị khóa thì bỏ qua (lần khởi động sau chạy lại)."""
+    if not getattr(db, "_is_postgres", False):
+        db.execute(statement)
+        return
+    with db.session() as cur:
+        cur.execute(f"SET LOCAL lock_timeout = '{DDL_LOCK_TIMEOUT}'")
+        cur.execute(statement)
+
+
 # Gọi khi init để dọn phiên RUNNING/PAUSED orphan sau restart
 def _mark_stale_on_init():
     try:
@@ -414,19 +484,20 @@ def init_models():
         except Exception as exc:
             logger.warning(f"[Module 11 DB] DDL warning: {exc}")
 
-    # 2. Chạy migration cập nhật/bổ sung cột cho các bảng đã tồn tại
-    for mig in MIGRATION_STATEMENTS:
+    # 2. Chạy migration cập nhật/bổ sung cột cho các bảng đã tồn tại.
+    # ALTER TABLE / CREATE INDEX lấy khóa bảng NGAY CẢ khi có IF NOT EXISTS → nếu có phiên khác
+    # đang giữ khóa (vd kết nối treo chưa commit) thì engine đứng chờ vô hạn và mọi truy vấn khác
+    # vào bảng xếp hàng sau nó. Nên: chỉ chạy lệnh thật sự cần + đặt lock_timeout.
+    if getattr(db, "_is_postgres", False):
+        schema = _load_schema_snapshot()
+        pending = _pending_statements(MIGRATION_STATEMENTS + INDEX_STATEMENTS, schema)
+    else:
+        pending = MIGRATION_STATEMENTS + INDEX_STATEMENTS
+    for stmt in pending:
         try:
-            db.execute(mig)
+            _execute_ddl(stmt)
         except Exception as exc:
-            logger.debug(f"[Module 11 DB] Migration notice: {exc}")
-
-    # 3. Đánh index tăng tốc truy vấn sau khi đảm bảo các cột đã tồn tại
-    for idx in INDEX_STATEMENTS:
-        try:
-            db.execute(idx)
-        except Exception as exc:
-            logger.debug(f"[Module 11 DB] Index notice: {exc}")
+            logger.warning(f"[Module 11 DB] Migration skipped: {exc}")
 
     # 4. Phiên RUNNING orphan sau restart app
     _mark_stale_on_init()

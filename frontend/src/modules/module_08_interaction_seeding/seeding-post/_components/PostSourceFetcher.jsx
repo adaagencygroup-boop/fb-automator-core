@@ -147,6 +147,7 @@ export default function PostSourceFetcher({
   const [q, setQ] = useState("");
   const [list, setList] = useState({ items: [], total: 0, available: true });
   const [loadingList, setLoadingList] = useState(false);
+  const [pickingFirst, setPickingFirst] = useState(false);
   const [sel, setSel] = useState(emptySelection);
   const [firstN, setFirstN] = useState("3");
   const [adding, setAdding] = useState(false);
@@ -156,6 +157,7 @@ export default function PostSourceFetcher({
   const listRefreshPendingRef = useRef(false);
   const loadListRef = useRef(null);
   const loadingListRef = useRef(false);
+  const pickingFirstRef = useRef(false);
   const listItemsRef = useRef([]);
   const postListScrollRef = useRef(null);
   const previousPostCountRef = useRef(0);
@@ -553,15 +555,28 @@ export default function PostSourceFetcher({
   };
 
   const handlePickFirst = async () => {
-    if (!pickValid || fetchBusy || busy) return;
+    if (!pickValid || fetchBusy || busy || pickingFirstRef.current) return;
     const n = Math.min(5000, pickN);
+    pickingFirstRef.current = true;
+    setPickingFirst(true);
     try {
       const res = await postFetchApi.firstPostIds({ source_key: sourceKey, q: q || undefined, type: "all", limit: n });
       const ids = res?.ids || [];
       setSel(selectIds(ids));
-      if (ids.length < n) toast.info(`Chỉ còn ${fmt(ids.length)} bài chưa thêm khớp từ khoá.`, "ĐÃ CHỌN");
+      if (ids.length < n) {
+        toast.info(`Chỉ còn ${fmt(ids.length)} bài chưa thêm khớp từ khoá.`, {
+          key: "m8-post-fetch-pick-first",
+          title: "ĐÃ CHỌN",
+        });
+      }
     } catch (err) {
-      toast.error(err?.message || "Không chọn được.", "LỖI");
+      toast.error(err?.message || "Không chọn được.", {
+        key: "m8-post-fetch-pick-first",
+        title: "LỖI",
+      });
+    } finally {
+      pickingFirstRef.current = false;
+      setPickingFirst(false);
     }
   };
 
@@ -717,10 +732,11 @@ export default function PostSourceFetcher({
                 <button
                   type="button"
                   onClick={handlePickFirst}
-                  disabled={busy || fetchBusy || !sourceKey || restoringSource || !visibleCount || !pickValid}
+                  disabled={busy || fetchBusy || pickingFirst || !sourceKey || restoringSource || !visibleCount || !pickValid}
                   className="rounded-full border border-blue-600 bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:border-blue-700 hover:bg-blue-700 disabled:cursor-not-allowed disabled:border-slate-200 disabled:bg-slate-100 disabled:text-gray-400"
                 >
-                  Chọn {pickValid ? fmt(pickN) : "N"} bài
+                  {pickingFirst ? <Loader2 className="mr-1 inline size-3.5 animate-spin" aria-hidden="true" /> : null}
+                  {pickingFirst ? "Đang chọn..." : `Chọn ${pickValid ? fmt(pickN) : "N"} bài`}
                 </button>
               </div>
               <div className="flex items-center justify-between gap-3 text-xs">

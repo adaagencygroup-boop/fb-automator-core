@@ -18,6 +18,7 @@ export default function SeedingPageMain() {
   const [targets, setTargets] = useState([]);
   const [successMessage, setSuccessMessage] = useState(null);
   const [accountCount, setAccountCount] = useState(2);
+  const [chromeThreads, setChromeThreads] = useState(2);
   const [selectedUids, setSelectedUids] = useState([]);
   const [isAccountModalOpen, setIsAccountModalOpen] = useState(false);
   const [delayMin, setDelayMin] = useState(30);
@@ -45,6 +46,7 @@ export default function SeedingPageMain() {
           );
           const validCount = validLiveLoggedIn.length;
           setLiveAccountsCount(validCount);
+          setChromeThreads((current) => Math.min(current, Math.max(1, Math.min(20, validCount))));
           // Giữ đúng tài khoản đã chọn lần trước (bỏ tài khoản không còn khả dụng)
           const { uids: initialUids, restored, dropped } = resolveInitialUids(
             validLiveLoggedIn.map((a) => a.uid),
@@ -67,9 +69,18 @@ export default function SeedingPageMain() {
       .catch(() => {});
   }, []);
 
+  useEffect(() => {
+    const maxThreads = Math.min(20, liveAccountsCount, accountCount);
+    if (maxThreads > 0) setChromeThreads((current) => Math.min(current, maxThreads));
+  }, [liveAccountsCount, accountCount]);
+
   // Realtime logs: local UI notifications + SSE backend stream
-  const { logs: sseLogs } = useLocalSSE(true);
+  const { logs: sseLogs, clearLogs: clearSseLogs } = useLocalSSE(true);
   const [localLogs, setLocalLogs] = useState([]);
+  const clearProgressLogs = () => {
+    setLocalLogs([]);
+    clearSseLogs();
+  };
 
   const addLog = (text, type = "info") => {
     const time = new Date().toLocaleTimeString("vi-VN");
@@ -132,14 +143,36 @@ export default function SeedingPageMain() {
   // Poll campaign status while running
   useEffect(() => {
     if (!isRunning || !currentCampaignId) return;
-
-    const interval = setInterval(async () => {
+    let cancelled = false;
+    let inFlight = false;
+    let lastSuccessCount = -1;
+    const refreshTargets = async () => {
+      const res = await seedingApi.getSeedingTargets("PAGE", false, true);
+      if (cancelled) return;
+      const nextTargets = res?.targets || [];
+      setTargets((current) =>
+        current.length === nextTargets.length &&
+        current.every((target, index) => target.id === nextTargets[index]?.id)
+          ? current
+          : nextTargets,
+      );
+    };
+    const pollStatus = async () => {
+      if (cancelled || inFlight) return;
+      inFlight = true;
       try {
-        const detail =
-          await seedingApi.getSeedingCampaignDetail(currentCampaignId);
-        if (detail) {
-          const status = detail.status || detail.campaign?.status;
-          const isBatchActive = detail.is_batch_active;
+        const progress = await seedingApi.getBatchProgress(currentCampaignId);
+        if (!cancelled && progress) {
+          const status =
+            progress.posts?.find((post) => post.campaign_id === currentCampaignId)?.status ||
+            progress.posts?.[0]?.status;
+          const isBatchActive = progress.running;
+          const successCount = Number(progress.totals?.success || 0);
+          const successChanged = successCount !== lastSuccessCount;
+          if (successChanged) {
+            lastSuccessCount = successCount;
+            await refreshTargets();
+          }
           if (
             !isBatchActive &&
             (status === "COMPLETED" ||
@@ -148,24 +181,24 @@ export default function SeedingPageMain() {
           ) {
             setIsRunning(false);
             addLog(
-              `Chiến dịch hoàn tất với trạng thái: ${detail.status_display || status}.`,
+              `Chiến dịch hoàn tất với trạng thái: ${status}.`,
               status === "COMPLETED" ? "success" : "warn",
             );
-            // Tải lại danh sách page chưa chạy để loại bỏ các link đã hoàn tất
-            seedingApi
-              .getSeedingTargets("PAGE")
-              .then((res) => {
-                setTargets(res?.targets || []);
-              })
-              .catch(() => {});
+            if (!successChanged) await refreshTargets();
           }
         }
       } catch (err) {
         // Ignore polling error
+      } finally {
+        inFlight = false;
       }
-    }, 4000);
-
-    return () => clearInterval(interval);
+    };
+    pollStatus();
+    const interval = setInterval(pollStatus, 2000);
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+    };
   }, [isRunning, currentCampaignId]);
 
   // Load saved targets from database on mount
@@ -302,7 +335,7 @@ export default function SeedingPageMain() {
         })),
         uids: selectedUids.length > 0 ? selectedUids : undefined,
         account_count: selectedUids.length > 0 ? selectedUids.length : accountCount,
-        threads: 1,
+        chrome_threads: chromeThreads,
         delay_seconds_min: delayMin,
         delay_seconds_max: delayMax,
       });
@@ -394,6 +427,9 @@ export default function SeedingPageMain() {
       {/* Steps 2 & 3: Account Config & Delay */}
       <PageAccountConfig
         accountCount={accountCount}
+        chromeThreads={chromeThreads}
+        onChromeThreadsChange={setChromeThreads}
+        maxChromeThreads={Math.min(20, liveAccountsCount, accountCount)}
         onAccountCountChange={(val) => {
           setAccountCount(val);
         }}
@@ -421,7 +457,7 @@ export default function SeedingPageMain() {
       />
 
       {/* Live Terminal */}
-      <PageProgressTerminal logs={combinedLogs} isRunning={isRunning} />
+      <PageProgressTerminal logs={combinedLogs} isRunning={isRunning} onClearLogs={clearProgressLogs} />
 
       {/* Bottom Action Bar */}
       <PageActionBar

@@ -60,11 +60,15 @@ const STOP_REASONS = {
   BUSY_LOCKED:     { label: "Nick đang bận",         cls: "bg-amber-50 text-amber-700 border-amber-200" },
 };
 
-/** Lý do dừng ghép vào nhãn trạng thái ("Một phần · Hết kết quả") — bỏ khi trùng nghĩa / đang chạy */
+/** Lý do dừng ghép vào nhãn trạng thái ("Chưa đủ mục tiêu · Hết kết quả") — bỏ khi trùng nghĩa / đang chạy */
 function stopNoteOf(s) {
+  if (s?.status === "PARTIAL" && !s.stop_reason) return "Chưa đủ mục tiêu";
   if (!s?.stop_reason || s.status === "RUNNING" || s.status === "PAUSED") return "";
   const label = STOP_REASONS[s.stop_reason]?.label || s.stop_reason;
-  return label === STATUS[s.status]?.label || s.stop_reason === "COMPLETED" ? "" : label;
+  const reason = label === STATUS[s.status]?.label || s.stop_reason === "COMPLETED" ? "" : label;
+  // Xong nhưng thiếu số lượng: luôn ghi rõ "Chưa đủ mục tiêu" (nhãn vẫn là "Hoàn thành" màu xanh)
+  if (s.status === "PARTIAL") return ["Chưa đủ mục tiêu", reason].filter(Boolean).join(" · ");
+  return reason;
 }
 
 /** Phiên cũ chưa có cột total_skipped_existing → đọc từ nhật ký "Đã bỏ qua N Page đã có…" */
@@ -107,7 +111,9 @@ const STATUS = {
   RUNNING:   { label: "Đang chạy",  cls: "bg-[#EFF6FF] border-[#BFDBFE] text-[#1D4ED8]", dot: "bg-[#3B82F6] animate-pulse" },
   PAUSED:    { label: "Tạm dừng",   cls: "bg-[#FFFBEB] border-[#FDE68A] text-[#B45309]", dot: "bg-[#F59E0B]" },
   COMPLETED: { label: "Hoàn thành", cls: "bg-[#ECFDF5] border-[#A7F3D0] text-[#047857]", dot: "bg-[#10B981]" },
-  PARTIAL:   { label: "Một phần",   cls: "bg-[#FFFBEB] border-[#FDE68A] text-[#B45309]", dot: "bg-[#F59E0B]" },
+  // Luồng đã chạy xong nhưng chưa đủ số lượng mục tiêu (vd 21/30): cùng màu xanh "Hoàn thành",
+  // phân biệt bằng dòng "Chưa đủ mục tiêu" dưới nhãn và nhãn riêng ở bộ lọc
+  PARTIAL:   { label: "Hoàn thành", filterLabel: "Hoàn thành (chưa đủ mục tiêu)", cls: "bg-[#ECFDF5] border-[#A7F3D0] text-[#047857]", dot: "bg-[#10B981]" },
   STOPPED:   { label: "Đã dừng",    cls: "bg-[#F8FAFC] border-[#E2E8F0] text-[#475569]", dot: "bg-[#94A3B8]" },
   FAILED:    { label: "Lỗi",        cls: "bg-[#FEF2F2] border-[#FECACA] text-[#DC2626]", dot: "bg-[#EF4444]" },
 };
@@ -120,7 +126,7 @@ const TYPE_OPTIONS = [
 ];
 const STATUS_OPTIONS = [
   { value: "", label: "Tất cả trạng thái" },
-  ...Object.entries(STATUS).map(([value, { label }]) => ({ value, label })),
+  ...Object.entries(STATUS).map(([value, { label, filterLabel }]) => ({ value, label: filterLabel || label })),
 ];
 const PAGE_SIZE_OPTIONS = [5, 10, 20, 50].map((n) => ({ value: n, label: String(n) }));
 const DETAIL_PAGE_SIZE = 50;
@@ -158,6 +164,13 @@ const isPageJob = (s) => s.job_type !== "FOLLOW" && s.job_type !== "POST_SCAN";
 const unitOf = (s) => (s.job_type === "FOLLOW" ? "UID" : s.job_type === "POST_SCAN" ? "bài viết" : "Page");
 const typeLabel = (s) =>
   s.job_type === "FOLLOW" ? "Quét followers page" : s.job_type === "POST_SCAN" ? "Quét bài viết page" : "Quét thông tin page";
+// Màu riêng từng loại quét (cùng bộ màu với lịch sử quét profile) — tránh trùng màu cột trạng thái
+const typeCls = (s) =>
+  s.job_type === "FOLLOW"
+    ? "border-[#A5F3FC] bg-[#ECFEFF] text-[#0E7490]"
+    : s.job_type === "POST_SCAN"
+      ? "border-[#FBCFE8] bg-[#FDF2F8] text-[#BE185D]"
+      : "border-[#DDD6FE] bg-[#F5F3FF] text-[#6D28D9]";
 
 /** Nhãn + giá trị cột "Mục tiêu quét" */
 function targetOf(s) {
@@ -734,7 +747,7 @@ export default function PageScannerHistoryModule() {
                         {String((page - 1) * pageSize + idx + 1).padStart(2, "0")}
                       </td>
                       <td className="px-3 py-3">
-                        <span className="inline-flex whitespace-nowrap rounded-full border border-[#DBEAFE] bg-[#EFF6FF] px-2.5 py-0.5 text-xs font-semibold text-[#1D4ED8]">
+                        <span className={`inline-flex whitespace-nowrap rounded-full border px-2.5 py-0.5 text-xs font-semibold ${typeCls(s)}`}>
                           {typeLabel(s)}
                         </span>
                       </td>
@@ -755,6 +768,10 @@ export default function PageScannerHistoryModule() {
                       </td>
                       <td className="px-3 py-3" title={s.error_message || STOP_REASONS[s.stop_reason]?.label || ""}>
                         <StatusBadge status={s.status} />
+                        {/* Lý do dừng hiện ngay dưới nhãn (không cần rê chuột) */}
+                        {stopNoteOf(s) && (
+                          <p className="mt-1 whitespace-nowrap pl-1 text-[11px] font-medium text-[#64748B]">{stopNoteOf(s)}</p>
+                        )}
                       </td>
                       {/* Cột thao tác cố định bên phải khi bảng cuộn ngang */}
                       <td className="sticky right-0 z-[1] shadow-[-6px_0_8px_-6px_rgba(15,23,42,0.15)] bg-white px-3 py-3 transition-colors group-hover:bg-slate-50">

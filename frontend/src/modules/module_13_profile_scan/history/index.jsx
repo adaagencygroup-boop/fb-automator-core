@@ -37,6 +37,12 @@ const TARGET_STATUS = {
   RUNNING: { label: "Đang quét", cls: "bg-blue-50 text-blue-700 border-blue-200" },
 };
 const MODE_LABEL = { source: "Quét từ nguồn", link: "Quét từ link", file: "Quét từ tệp" };
+// Màu riêng từng loại quét — tránh trùng màu cột trạng thái (xanh lá / xanh dương / đỏ / cam / vàng / xám)
+const MODE_CLS = {
+  source: "border-[#DDD6FE] bg-[#F5F3FF] text-[#6D28D9]",
+  link: "border-[#A5F3FC] bg-[#ECFEFF] text-[#0E7490]",
+  file: "border-[#FBCFE8] bg-[#FDF2F8] text-[#BE185D]",
+};
 const MODE_OPTIONS = [
   { value: "", label: "Tất cả loại quét" },
   ...Object.entries(MODE_LABEL).map(([value, label]) => ({ value, label })),
@@ -433,7 +439,7 @@ export default function ProfileScanHistory() {
                       </td>
                       <td className="px-3 py-3 text-center text-xs font-semibold text-[#94A3B8]">{String((page - 1) * pageSize + idx + 1).padStart(2, "0")}</td>
                       <td className="px-3 py-3">
-                        <span className="inline-flex whitespace-nowrap rounded-full border border-[#DBEAFE] bg-[#EFF6FF] px-2.5 py-0.5 text-xs font-semibold text-[#1D4ED8]">{MODE_LABEL[s.mode] || s.mode}</span>
+                        <span className={`inline-flex whitespace-nowrap rounded-full border px-2.5 py-0.5 text-xs font-semibold ${MODE_CLS[s.mode] || "border-[#E2E8F0] bg-[#F8FAFC] text-[#475569]"}`}>{MODE_LABEL[s.mode] || s.mode}</span>
                       </td>
                       <td className="max-w-[280px] px-3 py-3 text-xs">
                         <div className="flex items-center gap-1.5" title={`Phiên #${s.id} · ${targetText(s)}`}>

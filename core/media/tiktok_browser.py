@@ -612,9 +612,17 @@ def _drain_cdp_tiktok_items(driver: webdriver.Chrome) -> Dict[str, Dict[str, Any
         continue
       title = _clean_caption(item.get("desc") or "")
       play_urls = _extract_play_urls_from_video_obj(item.get("video"))
+      video_obj = item.get("video") if isinstance(item.get("video"), dict) else {}
+      try:
+        duration = int(float(video_obj.get("duration") or 0)) or None
+      except (TypeError, ValueError):
+        duration = None
       captured[vid] = {
         "video_id": vid,
         "title": title,
+        "duration": duration,
+        # Bài ảnh (slideshow): chỉ có ảnh + nhạc, không có file video để tải
+        "is_photo": bool(item.get("imagePost")),
         "source_url": f"https://www.tiktok.com/@{author}/video/{vid}",
         "author": {"unique_id": author},
         "play_urls": play_urls,
@@ -622,6 +630,17 @@ def _drain_cdp_tiktok_items(driver: webdriver.Chrome) -> Dict[str, Dict[str, Any
         "user_agent": user_agent,
       }
   return captured
+def _not_downloadable(cdp_item: Optional[Dict[str, Any]], max_duration: Optional[int]) -> bool:
+  """Bỏ khi tìm: bài ảnh (slideshow) hoặc video dài quá giới hạn — không tính vào số cần lấy."""
+  if not cdp_item:
+    return False
+  return bool(cdp_item.get("is_photo")) or _too_long(cdp_item.get("duration"), max_duration)
+def _too_long(duration: Any, max_duration: Optional[int]) -> bool:
+  """Video biết độ dài và dài hơn giới hạn (giây). Không biết độ dài → chưa loại (kiểm tra lại sau khi tải)."""
+  try:
+    return bool(max_duration) and bool(duration) and int(duration) > int(max_duration)
+  except (TypeError, ValueError):
+    return False
 def _search_tiktok_with_driver(
   driver: webdriver.Chrome,
   keywords: str,
@@ -629,6 +648,7 @@ def _search_tiktok_with_driver(
   exclude_ids: Optional[Set[str]] = None,
   max_scrolls: int = 12,
   stop_check: Optional[Callable[[], bool]] = None,
+  max_duration: Optional[int] = None,
 ) -> List[Dict[str, Any]]:
   clean_kw = (keywords or "").strip()
   if not clean_kw:
@@ -682,6 +702,8 @@ def _search_tiktok_with_driver(
         seen.add(vid)
         added_this_round += 1
         cdp_item = cdp_cache.get(vid)
+        if _not_downloadable(cdp_item, max_duration):
+          continue  # bài ảnh / dài quá giới hạn → không lấy, không tính vào số cần tìm
         title = _clean_caption((cdp_item.get("title") if cdp_item else "") or card.get("title") or "")
         entry: Dict[str, Any] = {
           "video_id": vid,
@@ -693,6 +715,7 @@ def _search_tiktok_with_driver(
           entry["play_urls"] = cdp_item.get("play_urls") or []
           entry["cookies"] = cdp_item.get("cookies") or []
           entry["user_agent"] = cdp_item.get("user_agent") or DEFAULT_DESKTOP_UA
+          entry["duration"] = cdp_item.get("duration")
         results.append(entry)
         if vid not in excluded:
           new_unseen += 1
@@ -701,6 +724,8 @@ def _search_tiktok_with_driver(
           continue
         seen.add(vid)
         added_this_round += 1
+        if _not_downloadable(cdp_item, max_duration):
+          continue
         title = _clean_caption(cdp_item.get("title") or "")
         results.append({
           "video_id": vid,
@@ -710,6 +735,7 @@ def _search_tiktok_with_driver(
           "play_urls": cdp_item.get("play_urls") or [],
           "cookies": cdp_item.get("cookies") or [],
           "user_agent": cdp_item.get("user_agent") or DEFAULT_DESKTOP_UA,
+          "duration": cdp_item.get("duration"),
         })
         if vid not in excluded:
           new_unseen += 1
@@ -736,16 +762,19 @@ def search_tiktok_via_browser(
   exclude_ids: Optional[Iterable[str]] = None,
   max_scrolls: int = 12,
   stop_check: Optional[Callable[[], bool]] = None,
+  max_duration: Optional[int] = None,
 ) -> List[Dict[str, Any]]:
   excluded = {str(x) for x in (exclude_ids or ())}
   if driver is not None:
     return _search_tiktok_with_driver(
-      driver, keywords, count=count, exclude_ids=excluded, max_scrolls=max_scrolls, stop_check=stop_check
+      driver, keywords, count=count, exclude_ids=excluded, max_scrolls=max_scrolls, stop_check=stop_check,
+      max_duration=max_duration,
     )
   try:
     with TikTokBrowserSession() as sess:
       return _search_tiktok_with_driver(
-        sess.driver, keywords, count=count, exclude_ids=excluded, max_scrolls=max_scrolls, stop_check=stop_check
+        sess.driver, keywords, count=count, exclude_ids=excluded, max_scrolls=max_scrolls, stop_check=stop_check,
+        max_duration=max_duration,
       )
   except Exception:
     return []
@@ -814,6 +843,8 @@ def _fetch_channel_with_driver(
       seen.add(vid)
       added_this_round += 1
       cdp_item = cdp_cache.get(vid)
+      if cdp_item and cdp_item.get("is_photo"):
+        continue  # bài ảnh (slideshow) — không có video để tải
       title = _clean_caption((cdp_item.get("title") if cdp_item else "") or card.get("title") or "")
       entry: Dict[str, Any] = {
         "video_id": vid,
@@ -825,6 +856,7 @@ def _fetch_channel_with_driver(
         entry["play_urls"] = cdp_item.get("play_urls") or []
         entry["cookies"] = cdp_item.get("cookies") or []
         entry["user_agent"] = cdp_item.get("user_agent") or DEFAULT_DESKTOP_UA
+        entry["duration"] = cdp_item.get("duration")
       results.append(entry)
       if vid not in excluded:
         new_unseen += 1
@@ -838,6 +870,8 @@ def _fetch_channel_with_driver(
         continue
       seen.add(vid)
       added_this_round += 1
+      if cdp_item.get("is_photo"):
+        continue
       title = _clean_caption(cdp_item.get("title") or "")
       results.append({
         "video_id": vid,
@@ -847,6 +881,7 @@ def _fetch_channel_with_driver(
         "play_urls": cdp_item.get("play_urls") or [],
         "cookies": cdp_item.get("cookies") or [],
         "user_agent": cdp_item.get("user_agent") or DEFAULT_DESKTOP_UA,
+        "duration": cdp_item.get("duration"),
       })
       if vid not in excluded:
         new_unseen += 1

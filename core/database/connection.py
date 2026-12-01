@@ -27,6 +27,9 @@ class DatabaseManager:
         maxconn=60,
         dsn=DATABASE_URL,
         connect_timeout=10,
+        # Máy dev ngủ/rớt mạng giữa chừng transaction → mặc định server mất ~2 tiếng mới phát hiện
+        # và giữ khóa suốt thời gian đó. Keepalive phía server: phát hiện kết nối chết sau ~90s.
+        options="-c tcp_keepalives_idle=60 -c tcp_keepalives_interval=10 -c tcp_keepalives_count=3",
       )
       self._is_postgres = True
       print("[Database] Connected successfully to PostgreSQL!")

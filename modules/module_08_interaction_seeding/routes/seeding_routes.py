@@ -53,7 +53,6 @@ from modules.module_08_interaction_seeding.seeding_plan import (
     rotation_blocks,
     rotation_owner,
     spin,
-    unique_comment_texts,
 )
 from modules.module_08_interaction_seeding.models import (
     SeedingCampaign,
@@ -84,7 +83,7 @@ _batch_start_at: dict[int, datetime] = {}
 # Chiến dịch thuộc lô chia xoay vòng (mỗi bài 1 nick, mỗi nick 1 khối N bài): chạy theo khối, mở Chrome 1 lần / khối
 _batch_rotation: dict[int, bool] = {}
 DEFAULT_CHROME_THREADS = 2
-MAX_CHROME_THREADS = 5
+MAX_CHROME_THREADS = 20
 
 
 def _batch_id(campaign_id: int) -> int:
@@ -478,53 +477,12 @@ def vn_date_bound(date_str: str, end_of_day: bool = False) -> datetime:
     return d
 
 
-def share_range_per_post(total: int, parts: int) -> tuple:
-    """Khoảng số lượt chia sẻ mỗi bài: ±20% quanh mức chia đều (vd 50 lượt / 4 bài -> 10..15).
-    Mỗi bài luôn có ít nhất 1 lượt: đủ nick thì tối thiểu 1, ít nick hơn số bài thì mỗi bài đúng 1 lượt
-    (bài không được chia sẽ được giao thêm cho nick đang share ít nhất, xem create_seeding_campaign).
-    Dùng số nguyên để tránh sai số float. Frontend (PostSummaryCards.jsx) hiển thị cùng công thức."""
-    if parts <= 1:
-        return (total, total)
-    if total < parts:
-        return (1, 1)
-    return (max(1, (4 * total) // (5 * parts)), -(-6 * total // (5 * parts)))
-
-
-def _split_share_accounts(uids: list[str], post_count: int) -> list[list[str]]:
-    """Chia các nick cho các bài để chia sẻ: tổng lượt chia sẻ = số nick, mỗi nick chỉ share 1 bài.
-    Bắt đầu chia đều rồi dịch ngẫu nhiên từng lượt giữa các bài, giữ mỗi bài trong share_range_per_post."""
-    if post_count <= 0:
-        return []
-    total = len(uids)
-    sizes = [
-        total // post_count + (1 if i < total % post_count else 0)
-        for i in range(post_count)
-    ]
-    if post_count > 1:
-        lo, hi = share_range_per_post(total, post_count)
-        for _ in range(total * 2):
-            a, b = random.sample(range(post_count), 2)
-            if sizes[a] - 1 >= lo and sizes[b] + 1 <= hi:
-                sizes[a] -= 1
-                sizes[b] += 1
-    shuffled = list(uids)
-    random.shuffle(shuffled)
-    groups, start = [], 0
-    for size in sizes:
-        groups.append(shuffled[start : start + size])
-        start += size
-    return groups
-
-
 def _post_assignment(
     *,
-    idx: int,
     used_uids: list[str],
     post_actions: set[str],
     target_active: set[tuple[str, str]],
     comment_quota: int,
-    share_groups: list[list[str]],
-    share_load: dict[str, int],
     reactions_pool: list[str],
     comment_texts: list[str],
     rotation_uid: str | None = None,
@@ -532,15 +490,22 @@ def _post_assignment(
     """Nick làm từng loại tương tác trên bài thứ `idx` + cảm xúc / câu bình luận của từng nick.
     Dùng chung cho tạo chiến dịch và Xem trước kế hoạch. target_active: {(uid, action)} đã có trên bài.
     - Cảm xúc: mọi nick (cảm xúc random trong các cảm xúc đã chọn).
-    - Bình luận: comment_quota nick (1 nửa số nick), ưu tiên nick chưa bình luận bài này.
-    - Chia sẻ: theo share_groups (tổng = số nick, chia cho các bài).
-    Chia xoay vòng (rotation_uid): chỉ nick được giao bài này làm đủ mọi loại đã chọn."""
+    - Bình luận: chọn ngẫu nhiên số nick theo quota và bốc độc lập một câu trong danh sách.
+    - Chia sẻ: mọi nick đều chia sẻ bài viết.
+    Chia xoay vòng: cảm xúc theo nick chủ bài, bình luận theo quota và chia sẻ bởi toàn bộ nick."""
     pool = [r for r in reactions_pool if r] or ["LIKE"]
     if rotation_uid is not None:
         owner = {rotation_uid}
         react_uids = owner if "REACT" in post_actions else set()
-        comment_uids = owner if "COMMENT" in post_actions else set()
-        share_uids = owner if "SHARE" in post_actions else set()
+        comment_uids = (
+            pick_action_uids(used_uids, target_active, "COMMENT", comment_quota)
+            if "COMMENT" in post_actions else set()
+        )
+        share_uids = set(used_uids) if "SHARE" in post_actions else set()
+        pending_comment = [
+            u for u in used_uids
+            if u in comment_uids and (u, "COMMENT") not in target_active
+        ]
         return {
             "react": react_uids,
             "comment": comment_uids,
@@ -549,23 +514,15 @@ def _post_assignment(
                 {rotation_uid: random.choice(pool)} if react_uids and (rotation_uid, "REACT") not in target_active else {}
             ),
             "comment_by_uid": (
-                {rotation_uid: spin(random.choice(comment_texts))}
-                if comment_uids and comment_texts and (rotation_uid, "COMMENT") not in target_active
-                else {}
+                {u: spin(random.choice(comment_texts)) for u in pending_comment}
+                if comment_texts else {}
             ),
         }
     react_uids = set(used_uids) if "REACT" in post_actions else set()
     comment_uids = (
         pick_action_uids(used_uids, target_active, "COMMENT", comment_quota) if "COMMENT" in post_actions else set()
     )
-    share_uids = set(share_groups[idx]) if share_groups else set()
-    if "SHARE" in post_actions and not share_uids and used_uids:
-        # Ít nick hơn số bài: bài không được chia lượt nào vẫn có đúng 1 nick share (nick đang share ít nhất),
-        # không để cả loạt nick cùng share 1 bài.
-        least = min(share_load.values())
-        pick = random.choice([u for u, n in share_load.items() if n == least])
-        share_load[pick] += 1
-        share_uids = {pick}
+    share_uids = set(used_uids) if "SHARE" in post_actions else set()
     pending_react = [u for u in used_uids if u in react_uids and (u, "REACT") not in target_active]
     pending_comment = [u for u in used_uids if u in comment_uids and (u, "COMMENT") not in target_active]
     return {
@@ -573,9 +530,9 @@ def _post_assignment(
         "comment": comment_uids,
         "share": share_uids,
         "reaction_by_uid": {u: random.choice(pool) for u in pending_react},
-        # Bình luận không lặp câu trên cùng 1 bài (nếu đủ biến thể spintax)
         "comment_by_uid": (
-            dict(zip(pending_comment, unique_comment_texts(comment_texts, len(pending_comment)))) if comment_texts else {}
+            {uid: spin(random.choice(comment_texts)) for uid in pending_comment}
+            if comment_texts else {}
         ),
     }
 
@@ -608,6 +565,7 @@ def get_user_draft_comments(db: Session, user_id: int | None = None) -> list[str
 # SCHEMAS
 # ─────────────────────────────────────────────────────────────
 class TargetInputItem(BaseModel):
+    id: int | None = None
     url: str
     fb_id: str | None = None
     display_name: str | None = None
@@ -629,6 +587,7 @@ class CreateCampaignRequest(BaseModel):
         None  # ['LIKE', 'LOVE', 'CARE', 'HAHA', 'WOW', 'SAD', 'ANGRY']
     )
     comments: list[str] | None = None
+    comments_per_post: int | None = None
     targets: list[TargetInputItem] = []
     # True: backend tự lấy các mục tiêu đang chờ của user (giống GET /targets) — không cần gửi cả danh sách (có thể rất dài)
     use_saved_targets: bool = False
@@ -751,10 +710,17 @@ def validate_targets(
     current_user = get_current_user_info(request, authorization)
     user_id = current_user.get("id") if current_user else None
 
+    camp_type = req.target_type.upper()
     submitted_target_ids = set()
+    active_target_ids = {
+        row[0]
+        for row in _visible_targets_query(db, camp_type, current_user)
+        .with_entities(SeedingTarget.id)
+        .all()
+    }
+    targets_created_in_request: dict[tuple[str, str], SeedingTarget] = {}
     seen_urls = set()
     seen_fb_ids = set()
-    camp_type = req.target_type.upper()
 
     for raw_url in req.urls:
         url = normalize_target_url(raw_url, camp_type)
@@ -780,16 +746,24 @@ def validate_targets(
         else:
             display_name = f"{fb_id}"
 
-        # Kiểm tra đối tượng theo (target_type, fb_id/url, created_by) để mỗi user có mục tiêu độc lập
-        target_obj_q = db.query(SeedingTarget).filter(
-            SeedingTarget.target_type == camp_type,
-            or_(SeedingTarget.fb_id == fb_id, SeedingTarget.url == url),
-        )
-        if user_id is not None:
-            target_obj_q = target_obj_q.filter(SeedingTarget.created_by == user_id)
-        else:
-            target_obj_q = target_obj_q.filter(SeedingTarget.created_by.is_(None))
-        target_obj = target_obj_q.first()
+        # Tái dùng target chưa hoàn tất; nếu target cũ đã thành công hoàn toàn thì tạo ID mới
+        # để lịch sử cũ được giữ nguyên nhưng cùng link có thể được thêm vào một chiến dịch mới.
+        target_key = (camp_type, fb_id or url)
+        target_obj = targets_created_in_request.get(target_key)
+        if target_obj is None:
+            target_obj_q = db.query(SeedingTarget).filter(
+                SeedingTarget.target_type == camp_type,
+                or_(SeedingTarget.fb_id == fb_id, SeedingTarget.url == url),
+            )
+            if user_id is not None:
+                target_obj_q = target_obj_q.filter(SeedingTarget.created_by == user_id)
+            else:
+                target_obj_q = target_obj_q.filter(SeedingTarget.created_by.is_(None))
+            target_obj = next(
+                (candidate for candidate in target_obj_q.order_by(SeedingTarget.id.desc()).all()
+                 if candidate.id in active_target_ids),
+                None,
+            )
 
         if not target_obj:
             target_obj = SeedingTarget(
@@ -805,6 +779,9 @@ def validate_targets(
             target_obj.display_name = display_name
             if not target_obj.fb_id:
                 target_obj.fb_id = fb_id
+
+        active_target_ids.add(target_obj.id)
+        targets_created_in_request[target_key] = target_obj
 
         submitted_target_ids.add(target_obj.id)
 
@@ -1113,7 +1090,8 @@ def create_seeding_campaign(
             .all()
         )
         req.targets = [
-            TargetInputItem(url=t.url, fb_id=t.fb_id, display_name=t.display_name) for t in saved_targets
+            TargetInputItem(id=t.id, url=t.url, fb_id=t.fb_id, display_name=t.display_name)
+            for t in saved_targets
         ]
         if not req.targets:
             raise HTTPException(status_code=400, detail="Danh sách mục tiêu không được rỗng")
@@ -1154,8 +1132,8 @@ def create_seeding_campaign(
 
     # Phân bổ lượt cho chiến dịch Bài viết:
     # - Cảm xúc: mọi nick trên mỗi bài.
-    # - Bình luận: random 1 nửa số nick trên mỗi bài (vd 50 nick -> 25 bình luận mỗi bài).
-    # - Chia sẻ: tổng = số nick, chia ngẫu nhiên cho các bài (vd 50 nick / 4 bài -> mỗi bài 10..15).
+    # - Bình luận: số nick theo cấu hình; mỗi nick random độc lập một câu trong kho mẫu.
+    # - Chia sẻ: mọi nick trên mỗi bài.
     post_actions = (
         {a.upper().strip() for a in (req.actions or [])}
         if camp_type == "POST"
@@ -1164,23 +1142,16 @@ def create_seeding_campaign(
     # Chia xoay vòng: bài thứ i do nick rotation_owner(i) làm đủ các loại đã chọn (mỗi bài 1 nick)
     rotation = camp_type == "POST" and normalize_distribution(req.distribution_mode) == DISTRIBUTION_ROTATION
     per_account = clamp_posts_per_account(req.posts_per_account)
-    comment_quota = max(1, actual_account_count // 2)
-    share_groups = (
-        _split_share_accounts(used_uids, len(req.targets))
-        if "SHARE" in post_actions and not rotation
-        else []
+    requested_comment_quota = (
+        req.comments_per_post if req.comments_per_post is not None else actual_account_count
     )
+    comment_quota = min(actual_account_count, max(1, requested_comment_quota)) if actual_account_count > 0 else 0
     # Kho bình luận (có thể chứa spintax {a|b}); req.comments rỗng thì lấy kho bình luận mẫu của user
     comment_texts: list[str] = []
     if "COMMENT" in post_actions:
         src = req.comments or get_user_draft_comments(db, created_by_int)
         comment_texts = [t.strip() for t in src if t and t.strip()]
     pending_tasks_all = 0
-    share_load = {u: 0 for u in used_uids}   # số bài mỗi nick đang được giao share
-    for group in share_groups:
-        for u in group:
-            share_load[u] += 1
-
     # Thời gian nghỉ: không âm, nhập ngược (vd 20 - 10) thì đảo lại cho đúng thứ tự
     delay_min = max(0, min(req.delay_seconds_min, req.delay_seconds_max))
     delay_max = max(0, req.delay_seconds_min, req.delay_seconds_max)
@@ -1199,12 +1170,14 @@ def create_seeding_campaign(
         existing_targets_q = existing_targets_q.filter(SeedingTarget.created_by == created_by_int)
     targets_by_fb_id: dict[str, SeedingTarget] = {}
     targets_by_url: dict[str, SeedingTarget] = {}
-    for t in existing_targets_q.order_by(SeedingTarget.id.asc()).all():
+    targets_by_id: dict[int, SeedingTarget] = {}
+    for t in existing_targets_q.order_by(SeedingTarget.id.desc()).all():
+        targets_by_id[t.id] = t
         targets_by_fb_id.setdefault(t.fb_id, t)
         targets_by_url.setdefault(t.url, t)
     # target_id -> {(uid, action)} đang PENDING / RUNNING / SUCCESS (giống điều kiện partial index uq_seeding_tasks_once)
     active_by_target: dict[int, set[tuple[str, str]]] = {}
-    known_target_ids = {t.id for t in targets_by_fb_id.values()} | {t.id for t in targets_by_url.values()}
+    known_target_ids = set(targets_by_id)
     if known_target_ids:
         for t_uid, t_target_id, t_action in (
             db.query(SeedingTask.account_uid, SeedingTask.target_id, SeedingTask.action)
@@ -1230,7 +1203,11 @@ def create_seeding_campaign(
             auto_display_name = f"{fb_id}"
 
         # 1. Tìm hoặc tạo SeedingTarget tuân thủ created_by của người dùng
-        target = targets_by_fb_id.get(fb_id) or targets_by_url.get(item.url)
+        target = (
+            targets_by_id.get(item.id)
+            if item.id is not None
+            else targets_by_fb_id.get(fb_id) or targets_by_url.get(item.url)
+        )
 
         if not target:
             target = SeedingTarget(
@@ -1302,17 +1279,14 @@ def create_seeding_campaign(
         else:
             actions_list = ["FOLLOW"]
 
-        # Nick làm từng loại ở bài này (ưu tiên nick chưa làm) + cảm xúc theo tỉ lệ + bình luận không lặp câu
+        # Nick làm từng loại ở bài này + cảm xúc và bình luận được bốc ngẫu nhiên từ kho mẫu
         target_active = active_by_target.setdefault(target.id, set())
         owner_uid = rotation_owner(idx, used_uids, per_account) if rotation else None
         assignment = _post_assignment(
-            idx=idx,
             used_uids=used_uids,
             post_actions=post_actions,
             target_active=target_active,
             comment_quota=comment_quota,
-            share_groups=share_groups,
-            share_load=share_load,
             reactions_pool=reactions_pool,
             comment_texts=comment_texts,
             rotation_uid=owner_uid,
@@ -1324,7 +1298,12 @@ def create_seeding_campaign(
         planned_uids = set()
         uids_with_pending = set()
 
-        for uid in ([owner_uid] if rotation else used_uids):
+        task_uids = (
+            used_uids
+            if rotation and ("COMMENT" in actions_list or "SHARE" in actions_list)
+            else ([owner_uid] if rotation else used_uids)
+        )
+        for uid in task_uids:
             for action_name in actions_list:
                 act = action_name.upper().strip()
 
@@ -1419,9 +1398,9 @@ def create_seeding_campaign(
         created_campaigns.append(camp)
 
     threads = (
-        max(1, min(MAX_CHROME_THREADS, int(req.chrome_threads)))
+        max(1, min(MAX_CHROME_THREADS, actual_account_count, int(req.chrome_threads)))
         if req.chrome_threads
-        else DEFAULT_CHROME_THREADS
+        else min(DEFAULT_CHROME_THREADS, max(1, actual_account_count))
     )
     if req.spread_hours and req.spread_hours > 0:
         # Rải đều: tự tính thời gian nghỉ cho cả lô (ghi đè cấu hình nghỉ)
@@ -1746,6 +1725,20 @@ def _logged_in_bot(driver, uid: str, account_record):
     return FacebookSeedingBot(driver)
 
 
+def _is_facebook_session_expired(message: str | None) -> bool:
+    """Chỉ nhận diện lỗi xác thực rõ ràng để tránh chạy lặp thao tác đã gửi thành công."""
+    text = (message or "").strip().lower()
+    return any(
+        marker in text
+        for marker in (
+            "chưa đăng nhập facebook",
+            "phiên đăng nhập hết hạn",
+            "not logged in",
+            "session expired",
+        )
+    )
+
+
 def _execute_task(
     bot,
     uid: str,
@@ -1754,6 +1747,7 @@ def _execute_task(
     target_info: dict[str, Any],
     comments_by_id: dict[int, str],
     fallback_comments: list[str],
+    relogin=None,
 ) -> bool | None:
     """Làm 1 tác vụ: đặt RUNNING → thao tác trên Facebook → kiểm tra Facebook có giữ lại không → SUCCESS / FAILED.
     Trả về None khi tác vụ không còn PENDING (bỏ qua), ngược lại True (thành công) / False (thất bại)."""
@@ -1765,39 +1759,49 @@ def _execute_task(
         ut.status = "RUNNING"
         ut.started_at = vn_now()
 
-    success = False
-    msg = ""
     comment_text = None
 
-    if info["action"] in ("FOLLOW", "LIKE_PAGE"):
-        success, msg = bot.execute_follow(
-            target_info["url"],
-            target_type=target_info["target_type"] or "PAGE",
-            account_name=acc_label,
-            callback=lambda m: broadcast("info", f"[{uid}] {m}"),
-        )
-    elif info["action"] == "REACT":
-        success, msg = bot.execute_react(
-            target_info["url"],
-            reaction_type=info["reaction"] or "LIKE",
-            callback=lambda m: broadcast("info", f"[{uid}] {m}"),
-        )
-    elif info["action"] == "COMMENT":
-        comment_text = "Tuyệt vời!"
-        if info["comment_id"] and info["comment_id"] in comments_by_id:
-            comment_text = comments_by_id[info["comment_id"]]
-        elif fallback_comments:
-            comment_text = random.choice(fallback_comments)
+    def perform(current_bot):
+        if info["action"] in ("FOLLOW", "LIKE_PAGE"):
+            return current_bot.execute_follow(
+                target_info["url"],
+                target_type=target_info["target_type"] or "PAGE",
+                account_name=acc_label,
+                callback=lambda m: broadcast("info", f"[{uid}] {m}"),
+            )
+        if info["action"] == "REACT":
+            return current_bot.execute_react(
+                target_info["url"],
+                reaction_type=info["reaction"] or "LIKE",
+                callback=lambda m: broadcast("info", f"[{uid}] {m}"),
+            )
+        if info["action"] == "COMMENT":
+            nonlocal comment_text
+            comment_text = "Tuyệt vời!"
+            if info["comment_id"] and info["comment_id"] in comments_by_id:
+                comment_text = comments_by_id[info["comment_id"]]
+            elif fallback_comments:
+                comment_text = random.choice(fallback_comments)
+            return current_bot.execute_comment(
+                target_info["url"],
+                content=comment_text,
+                callback=lambda m: broadcast("info", f"[{uid}] {m}"),
+            )
+        if info["action"] == "SHARE":
+            return current_bot.execute_share(
+                target_info["url"], callback=lambda m: broadcast("info", f"[{uid}] {m}")
+            )
+        return False, "Loại thao tác không được hỗ trợ"
 
-        success, msg = bot.execute_comment(
-            target_info["url"],
-            content=comment_text,
-            callback=lambda m: broadcast("info", f"[{uid}] {m}"),
-        )
-    elif info["action"] == "SHARE":
-        success, msg = bot.execute_share(
-            target_info["url"], callback=lambda m: broadcast("info", f"[{uid}] {m}")
-        )
+    success, msg = perform(bot)
+    if not success and relogin and _is_facebook_session_expired(msg):
+        broadcast("warning", f"[{uid}] Phiên Facebook đã hết hạn; đang đăng nhập lại bằng luồng Module 2.")
+        refreshed_bot = relogin()
+        if refreshed_bot is not None:
+            bot = refreshed_bot
+            success, msg = perform(bot)
+        else:
+            msg = f"{msg}; đăng nhập lại Facebook không thành công"
 
     # Bấm xong chưa chắc Facebook đã ghi nhận: có lúc Facebook hiện cảnh báo rồi hoàn tác thao tác.
     # Đợi một lúc rồi kiểm tra lại; bị cảnh báo / hoàn tác thì ghi thất bại thay vì thành công.
@@ -1939,7 +1943,8 @@ def _process_account_tasks(
                 continue
 
             result = _execute_task(
-                bot, uid, acc_label, info, target_info, plan["comments_by_id"], plan["fallback_comments"]
+                bot, uid, acc_label, info, target_info, plan["comments_by_id"], plan["fallback_comments"],
+                relogin=lambda: _logged_in_bot(driver, uid, account_record),
             )
             if result is None:
                 continue
@@ -2468,7 +2473,8 @@ def _process_account_block(
                 if not info or not target_info:
                     continue
                 result = _execute_task(
-                    bot, uid, acc_label, info, target_info, plan["comments_by_id"], plan["fallback_comments"]
+                    bot, uid, acc_label, info, target_info, plan["comments_by_id"], plan["fallback_comments"],
+                    relogin=lambda: _logged_in_bot(driver, uid, account_record),
                 )
                 if result is None:
                     continue

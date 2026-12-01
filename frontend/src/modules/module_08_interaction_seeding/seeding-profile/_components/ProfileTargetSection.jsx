@@ -27,11 +27,12 @@ export default function ProfileTargetSection({
   const [isExcelModalOpen, setIsExcelModalOpen] = useState(false);
   const [dbHistoryTargets, setDbHistoryTargets] = useState([]);
 
-  // Tải danh sách toàn bộ mục tiêu trong DB (bao gồm cả các link đã chạy) để kiểm tra trùng lặp thời gian thực
+  // Kiểm tra trùng theo danh sách đang hoạt động từ server; bỏ qua state props có thể còn giữ target vừa chạy xong.
   useEffect(() => {
     let active = true;
+    setDbHistoryTargets([]);
     seedingApi
-      .getSeedingTargets("PROFILE", true)
+      .getSeedingTargets("PROFILE", false, true)
       .then((res) => {
         if (active) setDbHistoryTargets(res?.targets || []);
       })
@@ -42,8 +43,8 @@ export default function ProfileTargetSection({
   }, [targets]);
 
   const allKnownTargets = useMemo(() => {
-    return [...dbHistoryTargets, ...(targets || [])];
-  }, [dbHistoryTargets, targets]);
+    return dbHistoryTargets;
+  }, [dbHistoryTargets]);
 
   // Dialog states
   const [confirmAddOpen, setConfirmAddOpen] = useState(false);
