@@ -17,7 +17,7 @@ import uuid
 from typing import Any, Callable
 
 from modules.module_02_account_manager.context import owner_scope
-from ..core.constants import BLOCK_TAGS, TERMINAL_STATES, LogLevel
+from ..core.constants import BLOCK_TAGS, DEFAULT_THREADS, MAX_THREADS, MIN_THREADS, TERMINAL_STATES, LogLevel
 from .local_media import download_or_cache_media, upload_local_media
 from ..schemas.request import AccountDTO, GroupDTO
 from ..schemas.response import GroupResponse
@@ -1987,7 +1987,7 @@ class CampaignManager:
             job.total_steps = len(groups) * len(schedule_times) * (1 + comments_per_group)
             self._sync_run(job)
             action_label = "bình luận" if action_type == "COMMENT" else "đăng bài"
-            requested_threads = max(1, int(settings.get("threads") or 1))
+            requested_threads = min(MAX_THREADS, max(MIN_THREADS, int(settings.get("threads") or DEFAULT_THREADS)))
 
             def run_account(uid: str, items: list[dict[str, Any]]) -> None:
                 if job.cancel.is_set():
@@ -2023,9 +2023,15 @@ class CampaignManager:
                 self._sync_run(job)
                 per_account = {uid: items for uid, items in slot_plans[slot_number - 1].items() if items}
                 worker_count = min(requested_threads, len(per_account))
+                queued_count = max(0, len(per_account) - worker_count)
+                queue_note = (
+                    f" ({queued_count} tài khoản xếp hàng đợi chạy ngay khi có luồng trống)"
+                    if queued_count
+                    else ""
+                )
                 job.log(
                     "INFO",
-                    f"Bắt đầu khung giờ {slot_number}/{len(schedule_times)} với {worker_count} luồng Chrome song song; "
+                    f"Bắt đầu khung giờ {slot_number}/{len(schedule_times)} với {worker_count} luồng Chrome song song{queue_note}; "
                     "các lô nhóm đã xáo trộn đầu ngày được xoay vòng giữa tài khoản",
                 )
                 with ThreadPoolExecutor(

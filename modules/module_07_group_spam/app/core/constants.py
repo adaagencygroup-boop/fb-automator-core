@@ -56,7 +56,7 @@ MODEL_SPECS: Dict[str, Dict[str, str]] = {
 # =============================================================================
 # 3. GIỚI HẠN & CÀI ĐẶT THIẾT BỊ MẶC ĐỊNH (SYSTEM LIMITS & DEFAULTS)
 # =============================================================================
-DEFAULT_THREADS = 2
+DEFAULT_THREADS = 1
 MIN_THREADS = 1
 MAX_THREADS = 10
 

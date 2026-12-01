@@ -314,61 +314,61 @@ export default function GroupSourceSection({
 
 
   const processGroupLinks = async (content, name, size = 0) => {
-    const lines = content.split(/\r?\n/).map((line) => line.trim()).filter((line) => line && !line.startsWith("#"));
-    const seenEntries = new Set();
-    const entries = lines.filter((line) => {
-      const key = line.split(/[?#]/)[0].replace(/\/$/, "").toLowerCase();
-      if (seenEntries.has(key)) return false;
-      seenEntries.add(key);
-      return true;
-    });
-    if (!entries.length) {
+    const lines = content
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line && !line.startsWith("#"));
+    if (!lines.length) {
       toast.warning("Danh sách chưa có link nhóm.", "NGUỒN NHÓM");
       return;
     }
 
-    const batchSize = 3;
-    const totalBatches = Math.ceil(entries.length / batchSize);
-    const scrapeUid = activeScrapingAccount?.uid || accounts[0]?.uid;
-    const groups = [];
-    const seenGroups = new Set();
-    let invalidCount = 0;
-    let unverifiedCount = 0;
-    let alreadyPostedCount = 0;
-    let completedBatches = 0;
     setIsFileProcessing(true);
     setGroupFile(null);
     setSelectedGroupKeys([]);
-    setImportProgress({ completed: 0, total: totalBatches });
+    setImportProgress(null);
     try {
-      for (let offset = 0; offset < entries.length; offset += batchSize) {
-        const res = await parseGroupFileSource({
-          content: entries.slice(offset, offset + batchSize).join("\n"),
-          filter_posted: false,
-          account_uid: scrapeUid,
-        });
-        if (!Array.isArray(res?.groups)) throw new Error("Máy chủ không trả về danh sách nhóm hợp lệ.");
-        invalidCount += res.invalid_count ?? 0;
-        unverifiedCount += res.unverified_count ?? 0;
-        alreadyPostedCount += res.already_posted_count ?? 0;
-        for (const group of res.groups) {
-          if (seenGroups.has(group.key)) continue;
-          seenGroups.add(group.key);
-          groups.push(group);
-        }
-        completedBatches += 1;
-        setImportProgress({ completed: completedBatches, total: totalBatches });
-        setGroupFile({ name, size, status: "valid", dedupCount: lines.length - entries.length, invalidCount, unverifiedCount, validGroupsCount: groups.length, alreadyPostedCount, groups: [...groups] });
-        setSelectedGroupKeys(groups.map((group) => group.key));
+      // Chỉ kiểm tra tính hợp lệ và khử trùng lặp danh sách link nhóm (không mở Chrome cào chậm).
+      const res = await parseGroupFileSource({
+        content: lines.join("\n"),
+        filter_posted: false,
+      });
+      if (!Array.isArray(res?.groups)) {
+        throw new Error("Máy chủ không trả về danh sách nhóm hợp lệ.");
       }
+
+      const groups = res.groups;
+      const invalidCount = res.invalid_count ?? 0;
+      const dedupCount = res.dedup_count ?? 0;
+      const alreadyPostedCount = res.already_posted_count ?? 0;
+
+      setGroupFile({
+        name,
+        size,
+        status: "valid",
+        dedupCount,
+        invalidCount,
+        unverifiedCount: 0,
+        validGroupsCount: groups.length,
+        alreadyPostedCount,
+        groups,
+      });
+      setSelectedGroupKeys(groups.map((group) => group.key));
+
       if (groups.length) {
-        toast.success(`Đã nhận ${groups.length} link nhóm từ "${name}"${unverifiedCount ? `; ${unverifiedCount} nhóm chưa xác minh được thông tin` : ""}.`, "QUÉT NHÓM THÀNH CÔNG");
+        toast.success(
+          `Đã quét xong: ${groups.length} nhóm hợp lệ${invalidCount ? `, ${invalidCount} không hợp lệ` : ""}${dedupCount ? `, ${dedupCount} trùng lặp` : ""}.`,
+          "QUÉT NHÓM THÀNH CÔNG"
+        );
       } else {
-        toast.info(`Không tìm thấy nhóm hợp lệ trong "${name}".`, "KẾT QUẢ QUÉT NHÓM");
+        toast.info(
+          `Không có nhóm hợp lệ (${invalidCount} link không hợp lệ).`,
+          "KẾT QUẢ QUÉT NHÓM"
+        );
       }
     } catch (error) {
       console.error("Group import failed:", error);
-      toast.error(`Dừng tại lô ${completedBatches + 1}/${totalBatches}: ${error.message}. Đã giữ ${groups.length} nhóm quét được.`, "LỖI QUÉT NHÓM");
+      toast.error(`Lỗi kiểm tra danh sách nhóm: ${error.message}`, "LỖI QUÉT NHÓM");
     } finally {
       setIsFileProcessing(false);
       setImportProgress(null);
@@ -594,7 +594,22 @@ export default function GroupSourceSection({
               rows={5}
               className="block w-full resize-y rounded-lg border border-slate-200 p-3 text-sm outline-none focus:border-primary"
             />
-            <div className="mt-2 flex justify-end">
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+              {groupFile ? (
+                <p className="text-xs text-slate-600">
+                  <span className="font-semibold text-emerald-600">{groupFile.validGroupsCount ?? 0} nhóm hợp lệ</span>
+                  {" · "}
+                  <span className="font-medium text-rose-600">{groupFile.invalidCount ?? 0} không hợp lệ</span>
+                  {(groupFile.dedupCount ?? 0) > 0 && (
+                    <>
+                      {" · "}
+                      <span className="text-slate-500">{groupFile.dedupCount} trùng lặp</span>
+                    </>
+                  )}
+                </p>
+              ) : (
+                <span />
+              )}
               <Button type="button" size="sm" disabled={isFileProcessing || !pastedLinks.trim()} onClick={() => processGroupLinks(pastedLinks, "Danh sách link đã dán", pastedLinks.length)}>
                 {isFileProcessing ? <Loader2 className="mr-1.5 size-3.5 animate-spin" /> : <Search className="mr-1.5 size-3.5" />}
                 Quét nhóm
@@ -769,98 +784,83 @@ export default function GroupSourceSection({
         )}
 
         {shouldShowGroupTable && (
-          <div className="mt-3 overflow-hidden rounded-lg border border-slate-200">
+          <div className="mt-3 space-y-2">
             {(showResultFilters || activeResultFilterCount > 0) &&
               renderGroupFilters(
-                "flex flex-wrap items-center gap-2 border-b border-slate-200 bg-white px-2.5 py-2"
+                "flex flex-wrap items-center gap-2 rounded-lg border border-slate-200 bg-white px-2.5 py-2"
               )}
 
-            <div ref={tableContainerRef} className="max-h-[320px] overflow-auto">
-              <Table className="min-w-[700px] text-left text-sm">
-                <TableHeader className="sticky top-0 z-10 bg-white text-slate-500 shadow-xs">
-                  <TableRow className="border-b border-slate-200 hover:bg-transparent">
-                    <TableHead className="w-10 px-3 py-2">
-                      <Checkbox
-                        checked={
-                          filteredGroups.length > 0 &&
-                          filteredGroups.every((group) => selectedGroupKeys.includes(group.key))
-                        }
-                        onCheckedChange={(checked) =>
-                          setSelectedGroupKeys(checked ? filteredGroups.map((group) => group.key) : [])
-                        }
-                      />
-                    </TableHead>
-                    <TableHead className="px-2 py-2 font-semibold">Nhóm Facebook</TableHead>
-                    <TableHead className="w-28 px-3 py-2 font-semibold">Loại</TableHead>
-                    <TableHead className="w-32 px-3 py-2 font-semibold">Hoạt động</TableHead>
-                    <TableHead className="w-28 px-3 py-2 font-semibold">Thành viên</TableHead>
-                    <TableHead className="w-12 px-2 py-2" />
-                  </TableRow>
-                </TableHeader>
-                <TableBody className="divide-y divide-slate-100">
-                  {isFileProcessing || isSearching ? (
-                    <TableRow>
-                      <TableCell colSpan={6} className="py-10 text-center text-slate-500">
-                        <Loader2 className="mx-auto mb-2 animate-spin text-primary" size={20} />
-                        <p className="text-sm">
-                          {isFileProcessing
-                            ? "Đang đọc file và quét dữ liệu nhóm thật từ Facebook..."
-                            : "Đang quét nhóm Facebook..."}
-                        </p>
-                      </TableCell>
+            <div ref={tableContainerRef} className="max-h-[340px] overflow-auto">
+              {groupSource !== "search" ? (
+                <Table>
+                  <TableHeader className="sticky top-0 z-10">
+                    <TableRow className="hover:bg-transparent">
+                      <TableHead className="w-10 px-3">
+                        <Checkbox
+                          checked={
+                            filteredGroups.length > 0 &&
+                            filteredGroups.every((group) => selectedGroupKeys.includes(group.key))
+                          }
+                          onCheckedChange={(checked) =>
+                            setSelectedGroupKeys(checked ? filteredGroups.map((group) => group.key) : [])
+                          }
+                        />
+                      </TableHead>
+                      <TableHead className="w-14 px-2">STT</TableHead>
+                      <TableHead className="px-3">Nhóm hợp lệ</TableHead>
+                      <TableHead className="w-32 px-3">Trạng thái</TableHead>
+                      <TableHead className="w-14 px-2 text-center" />
                     </TableRow>
-                  ) : filteredGroups.length === 0 ? (
-                    <TableRow>
-                      <TableCell colSpan={6} className="py-10 text-center">
-                        <div className="mx-auto mb-2 flex size-8 items-center justify-center rounded-full bg-slate-100 text-slate-400">
-                          <AlertCircle className="size-4" />
-                        </div>
-                        <p className="text-xs font-medium text-slate-500">
-                          {groupSource !== "search"
-                            ? "Danh sách chưa có nhóm hợp lệ"
-                            : "Không có nhóm phù hợp"}
-                        </p>
-                      </TableCell>
-                    </TableRow>
-                  ) : (
-                    filteredGroups.map((group, idx) => {
-                      const isSelected = selectedGroupKeys.includes(group.key);
-                      const isPublic = group.privacy === "public";
-                      const groupUrl = group.url || "";
-                      return (
-                        <TableRow
-                          key={group.key}
-                          data-group-key={group.key}
-                          onClick={(e) => handleRowClick(group.key, e)}
-                          className={`cursor-pointer select-none transition-colors ${isSelected ? "bg-blue-50/60 hover:bg-blue-50" : "bg-white hover:bg-slate-50"
-                            }`}
-                        >
-                          <TableCell className="px-3 py-2">
-                            <Checkbox
-                              checked={isSelected}
-                              onCheckedChange={(checked) => toggleGroup(group.key, checked)}
-                            />
-                          </TableCell>
-                          <TableCell className="px-2 py-2 whitespace-normal">
-                            <div className="flex items-center gap-2">
-                              <span className="w-5 shrink-0 text-right font-mono text-sm text-slate-500">
-                                {idx + 1}
-                              </span>
+                  </TableHeader>
+                  <TableBody>
+                    {isFileProcessing ? (
+                      <TableRow>
+                        <TableCell colSpan={5} className="py-10 text-center text-slate-500">
+                          <Loader2 className="mx-auto mb-2 animate-spin text-primary" size={20} />
+                          <p className="text-sm">Đang kiểm tra danh sách link nhóm hợp lệ...</p>
+                        </TableCell>
+                      </TableRow>
+                    ) : filteredGroups.length === 0 ? (
+                      <TableRow>
+                        <TableCell colSpan={5} className="py-10 text-center">
+                          <div className="mx-auto mb-2 flex size-8 items-center justify-center rounded-full bg-slate-100 text-slate-400">
+                            <AlertCircle className="size-4" />
+                          </div>
+                          <p className="text-xs font-medium text-slate-500">Danh sách chưa có nhóm hợp lệ</p>
+                        </TableCell>
+                      </TableRow>
+                    ) : (
+                      filteredGroups.map((group, idx) => {
+                        const isSelected = selectedGroupKeys.includes(group.key);
+                        const groupUrl = group.url || "";
+                        return (
+                          <TableRow
+                            key={group.key}
+                            data-group-key={group.key}
+                            data-state={isSelected ? "selected" : undefined}
+                            onClick={(e) => handleRowClick(group.key, e)}
+                            className="cursor-pointer select-none"
+                          >
+                            <TableCell className="px-3 py-2.5">
+                              <Checkbox
+                                checked={isSelected}
+                                onCheckedChange={(checked) => toggleGroup(group.key, checked)}
+                              />
+                            </TableCell>
+                            <TableCell className="px-2 py-2.5 font-mono text-sm text-slate-500">
+                              {idx + 1}
+                            </TableCell>
+                            <TableCell className="px-3 py-2.5 whitespace-normal">
                               <div className="min-w-0">
-                                <div className="flex items-center gap-1.5">
-                                  <p className="truncate font-semibold text-slate-800">{group.name || "Nhóm chưa có tên"}</p>
-                                  {group.already_posted && (
-                                    <span className="shrink-0 rounded bg-rose-50 px-1.5 py-0.5 text-[9px] text-rose-600">Đã đăng</span>
-                                  )}
-                                  {group.verified === false && (
-                                    <span className="shrink-0 rounded bg-amber-50 px-1.5 py-0.5 text-[9px] text-amber-700">Chưa xác minh</span>
-                                  )}
-                                </div>
+                                <p className="truncate text-sm font-semibold text-slate-800">
+                                  {group.name || group.uid || "Nhóm Facebook"}
+                                </p>
                                 {groupUrl && (
                                   <a
                                     href={groupUrl.startsWith("http") ? groupUrl : `https://${groupUrl}`}
                                     target="_blank"
                                     rel="noreferrer"
+                                    onClick={(e) => e.stopPropagation()}
                                     className="mt-0.5 flex max-w-md items-center gap-1 truncate font-mono text-xs text-slate-400 hover:text-primary"
                                   >
                                     <span className="truncate">{groupUrl}</span>
@@ -868,35 +868,147 @@ export default function GroupSourceSection({
                                   </a>
                                 )}
                               </div>
-                            </div>
-                          </TableCell>
-                          <TableCell className="px-3 py-2">
-                            <span className={`inline-flex items-center gap-1 text-sm ${group.verified === false ? "text-slate-500" : isPublic ? "text-emerald-600" : "text-amber-600"}`}>
-                              {group.verified === false ? null : isPublic ? <Globe size={16} /> : <Lock size={16} />}
-                              {group.verified === false ? "Chưa rõ" : isPublic ? "Công khai" : "Kiểm duyệt"}
-                            </span>
-                          </TableCell>
-                          <TableCell className="whitespace-nowrap px-3 py-2 text-slate-500">{group.frequency || "—"}</TableCell>
-                          <TableCell className="whitespace-nowrap px-3 py-2 font-medium text-slate-600">{group.members || "—"}</TableCell>
-                          <TableCell className="px-2 py-2 text-center">
-                            <button
-                              type="button"
-                              onClick={() => handleRemoveSingleGroup(group.key)}
-                              className="rounded p-1 text-slate-300 hover:bg-red-50 hover:text-red-500"
-                              title="Xóa nhóm này"
-                            >
-                              <Trash2 size={16} />
-                            </button>
-                          </TableCell>
-                        </TableRow>
-                      );
-                    })
-                  )}
-                </TableBody>
-              </Table>
+                            </TableCell>
+                            <TableCell className="px-3 py-2.5">
+                              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-700">
+                                <Check className="size-3.5" /> Hợp lệ
+                              </span>
+                            </TableCell>
+                            <TableCell className="px-2 py-2.5 text-center">
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleRemoveSingleGroup(group.key);
+                                }}
+                                className="rounded p-1 text-slate-300 hover:bg-red-50 hover:text-red-500"
+                                title="Xóa nhóm này"
+                              >
+                                <Trash2 size={16} />
+                              </button>
+                            </TableCell>
+                          </TableRow>
+                        );
+                      })
+                    )}
+                  </TableBody>
+                </Table>
+              ) : (
+                <Table className="min-w-[700px] text-left text-sm">
+                  <TableHeader className="sticky top-0 z-10 bg-white text-slate-500 shadow-xs">
+                    <TableRow className="border-b border-slate-200 hover:bg-transparent">
+                      <TableHead className="w-10 px-3 py-2">
+                        <Checkbox
+                          checked={
+                            filteredGroups.length > 0 &&
+                            filteredGroups.every((group) => selectedGroupKeys.includes(group.key))
+                          }
+                          onCheckedChange={(checked) =>
+                            setSelectedGroupKeys(checked ? filteredGroups.map((group) => group.key) : [])
+                          }
+                        />
+                      </TableHead>
+                      <TableHead className="px-2 py-2 font-semibold">Nhóm Facebook</TableHead>
+                      <TableHead className="w-28 px-3 py-2 font-semibold">Loại</TableHead>
+                      <TableHead className="w-32 px-3 py-2 font-semibold">Hoạt động</TableHead>
+                      <TableHead className="w-28 px-3 py-2 font-semibold">Thành viên</TableHead>
+                      <TableHead className="w-12 px-2 py-2" />
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody className="divide-y divide-slate-100">
+                    {isSearching ? (
+                      <TableRow>
+                        <TableCell colSpan={6} className="py-10 text-center text-slate-500">
+                          <Loader2 className="mx-auto mb-2 animate-spin text-primary" size={20} />
+                          <p className="text-sm">Đang quét nhóm Facebook...</p>
+                        </TableCell>
+                      </TableRow>
+                    ) : filteredGroups.length === 0 ? (
+                      <TableRow>
+                        <TableCell colSpan={6} className="py-10 text-center">
+                          <div className="mx-auto mb-2 flex size-8 items-center justify-center rounded-full bg-slate-100 text-slate-400">
+                            <AlertCircle className="size-4" />
+                          </div>
+                          <p className="text-xs font-medium text-slate-500">Không có nhóm phù hợp</p>
+                        </TableCell>
+                      </TableRow>
+                    ) : (
+                      filteredGroups.map((group, idx) => {
+                        const isSelected = selectedGroupKeys.includes(group.key);
+                        const isPublic = group.privacy === "public";
+                        const groupUrl = group.url || "";
+                        return (
+                          <TableRow
+                            key={group.key}
+                            data-group-key={group.key}
+                            data-state={isSelected ? "selected" : undefined}
+                            onClick={(e) => handleRowClick(group.key, e)}
+                            className="cursor-pointer select-none"
+                          >
+                            <TableCell className="px-3 py-2">
+                              <Checkbox
+                                checked={isSelected}
+                                onCheckedChange={(checked) => toggleGroup(group.key, checked)}
+                              />
+                            </TableCell>
+                            <TableCell className="px-2 py-2 whitespace-normal">
+                              <div className="flex items-center gap-2">
+                                <span className="w-5 shrink-0 text-right font-mono text-sm text-slate-500">
+                                  {idx + 1}
+                                </span>
+                                <div className="min-w-0">
+                                  <div className="flex items-center gap-1.5">
+                                    <p className="truncate font-semibold text-slate-800">{group.name || "Nhóm chưa có tên"}</p>
+                                    {group.already_posted && (
+                                      <span className="shrink-0 rounded bg-rose-50 px-1.5 py-0.5 text-[9px] text-rose-600">Đã đăng</span>
+                                    )}
+                                  </div>
+                                  {groupUrl && (
+                                    <a
+                                      href={groupUrl.startsWith("http") ? groupUrl : `https://${groupUrl}`}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      onClick={(e) => e.stopPropagation()}
+                                      className="mt-0.5 flex max-w-md items-center gap-1 truncate font-mono text-xs text-slate-400 hover:text-primary"
+                                    >
+                                      <span className="truncate">{groupUrl}</span>
+                                      <ExternalLink className="size-2.5 shrink-0" />
+                                    </a>
+                                  )}
+                                </div>
+                              </div>
+                            </TableCell>
+                            <TableCell className="px-3 py-2">
+                              <span className={`inline-flex items-center gap-1 text-sm ${isPublic ? "text-emerald-600" : "text-amber-600"}`}>
+                                {isPublic ? <Globe size={16} /> : <Lock size={16} />}
+                                {isPublic ? "Công khai" : "Kiểm duyệt"}
+                              </span>
+                            </TableCell>
+                            <TableCell className="whitespace-nowrap px-3 py-2 text-slate-500">{group.frequency || "—"}</TableCell>
+                            <TableCell className="whitespace-nowrap px-3 py-2 font-medium text-slate-600">{group.members || "—"}</TableCell>
+                            <TableCell className="px-2 py-2 text-center">
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleRemoveSingleGroup(group.key);
+                                }}
+                                className="rounded p-1 text-slate-300 hover:bg-red-50 hover:text-red-500"
+                                title="Xóa nhóm này"
+                              >
+                                <Trash2 size={16} />
+                              </button>
+                            </TableCell>
+                          </TableRow>
+                        );
+                      })
+                    )}
+                  </TableBody>
+                </Table>
+              )}
             </div>
             {filteredGroups.length > 0 && (
-              <div className="border-t border-slate-100 px-3 py-2 text-right text-xs text-slate-600">
+              <div className="px-1 text-right text-xs text-slate-600">
                 Có thể giữ và kéo chuột để chọn nhiều nhóm.
               </div>
             )}

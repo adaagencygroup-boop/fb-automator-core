@@ -79,6 +79,11 @@ export default function GroupSettingsSection({
                   placeholder={`1 - ${maxThreads}`}
                   className="h-9 bg-white text-sm font-medium"
                 />
+                {selectedAccountCount > 10 && (
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    Tối đa 10 luồng song song; {selectedAccountCount - 10} tài khoản còn lại sẽ tự động xếp hàng đợi.
+                  </p>
+                )}
               </Field>
               <div>
                 <p className="mb-2 text-xs font-semibold text-slate-700">Trạng thái trình duyệt</p>

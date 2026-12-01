@@ -153,7 +153,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
     setSettingsFeedback(null);
     setIsSettingsLocked(false);
     setConfirmedApi("");
-    setThreads("2");
+    setThreads("1");
     setRestMinutes("10");
     setMaxPosts("10");
     setGroupSource("search");
@@ -574,16 +574,18 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
   }, [model, apiSource.selected]);
 
   const normalizedSettings = () => {
+    const maxAllowedThreads = Math.min(10, Math.max(1, selectedAccountCount));
+    const parsedThreads = threads === "" || threads === null || threads === undefined ? 1 : Number(threads);
     const values = {
       model,
       credential_id: apiSource.selectedId,
-      threads: Number(threads),
+      threads: parsedThreads,
       headless: browserMode === "hidden",
       rest_minutes: Number(restMinutes),
       max_posts: Number(maxPosts),
     };
-    if (!Number.isInteger(values.threads) || values.threads < 1 || values.threads > 10) {
-      throw new Error("Số luồng phải là số nguyên từ 1 đến 10");
+    if (!Number.isInteger(values.threads) || values.threads < 1 || values.threads > maxAllowedThreads) {
+      throw new Error(`Số luồng phải là số nguyên từ 1 đến ${maxAllowedThreads}`);
     }
     if (!Number.isInteger(values.rest_minutes) || values.rest_minutes < 0 || values.rest_minutes > 1440) {
       throw new Error("Thời gian nghỉ phải là số nguyên từ 0 đến 1440 phút");
