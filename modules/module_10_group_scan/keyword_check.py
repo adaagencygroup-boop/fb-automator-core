@@ -17,6 +17,8 @@ from collections import deque
 from typing import Any, Optional
 from urllib.parse import quote, urlparse, urlunparse
 
+from modules.module_10_group_scan.group_http import HTTP_CONCURRENCY, fetch_group_info
+from modules.module_10_group_scan.group_http import make_client as make_http_client
 from modules.module_10_group_scan.scan_common import (
     FairQueue,
     ResumeTracker,
@@ -1021,8 +1023,6 @@ def _scrape_group_direct(
     if not candidate_name or candidate_name.lower() in {"notifications", "facebook", "search"}:
         candidate_name = data.get("title") or ""
 
-    cleaned_name = _clean_group_name(candidate_name, clean_url)
-
     # Privacy: Ưu tiên giá trị đọc từ element div.x9f619...
     privacy = data.get("privacy") or "unknown"
     if privacy == "unknown":
@@ -1034,7 +1034,33 @@ def _scrape_group_direct(
 
     # Members: Ưu tiên giá trị đọc từ element a.x1i10hfl... /members/
     members_text = data.get("membersText") or ""
-    members_count = _parse_member_count(members_text)
+    return _save_direct_group(
+        job_id, clean_url, candidate_name, privacy, members_text, _parse_member_count(members_text),
+        public_only=public_only, private_only=private_only, min_members=min_members,
+        owner=owner, source_uid=source_uid, known_group_ids=known_group_ids,
+    )
+
+
+def _save_direct_group(
+    job_id: str,
+    clean_url: str,
+    raw_name: str,
+    privacy: str,
+    members_text: str,
+    members_count: Optional[int],
+    *,
+    public_only: bool = False,
+    private_only: bool = False,
+    min_members: Optional[int] = None,
+    owner: Optional[str] = None,
+    source_uid: Optional[str] = None,
+    known_group_ids: Optional[set[str]] = None,
+) -> Optional[dict[str, Any]]:
+    """Lọc + lưu 1 nhóm quét từ link (dùng chung cho Chrome và HTTP). None = không đạt bộ lọc."""
+    from modules.module_10_group_scan.models import normalize_group_id, upsert_scanned_group
+
+    gid = normalize_group_id(clean_url)
+    cleaned_name = _clean_group_name(raw_name, clean_url)
     meta_info = {
         "type": privacy,
         "members": members_text,
@@ -1532,6 +1558,62 @@ def _wait_interruptible(job_id: str, seconds: float, *, pause_label: str = "") -
     return _get_control(job_id) == "abort"
 
 
+def _scan_links_http(
+    job_id: str,
+    items: list[dict[str, Any]],
+    *,
+    public_only: bool,
+    private_only: bool,
+    min_members: Optional[int],
+    owner: Optional[str],
+    known_ids: set[str],
+) -> list[dict[str, Any]]:
+    """Quét link nhóm qua HTTP theo từng lô HTTP_CONCURRENCY link song song.
+    Trả các link HTTP không đọc được (để Chrome quét tiếp). Dừng khẩn cấp → trả []."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from modules.module_10_group_scan.models import normalize_group_id
+
+    def save_one(it: dict[str, Any], url: str, info: Optional[dict[str, Any]]) -> bool:
+        """Lưu 1 link đã đọc. False = HTTP không đọc được (chuyển sang Chrome)."""
+        keyword = it["keyword"]
+        if not info:
+            _update_keyword_stat(job_id, keyword, status="idle", count=0, limit=1)
+            return False
+        group = _save_direct_group(
+            job_id, url, info["name"], info["privacy"], info["members_text"], info["members_count"],
+            public_only=public_only, private_only=private_only, min_members=min_members,
+            owner=owner, source_uid="", known_group_ids=known_ids,
+        )
+        if group:
+            _add_job_groups(job_id, [group])
+            gid = normalize_group_id(group.get("href") or "")
+            if gid:
+                known_ids.add(gid)
+        _update_keyword_stat(job_id, keyword, status="done", count=1 if group else 0, limit=1)
+        return True
+
+    fallback: list[dict[str, Any]] = []
+    total = len(items)
+    with make_http_client() as client, ThreadPoolExecutor(max_workers=HTTP_CONCURRENCY) as pool:
+        for start in range(0, total, HTTP_CONCURRENCY):
+            if _get_control(job_id) == "abort" or _handle_pause_if_requested(job_id, context_label="quét link HTTP"):
+                for it in items[start:]:
+                    _update_keyword_stat(job_id, it["keyword"], status="stopped")
+                return []
+            batch = items[start:start + HTTP_CONCURRENCY]
+            for it in batch:
+                _update_keyword_stat(job_id, it["keyword"], status="running", count=0, limit=1)
+            # Đọc HTTP song song; lưu DB tuần tự (đo thực tế: ghi song song vào DB VPS còn chậm hơn).
+            urls = [_normalize_group_url(it["keyword"]) or it["keyword"] for it in batch]
+            infos = list(pool.map(lambda u: fetch_group_info(client, u), urls))
+            for it, url, info in zip(batch, urls, infos):
+                if not save_one(it, url, info):
+                    fallback.append(it)
+            _append_log(job_id, f"⚡ HTTP: đã đọc {min(start + len(batch), total)}/{total} link.", "info")
+    return fallback
+
+
 def _check_keywords_on_account(
     uid: str,
     items: list[dict[str, Any]],
@@ -1607,9 +1689,12 @@ def _check_keywords_on_account(
         mode = "1 Chrome làm lần lượt (mỗi nick chỉ mở 1 Chrome)"
     else:
         mode = "mở 1 Chrome"
+    if all_links:
+        mode = f"đọc thông tin nhóm qua HTTP ({HTTP_CONCURRENCY} link song song, không mở Chrome)"
+        workers = 0
     spare = len(pool) - workers
     if all_links:
-        plan = f"mở từng link lấy thông tin nhóm (nhóm đã có thì cập nhật lại), nghỉ {delay_min:.0f}–{delay_max:.0f}s giữa các link"
+        plan = "nhóm đã có thì cập nhật lại; link nào HTTP không đọc được mới mở Chrome của nick để quét"
     else:
         plan = "hạn mức: " + ", ".join(f"«{it['keyword']}»×{it['limit']}" for it in items) + (
             f" (nghỉ {delay_min:.0f}–{delay_max:.0f}s)"
@@ -1621,6 +1706,17 @@ def _check_keywords_on_account(
         + f". {plan[0].upper()}{plan[1:]}{filter_txt}, chỉ lấy nhóm Public, KHÔNG tham gia nhóm.",
         "info",
     )
+
+    all_items = list(items)
+    if all_links:
+        items = _scan_links_http(
+            job_id, items, public_only=public_only, private_only=private_only, min_members=min_members,
+            owner=owner, known_ids=known_ids,
+        )
+        if items and not stop_requested():
+            _append_log(job_id, f"🌐 Còn {len(items)} link HTTP không đọc được — mở Chrome để quét tiếp…", "info")
+        workers = max(1, min(len(pool), len(items), MAX_PARALLEL_BROWSERS)) if items else 0
+        item_queue = FairQueue(enumerate(items), max(1, workers))
 
     def scan_item(driver, nick: str, idx: int, item: dict[str, Any], reset_home: bool, done_before: int = 0) -> bool:
         """Quét 1 từ khóa / 1 link. Trả False khi Chrome đã chết (luồng phải dừng).
@@ -1813,14 +1909,14 @@ def _check_keywords_on_account(
     with _jobs_lock:
         if (_jobs.get(job_id) or {}).get("status") == "aborted":
             return  # bị dừng trong lúc tạm dừng / tạm dừng quá 2 giờ
-    if state["opened"] == 0:
+    if items and state["opened"] == 0:
         msg = "Không nick nào mở được Chrome và đăng nhập Facebook"
         _append_log(job_id, f"❌ {msg}.", "error")
         _set_job(job_id, status="error", error=msg)
         return
     with _jobs_lock:
         stats = dict((_jobs.get(job_id) or {}).get("keyword_stats") or {})
-    unfinished = [it["keyword"] for it in items if (stats.get(it["keyword"]) or {}).get("status") != "done"]
+    unfinished = [it["keyword"] for it in all_items if (stats.get(it["keyword"]) or {}).get("status") != "done"]
     if leftover or unfinished:
         n_left = len(unfinished) or len(leftover)
         _append_log(job_id, f"⚠️ Còn {n_left} {noun} chưa quét xong (Chrome bị đóng hoặc gặp lỗi) — "
@@ -1828,4 +1924,4 @@ def _check_keywords_on_account(
         _set_job(job_id, status="aborted", error=f"Còn {n_left} {noun} chưa quét xong")
         return
     _set_job(job_id, status="done")
-    _append_log(job_id, f"🏁 Hoàn tất {len(items)} {noun} — tổng {total} nhóm.", "success")
+    _append_log(job_id, f"🏁 Hoàn tất {len(all_items)} {noun} — tổng {total} nhóm.", "success")
