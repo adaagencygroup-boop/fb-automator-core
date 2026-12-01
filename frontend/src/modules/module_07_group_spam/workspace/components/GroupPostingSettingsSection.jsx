@@ -17,6 +17,10 @@ export default function GroupPostingSettingsSection({
   setDelayUnit,
   scheduleTimes,
   setScheduleTimes,
+  commentsPerGroup,
+  setCommentsPerGroup,
+  selectedAccountCount = 0,
+  activeGroupsCount = 0,
   isLocked = false,
   stepNumber = "7",
   contentType = "post",
@@ -182,6 +186,35 @@ export default function GroupPostingSettingsSection({
           </div>
         </div>
       </div>
+      {contentType === "post" && (
+        <p className="mt-3 rounded-lg border border-blue-100 bg-blue-50/50 p-4 text-sm text-slate-700" role="status">
+          <span className="font-semibold">Nhóm mỗi tài khoản: </span>
+          {selectedAccountCount && activeGroupsCount
+            ? `${Math.floor(activeGroupsCount / selectedAccountCount)}${activeGroupsCount % selectedAccountCount ? `–${Math.ceil(activeGroupsCount / selectedAccountCount)}` : ""} nhóm (tự tính từ ${activeGroupsCount} nhóm / ${selectedAccountCount} tài khoản).`
+            : "Chọn tài khoản và nhóm để xem số nhóm được chia tự động."}
+          {selectedAccountCount && activeGroupsCount
+            ? selectedAccountCount > 1 && scheduleEnabled && scheduleTimes.length > 1
+              ? " Các tài khoản đổi lô nhóm theo vòng ở khung giờ tiếp theo."
+              : " Mỗi tài khoản chạy lô nhóm ban đầu trong khung giờ này."
+            : ""}
+        </p>
+      )}
+      {contentType === "comment" && (
+        <label className="mt-3 block rounded-lg border border-slate-200 bg-slate-50/50 p-4 text-sm font-semibold text-slate-700">
+          Số bài bình luận mỗi nhóm (1–20)
+          <Input
+            type="number"
+            min="1"
+            max="20"
+            value={commentsPerGroup}
+            onChange={(event) => setCommentsPerGroup(event.target.value)}
+            onBlur={() => setCommentsPerGroup(String(Math.min(20, Math.max(1, Math.trunc(Number(commentsPerGroup) || 1)))))}
+            disabled={isLocked}
+            className="mt-2 h-9 w-28 bg-white text-center"
+          />
+          <span className="mt-2 block text-xs font-normal text-slate-500">Mỗi lượt chọn các bài khác nhau trong nhóm; bài đã bình luận ở khung giờ trước sẽ được bỏ qua.</span>
+        </label>
+      )}
 
     </SectionCard>
   );

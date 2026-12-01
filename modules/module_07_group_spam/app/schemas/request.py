@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from ..core.constants import (
     ActionType,
@@ -182,12 +182,11 @@ class CampaignInput(BaseModel):
     def unique_media(cls, value: list[str]) -> list[str]:
         return list(dict.fromkeys(str(path).strip() for path in value if str(path).strip()))
 
-    @field_validator("posts")
-    @classmethod
-    def requires_content(cls, value: list[str]) -> list[str]:
-        if not any(str(post).strip() for post in value):
-            raise ValueError("Chưa có nội dung bài đăng hoặc bình luận")
-        return value
+    @model_validator(mode="after")
+    def requires_content_or_media(self):
+        if not any(str(post).strip() for post in self.posts) and not self.media:
+            raise ValueError("Cần có nội dung hoặc ảnh/video để đăng bài hoặc bình luận")
+        return self
 
 
 __all__ = [

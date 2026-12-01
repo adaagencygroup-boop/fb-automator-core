@@ -23,8 +23,8 @@ export default function GroupSummarySection({
   totalPlanned = 0,
   hasApiKey = false,
   modelDisplayName = "",
-  generatedCount = 0,
   postsCount = 0,
+  commentsPerGroup = 1,
   groupSource = "search",
   groupSearch = "",
   groupFileName = "",
@@ -62,7 +62,7 @@ export default function GroupSummarySection({
     [
       <ListFilter key="b" className="size-3.5" />,
       `Lượt ${itemLabel}`,
-      `${totalPlanned} ${itemLabel} theo số tài khoản và nhóm đã chọn`,
+      `${totalPlanned} ${itemLabel} theo nhóm và khung giờ đã chọn`,
     ],
     [
       <Sparkles key="c" className="size-3.5" />,
@@ -71,9 +71,10 @@ export default function GroupSummarySection({
     ],
     [
       <Sparkles key="d" className="size-3.5" />,
-      isComment ? `Số ${itemLabel} AI` : "Nội dung bài viết",
-      isComment ? `${generatedCount} / ${postsCount} ${itemLabel}` : `${postsCount} nội dung`,
+      isComment ? "Nội dung bình luận" : "Nội dung bài viết",
+      postsCount ? `${postsCount} nội dung` : mediaFilesCount ? "Chỉ ảnh/video" : "Chưa có nội dung",
     ],
+    ...(isComment ? [[<ListFilter key="count" className="size-3.5" />, "Số bài mỗi nhóm", `${commentsPerGroup} bài/nhóm/khung giờ`]] : []),
     [
       <Search key="e" className="size-3.5" />,
       "Nguồn nhóm",

@@ -123,6 +123,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
   const [delayUnit, setDelayUnit] = useState("seconds");
   const [scheduleEnabled, setScheduleEnabled] = useState(false);
   const [scheduleTimes, setScheduleTimes] = useState(["08:00"]);
+  const [commentsPerGroup, setCommentsPerGroup] = useState("1");
   const [isPostingSettingsLocked, setIsPostingSettingsLocked] = useState(false);
 
   // Bước 9: Tiến trình thực thi
@@ -177,6 +178,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
     setDelayUnit("seconds");
     setScheduleEnabled(false);
     setScheduleTimes(["08:00"]);
+    setCommentsPerGroup("1");
     setIsPostingSettingsLocked(false);
     setCampaignProgress(null);
     setRunState("idle");
@@ -238,6 +240,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
               if (cfg.settings.delay_min !== undefined) setDelayMin(String(cfg.settings.delay_min));
               if (cfg.settings.delay_max !== undefined) setDelayMax(String(cfg.settings.delay_max));
               if (cfg.settings.delay_unit !== undefined) setDelayUnit(String(cfg.settings.delay_unit));
+              if (cfg.settings.comments_per_group !== undefined) setCommentsPerGroup(String(cfg.settings.comments_per_group));
               if (cfg.settings.min_media !== undefined) setMinMedia(String(cfg.settings.min_media));
               if (cfg.settings.max_media !== undefined) setMaxMedia(String(cfg.settings.max_media));
             }
@@ -288,6 +291,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
           if (draft.delayUnit !== undefined) setDelayUnit(draft.delayUnit);
           if (draft.scheduleEnabled !== undefined) setScheduleEnabled(draft.scheduleEnabled);
           if (Array.isArray(draft.scheduleTimes)) setScheduleTimes(draft.scheduleTimes);
+          if (draft.commentsPerGroup !== undefined) setCommentsPerGroup(String(draft.commentsPerGroup));
           else if (draft.scheduleTime) setScheduleTimes([draft.scheduleTime]);
           if (draft.isPostingSettingsLocked !== undefined) setIsPostingSettingsLocked(draft.isPostingSettingsLocked);
           setMediaFiles(await readGroupPostDraftMedia(draftScope));
@@ -344,6 +348,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
       delayUnit,
       scheduleEnabled,
       scheduleTimes,
+      commentsPerGroup,
       isPostingSettingsLocked,
     };
     const draftSnapshot = JSON.stringify(draft);
@@ -367,7 +372,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
     confirmedApi, groupSource, groupFile, customGroups, groupSearch, groupFilter,
     selectedGroupKeys, isGroupSourceLocked, savedMedia, minMedia, maxMedia, isMediaLocked,
     prompt, aiCount, posts, activePost, hasGeneratedContent, isContentLocked, delayMin,
-    delayMax, delayUnit, scheduleEnabled, scheduleTimes, isPostingSettingsLocked,
+    delayMax, delayUnit, scheduleEnabled, scheduleTimes, commentsPerGroup, isPostingSettingsLocked,
     setUnsavedChanges,
   ]);
 
@@ -541,8 +546,10 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
   const activeGroupsCount = selectedGroups.length;
   const isMultiplePostContent = !isComment && (aiCount === "multiple" || Number(aiCount) > 1);
   const postContentCount = isMultiplePostContent ? splitPostContent(prompt).length : Number(Boolean(prompt.trim()));
-  const generatedCount = isComment || (hasGeneratedContent && !isMultiplePostContent) ? posts.filter((post) => post.trim()).length : postContentCount;
-  const totalPlanned = activeGroupsCount * selectedAccounts.length * (scheduleEnabled ? scheduleTimes.length : 1);
+  const generatedCount = isComment
+    ? hasGeneratedContent ? posts.filter((post) => post.trim()).length : Number(Boolean(prompt.trim()))
+    : hasGeneratedContent && !isMultiplePostContent ? posts.filter((post) => post.trim()).length : postContentCount;
+  const totalPlanned = activeGroupsCount * (scheduleEnabled ? scheduleTimes.length : 1) * (isComment ? Math.min(20, Math.max(1, Math.trunc(Number(commentsPerGroup) || 1))) : 1);
   const hasApiKey = Boolean(apiSource.selected) && !apiSource.loading;
 
   const liveAccountsCount = useMemo(() => {
@@ -713,7 +720,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
     if (!trimmedCampaignName) missingSteps.push({ step: 1, message: "nhập tên chiến dịch", target: "step-1-campaign" });
     if (!selectedAccounts.length) missingSteps.push({ step: 2, message: "chọn ít nhất một tài khoản", target: "step-2-accounts" });
     if (!activeGroups.length) missingSteps.push({ step: 4, message: "chọn ít nhất một nhóm", target: "step-4-group-source" });
-    if (!hasPostContent) missingSteps.push({ step: 6, message: `nhập nội dung ${contentLabel}`, target: "step-6-content" });
+    if (!hasPostContent && !selectedMediaCount) missingSteps.push({ step: 6, message: `nhập nội dung hoặc chọn ảnh/video để ${actionLabel}`, target: "step-6-content" });
     if (scheduleEnabled && (!scheduleTimes.length || scheduleTimes.some((time) => !time))) missingSteps.push({ step: 7, message: "chọn đầy đủ khung giờ chạy", target: "step-7-posting" });
 
     if (missingSteps.length > 0) {
@@ -731,6 +738,11 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
     const scheduleAt = scheduleEnabled ? scheduleTimes.map((time) => `${localToday()}T${time}`).sort() : [];
     if (scheduleAt.some((time) => new Date(time) <= new Date())) {
       toast.warning("Có khung giờ đã qua trong hôm nay. Hãy chọn giờ muộn hơn.", "GIỜ HẸN CHƯA HỢP LỆ");
+      document.getElementById("step-7-posting")?.scrollIntoView({ behavior: "smooth", block: "start" });
+      return;
+    }
+    if (isComment && (!Number.isInteger(Number(commentsPerGroup)) || Number(commentsPerGroup) < 1 || Number(commentsPerGroup) > 20)) {
+      toast.warning("Số bài bình luận mỗi nhóm phải từ 1 đến 20.", "CẤU HÌNH CHƯA HỢP LỆ");
       document.getElementById("step-7-posting")?.scrollIntoView({ behavior: "smooth", block: "start" });
       return;
     }
@@ -837,7 +849,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
         account_ids: selectedAccounts.map((account) => account.id),
         account_uids: selectedAccounts.map((account) => account.uid),
         groups: activeGroups,
-        posts: finalPosts,
+        posts: finalPosts.filter(Boolean),
         media: [...savedMedia, ...savedMediaPaths],
         settings: {
           model,
@@ -850,7 +862,8 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
           min_media: totalMediaCount > 0 ? (Number(minMedia) || 0) : 0,
           max_media: totalMediaCount > 0 ? (Number(maxMedia) || 0) : 0,
           avoid_duplicate: false,
-          shuffle_content: false,
+          shuffle_content: true,
+          comments_per_group: isComment ? Number(commentsPerGroup) : 1,
           auto_like: isComment,
           schedule_times: scheduleAt,
         },
@@ -1066,6 +1079,10 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
             setDelayUnit={setDelayUnit}
             scheduleTimes={scheduleTimes}
             setScheduleTimes={setScheduleTimes}
+            commentsPerGroup={commentsPerGroup}
+            setCommentsPerGroup={setCommentsPerGroup}
+            selectedAccountCount={selectedAccountCount}
+            activeGroupsCount={activeGroupsCount}
             isLocked={false}
           />
         </div>
@@ -1082,8 +1099,8 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
           totalPlanned={totalPlanned}
           hasApiKey={hasApiKey}
           modelDisplayName={modelDisplayName}
-          generatedCount={generatedCount}
-          postsCount={isComment || (hasGeneratedContent && !isMultiplePostContent) ? posts.length : postContentCount}
+          postsCount={isComment ? generatedCount : hasGeneratedContent && !isMultiplePostContent ? posts.length : postContentCount}
+          commentsPerGroup={Number(commentsPerGroup) || 1}
           groupSource={groupSource}
           groupSearch={groupSearch}
           groupFileName={groupFile?.name}

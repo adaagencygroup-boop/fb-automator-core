@@ -376,7 +376,7 @@ export default function GroupContentSection({
       <SectionCard
         number={stepNumber}
         title={isComment ? "Tạo nội dung bình luận" : "Tạo nội dung bài viết"}
-        description={isComment ? "Nhập bình luận mẫu hoặc tạo các biến thể bằng AI." : "Nhập nội dung mẫu hoặc nhiều bài viết, mỗi bài ngăn cách bằng một dòng dấu gạch ngang."}
+        description={isComment ? "Nhập bình luận mẫu hoặc tạo các biến thể bằng AI. Có thể để trống khi chỉ bình luận bằng ảnh/video." : "Nhập nội dung mẫu hoặc nhiều bài viết, mỗi bài ngăn cách bằng một dòng dấu gạch ngang. Có thể để trống khi chỉ đăng ảnh/video."}
       >
         {isComment ? <div className="grid gap-4 md:grid-cols-[1fr_320px]">
           <Field
