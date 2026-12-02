@@ -219,6 +219,15 @@ export default function SeedingHistoryPage() {
         "Tỷ lệ thành công",
         "Trạng thái",
       ];
+      const reactionLabels = {
+        LIKE: "Thích",
+        LOVE: "Yêu thích",
+        CARE: "Thương",
+        HAHA: "Haha",
+        WOW: "Wow",
+        SAD: "Buồn",
+        ANGRY: "Phẫn nộ",
+      };
 
       const rows = allCampaigns.map((c, index) => {
         const successRate =
@@ -254,15 +263,20 @@ export default function SeedingHistoryPage() {
             : c.status === "RUNNING"
             ? "Đang chạy"
             : c.status || "—";
+        const reactionsStr = Array.isArray(c.reactions)
+          ? c.reactions
+              .map((reaction) => reactionLabels[String(reaction).toUpperCase()] || reaction)
+              .join(", ") || "—"
+          : "—";
 
         return [
           index + 1,
           c.id || "—",
           c.created_at ? new Date(c.created_at).toLocaleString("vi-VN") : "—",
           typeStr,
-          c.target_url || "—",
+          c.target_summary || c.name || "—",
           actionsStr,
-          c.reaction_type || "—",
+          reactionsStr,
           c.account_count || (c.account_ids ? c.account_ids.length : 0),
           c.total_planned || 0,
           c.total_success || 0,
