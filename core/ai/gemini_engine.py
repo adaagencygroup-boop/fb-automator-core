@@ -12,7 +12,20 @@ class GeminiEngine:
     self.timeout = timeout
     self.keys: List[str] = []
     self.current_key_index: int = 0
+    self._has_api_keys_column: Optional[bool] = None
     self.load_keys()
+  def _supports_api_keys_table(self) -> bool:
+    if self._has_api_keys_column is not None:
+      return self._has_api_keys_column
+    try:
+      row = db.fetch_one(
+        "SELECT 1 AS ok FROM information_schema.columns "
+        "WHERE table_schema = 'public' AND table_name = 'api_keys' AND column_name = 'api_key'"
+      )
+      self._has_api_keys_column = bool(row)
+    except Exception:
+      self._has_api_keys_column = False
+    return self._has_api_keys_column
   def load_keys(self, custom_path: Optional[str] = None, extra_keys: Optional[List[str]] = None) -> List[str]:
     loaded = []
     if extra_keys:
@@ -37,14 +50,15 @@ class GeminiEngine:
                 loaded.append(k_clean)
         except Exception:
           pass
-    try:
-      db_keys = db.fetch_all("SELECT api_key FROM api_keys WHERE service = 'gemini' AND status = 'ACTIVE'")
-      for r in db_keys:
-        k = str(r.get("api_key") or "").strip()
-        if k and k not in loaded:
-          loaded.append(k)
-    except Exception:
-      pass
+    if self._supports_api_keys_table():
+      try:
+        db_keys = db.fetch_all("SELECT api_key FROM api_keys WHERE service = 'gemini' AND status = 'ACTIVE'")
+        for r in db_keys:
+          k = str(r.get("api_key") or "").strip()
+          if k and k not in loaded:
+            loaded.append(k)
+      except Exception:
+        pass
     env_keys = os.environ.get("GEMINI_API_KEY", "") or os.environ.get("GEMINI_API_KEYS", "")
     if env_keys:
       for k_item in env_keys.replace(";", ",").split(","):
@@ -63,13 +77,14 @@ class GeminiEngine:
     api_key = api_key.strip()
     if api_key and api_key not in self.keys:
       self.keys.append(api_key)
-      try:
-        db.execute(
-          "INSERT INTO api_keys (service, api_key, status) VALUES (%s, %s, 'ACTIVE') ON CONFLICT DO NOTHING",
-          ("gemini", api_key)
-        )
-      except Exception:
-        pass
+      if self._supports_api_keys_table():
+        try:
+          db.execute(
+            "INSERT INTO api_keys (service, api_key, status) VALUES (%s, %s, 'ACTIVE') ON CONFLICT DO NOTHING",
+            ("gemini", api_key)
+          )
+        except Exception:
+          pass
   def get_current_key(self) -> Optional[str]:
     if not self.keys:
       self.load_keys()

@@ -41,6 +41,8 @@ class DatabaseManager:
       q = re.sub(r"date\('now'\)", "CURRENT_DATE", q, flags=re.IGNORECASE)
       q = re.sub(r"datetime\('now',\s*'localtime'\)", "NOW()", q, flags=re.IGNORECASE)
       q = re.sub(r"datetime\('now'\)", "NOW()", q, flags=re.IGNORECASE)
+      q = re.sub(r"^\s*BEGIN\s*;\s*(?:\r?\n|$)", "", q, flags=re.IGNORECASE | re.MULTILINE)
+      q = re.sub(r"^\s*COMMIT\s*;\s*(?:\r?\n|$)", "", q, flags=re.IGNORECASE | re.MULTILINE)
       return q
     return query
   @contextmanager
