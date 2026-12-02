@@ -1,8 +1,10 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Download, Loader2, RefreshCw, X } from "lucide-react";
 import { isTauriShell } from "@/config/constants";
+
+const MANDATORY_MARK = "[BAT_BUOC]";
 
 /**
  * Kiểm tra GitHub Release (latest.json) khi mở app desktop.
@@ -14,6 +16,9 @@ export default function DesktopUpdater() {
   const [progress, setProgress] = useState(null);
   const [error, setError] = useState("");
   const [dismissed, setDismissed] = useState(false);
+  const autoStarted = useRef(false);
+  // Bản phát hành có ghi chú chứa [BAT_BUOC] là bản sửa bảo mật: tự cài, không cho bấm "Để sau".
+  const mandatory = Boolean(update?.body?.includes(MANDATORY_MARK));
 
   useEffect(() => {
     if (!isTauriShell()) return undefined;
@@ -78,7 +83,14 @@ export default function DesktopUpdater() {
     }
   }, [update, busy]);
 
+  useEffect(() => {
+    if (!mandatory || autoStarted.current) return;
+    autoStarted.current = true;
+    install();
+  }, [mandatory, install]);
+
   if (!update || dismissed) return null;
+  const notes = update.body?.replace(MANDATORY_MARK, "").trim();
 
   return (
     <div
@@ -92,7 +104,9 @@ export default function DesktopUpdater() {
         <div className="min-w-0 flex-1">
           <p className="text-sm font-semibold text-[#0B1C30]">Có phiên bản mới {update.version}</p>
           <p className="mt-1 text-xs leading-5 text-[#434655]">
-            {update.body?.trim() || "Bản đóng gói mới đã sẵn sàng. Cập nhật để nhận sửa lỗi và tính năng mới."}
+            {mandatory
+              ? "Bản cập nhật bắt buộc. Ứng dụng đang tự cập nhật và sẽ khởi động lại."
+              : notes || "Bản đóng gói mới đã sẵn sàng. Cập nhật để nhận sửa lỗi và tính năng mới."}
           </p>
           {error ? <p className="mt-2 text-xs text-[#BE123C]">{error}</p> : null}
           {progress != null ? (
@@ -110,25 +124,29 @@ export default function DesktopUpdater() {
               {busy ? <Loader2 className="size-3.5 animate-spin" /> : <Download className="size-3.5" />}
               {busy ? "Đang cập nhật…" : "Tải & cập nhật ngay"}
             </button>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => setDismissed(true)}
-              className="inline-flex h-8 items-center rounded-lg bg-[#EFF4FF] px-3 text-xs font-medium text-[#434655] hover:text-[#0B1C30] disabled:opacity-60"
-            >
-              Để sau
-            </button>
+            {mandatory ? null : (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => setDismissed(true)}
+                className="inline-flex h-8 items-center rounded-lg bg-[#EFF4FF] px-3 text-xs font-medium text-[#434655] hover:text-[#0B1C30] disabled:opacity-60"
+              >
+                Để sau
+              </button>
+            )}
           </div>
         </div>
-        <button
-          type="button"
-          aria-label="Đóng thông báo cập nhật"
-          disabled={busy}
-          onClick={() => setDismissed(true)}
-          className="rounded p-1 text-[#737686] hover:bg-slate-100 hover:text-[#0B1C30] disabled:opacity-50"
-        >
-          <X className="size-4" />
-        </button>
+        {mandatory ? null : (
+          <button
+            type="button"
+            aria-label="Đóng thông báo cập nhật"
+            disabled={busy}
+            onClick={() => setDismissed(true)}
+            className="rounded p-1 text-[#737686] hover:bg-slate-100 hover:text-[#0B1C30] disabled:opacity-50"
+          >
+            <X className="size-4" />
+          </button>
+        )}
       </div>
     </div>
   );
