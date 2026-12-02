@@ -1175,18 +1175,85 @@ def create_seeding_campaign(
         targets_by_id[t.id] = t
         targets_by_fb_id.setdefault(t.fb_id, t)
         targets_by_url.setdefault(t.url, t)
-    # target_id -> {(uid, action)} đang PENDING / RUNNING / SUCCESS (giống điều kiện partial index uq_seeding_tasks_once)
-    active_by_target: dict[int, set[tuple[str, str]]] = {}
     known_target_ids = set(targets_by_id)
+    retry_actions = {"FOLLOW"} if camp_type in ("PAGE", "PROFILE") else post_actions
+    # Campaign còn nằm trong runtime map là đang thực sự chạy trên engine này;
+    # không được giải phóng task của nó. Task dở dang không còn runtime owner
+    # được chuyển FAILED trước khi sinh task mới cho cùng tài khoản/link/action.
+    live_campaign_ids = set(_active_seeding_campaigns)
+    for running_chain in _running_batches.values():
+        live_campaign_ids.update(running_chain)
+    if known_target_ids and used_uids and retry_actions:
+        interrupted_tasks = (
+            db.query(SeedingTask)
+            .join(SeedingCampaign, SeedingCampaign.id == SeedingTask.campaign_id)
+            .filter(
+                SeedingTask.target_id.in_(known_target_ids),
+                SeedingTask.account_uid.in_(used_uids),
+                SeedingTask.action.in_(retry_actions),
+                SeedingTask.status.in_(["PENDING", "RUNNING"]),
+                SeedingCampaign.status.in_(["PENDING", "RUNNING"]),
+            )
+        )
+        if created_by_int is not None:
+            interrupted_tasks = interrupted_tasks.filter(SeedingCampaign.created_by == created_by_int)
+        else:
+            interrupted_tasks = interrupted_tasks.filter(SeedingCampaign.created_by.is_(None))
+
+        interrupted_at = vn_now()
+        affected_campaign_ids = set()
+        for old_task in interrupted_tasks.all():
+            if old_task.campaign_id in live_campaign_ids:
+                continue
+            old_task.status = "FAILED"
+            old_task.error_message = "Chiến dịch bị gián đoạn; lượt chưa hoàn tất được giải phóng để chạy lại."
+            old_task.finished_at = interrupted_at
+            affected_campaign_ids.add(old_task.campaign_id)
+
+        for old_campaign_id in affected_campaign_ids:
+            still_active = db.query(SeedingTask.id).filter(
+                SeedingTask.campaign_id == old_campaign_id,
+                SeedingTask.status.in_(["PENDING", "RUNNING"]),
+            ).first()
+            if not still_active:
+                old_campaign = db.query(SeedingCampaign).filter(
+                    SeedingCampaign.id == old_campaign_id
+                ).first()
+                if old_campaign:
+                    old_campaign.status = "FAILED"
+                    old_campaign.finished_at = interrupted_at
+        if affected_campaign_ids:
+            db.flush()
+
+    # SUCCESS ngăn tương tác lặp; PENDING/RUNNING còn hoạt động ở engine khác
+    # thì từ chối để tránh chạy trùng đồng thời.
+    active_by_target: dict[int, set[tuple[str, str]]] = {}
     if known_target_ids:
-        for t_uid, t_target_id, t_action in (
-            db.query(SeedingTask.account_uid, SeedingTask.target_id, SeedingTask.action)
+        active_rows = (
+            db.query(SeedingTask.account_uid, SeedingTask.target_id, SeedingTask.action, SeedingTask.status)
             .filter(
                 SeedingTask.target_id.in_(known_target_ids),
                 SeedingTask.status.in_(["PENDING", "RUNNING", "SUCCESS"]),
             )
             .all()
-        ):
+        )
+        selected_target_ids = set()
+        for idx, item in enumerate(req.targets):
+            target = targets_by_id.get(item.id) if item.id is not None else (
+                targets_by_fb_id.get(item_fb_ids[idx]) or targets_by_url.get(item.url)
+            )
+            if target:
+                selected_target_ids.add(target.id)
+        selected_uids = set(used_uids)
+        selected_actions = set(retry_actions)
+        for t_uid, t_target_id, t_action, t_status in active_rows:
+            if t_target_id not in selected_target_ids or t_uid not in selected_uids or t_action not in selected_actions:
+                continue
+            if t_status in ("PENDING", "RUNNING"):
+                raise HTTPException(
+                    status_code=409,
+                    detail="Tài khoản và mục tiêu này đang được xử lý ở một luồng khác. Hãy chờ hoặc dừng luồng đó rồi thử lại.",
+                )
             active_by_target.setdefault(t_target_id, set()).add((t_uid, t_action))
 
     for idx, item in enumerate(req.targets):
