@@ -23,6 +23,29 @@ CREATE TABLE IF NOT EXISTS public.module7_account_groups (
         CHECK (status IN ('JOINED', 'PENDING_APPROVAL', 'LEFT', 'FAILED'))
 );
 
+DO $$
+DECLARE
+    col_default TEXT;
+    col_identity TEXT;
+    col_nullable TEXT;
+    next_id BIGINT;
+BEGIN
+    SELECT column_default, is_identity, is_nullable
+    INTO col_default, col_identity, col_nullable
+    FROM information_schema.columns
+    WHERE table_schema = 'public'
+      AND table_name = 'module7_account_groups'
+      AND column_name = 'id';
+
+    IF FOUND AND col_default IS NULL AND COALESCE(col_identity, 'NO') <> 'YES' THEN
+        IF col_nullable = 'YES' THEN
+            ALTER TABLE public.module7_account_groups ALTER COLUMN id SET NOT NULL;
+        END IF;
+        SELECT COALESCE(MAX(id), 0) + 1 INTO next_id FROM public.module7_account_groups;
+        EXECUTE 'ALTER TABLE public.module7_account_groups ALTER COLUMN id ADD GENERATED ALWAYS AS IDENTITY (RESTART WITH ' || next_id || ')';
+    END IF;
+END $$;
+
 CREATE INDEX IF NOT EXISTS idx_module7_account_groups_account_status
     ON public.module7_account_groups (owner_key, account_uid, status);
 CREATE INDEX IF NOT EXISTS idx_module7_account_groups_group
