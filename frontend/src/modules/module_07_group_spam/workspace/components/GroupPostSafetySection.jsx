@@ -1,7 +1,6 @@
 "use client";
 
 import React from "react";
-import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { SectionCard } from "../../shared/components";
 
@@ -24,21 +23,6 @@ function NumericSetting({ label, value, onChange, min = 0, max, disabled, id, hi
   );
 }
 
-function ToggleSetting({ checked, onChange, disabled, children, id }) {
-  return (
-    <div className={`flex items-start gap-2.5 text-sm text-slate-700 ${disabled ? "opacity-60" : ""}`}>
-      <Checkbox
-        id={id}
-        checked={checked}
-        onCheckedChange={onChange}
-        disabled={disabled}
-        className="mt-0.5"
-      />
-      <label htmlFor={id} className={disabled ? "cursor-not-allowed leading-5" : "cursor-pointer leading-5"}>{children}</label>
-    </div>
-  );
-}
-
 export default function GroupPostSafetySection({
   phaseMin,
   setPhaseMin,
@@ -46,10 +30,6 @@ export default function GroupPostSafetySection({
   setPhaseMax,
   failureLimit,
   setFailureLimit,
-  warmInteraction,
-  setWarmInteraction,
-  transformContent,
-  setTransformContent,
   isLocked = false,
   stepNumber = "10",
 }) {
@@ -57,7 +37,7 @@ export default function GroupPostSafetySection({
     <SectionCard
       number={stepNumber}
       title="Bảo vệ tài khoản & Chống spam đăng bài"
-      description="Chia lô group độc lập, biến đổi kỹ thuật text/hash ảnh, tương tác đệm và cầu dao tự tạm dừng."
+      description="Giãn cách khởi chạy giữa các tài khoản và tự dừng một tài khoản sau nhiều lỗi liên tiếp."
       className="relative z-10"
     >
       <div className="grid gap-3 lg:grid-cols-2">
@@ -97,14 +77,9 @@ export default function GroupPostSafetySection({
           disabled={isLocked}
         />
       </div>
-      <div className="mt-4 space-y-2.5">
-        <ToggleSetting id="group-warm-interaction" checked={warmInteraction} onChange={setWarmInteraction} disabled={isLocked}>
-          Tương tác đệm trước khi đăng (lướt bảng tin 20–40s + thả like 1–2 bài)
-        </ToggleSetting>
-        <ToggleSetting id="group-transform-content" checked={transformContent} onChange={setTransformContent} disabled={isLocked}>
-          Biến đổi kỹ thuật nội dung & hash ảnh (Spin Text, ký tự ẩn chống trùng, xóa EXIF / crop nhẹ)
-        </ToggleSetting>
-      </div>
+      <p role="note" className="mt-4 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs leading-5 text-amber-900">
+        Tương tác tự động và biến đổi nội dung chưa được hỗ trợ trong worker, nên không hiển thị như tùy chọn đang hoạt động.
+      </p>
     </SectionCard>
   );
 }

@@ -49,6 +49,23 @@ class GroupRotationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             CampaignInput(account_uids=["a"], groups=item.groups, posts=[], media=[])
 
+    def test_post_routing_and_safety_settings_are_normalized(self):
+        item = CampaignInput(
+            action_type="POST", account_uids=["a"],
+            groups=[{"key": "g", "url": "https://www.facebook.com/groups/g"}], posts=["text"],
+            settings={"post_routing_mode": "shared_dedupe", "post_phase_min": "10", "post_phase_max": "20", "post_failure_limit": "4"},
+        )
+        self.assertEqual(item.settings["post_routing_mode"], "shared_dedupe")
+        self.assertEqual(item.settings["post_phase_min"], 10)
+        self.assertEqual(item.settings["post_phase_max"], 20)
+        self.assertEqual(item.settings["post_failure_limit"], 4)
+        with self.assertRaises(ValueError):
+            CampaignInput(
+                action_type="POST", account_uids=["a"],
+                groups=[{"key": "g", "url": "https://www.facebook.com/groups/g"}], posts=["text"],
+                settings={"post_routing_mode": "recent_first"},
+            )
+
     def test_multiple_comments_skip_posts_seen_earlier(self):
         calls = []
 
@@ -203,6 +220,49 @@ class GroupRotationTests(unittest.TestCase):
         second = dict(seen[2:])
         self.assertEqual(second, {"a": first["b"], "b": first["a"]})
         self.assertEqual((job.total, job.success, job.total_steps, job.status), (8, 8, 16, "COMPLETED"))
+
+    def test_shared_post_mode_assigns_every_group_to_each_account(self):
+        now = (datetime.now() - timedelta(minutes=1)).isoformat(timespec="seconds")
+        groups = [{"key": str(index), "url": f"https://www.facebook.com/groups/{index}"} for index in range(4)]
+        manager = CampaignManager(persistence=MagicMock())
+        manager._load_accounts = MagicMock(return_value={uid: {"uid": uid} for uid in ("a", "b")})
+        seen = []
+        manager._run_account = lambda job, account, assigned: seen.append((account["uid"], {g["key"] for g in assigned}))
+        job = CampaignJob(id="shared-post-test", owner="owner", payload={
+            "action_type": "POST", "account_uids": ["a", "b"], "groups": groups, "posts": ["text"],
+            "settings": {"schedule_times": [now], "threads": 2, "post_routing_mode": "shared_dedupe", "post_phase_min": 0, "post_phase_max": 0},
+        })
+        manager._run(job)
+        self.assertEqual(dict(seen), {"a": {str(i) for i in range(4)}, "b": {str(i) for i in range(4)}})
+
+    def test_post_circuit_breaker_skips_remaining_groups_after_limit(self):
+        class Poster:
+            joins = []
+
+            def __init__(self, account, cancel, log):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                pass
+
+            def join_group(self, group):
+                self.joins.append(group["key"])
+                return {"status": "ALREADY_MEMBER"}
+
+            def post(self, group, content, media):
+                return {"status": "FAILED", "message": "posting blocked"}
+
+        groups = [{"key": str(index), "url": f"https://www.facebook.com/groups/{index}"} for index in range(3)]
+        manager = CampaignManager(poster_factory=Poster, persistence=MagicMock())
+        job = CampaignJob(id="post-circuit-test", owner="owner", payload={
+            "action_type": "POST", "posts": ["text"], "settings": {"post_failure_limit": 2, "delay_min": 0, "delay_max": 0},
+        })
+        manager._run_account(job, {"uid": "a"}, groups)
+        self.assertEqual(Poster.joins, ["0", "1"])
+        self.assertEqual([item["status"] for item in job.results], ["FAILED", "FAILED", "SKIPPED"])
 
 
 if __name__ == "__main__":

@@ -254,11 +254,14 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
               if (cfg.settings.threads) setThreads(String(cfg.settings.threads));
               if (cfg.settings.headless !== undefined) setBrowserMode(cfg.settings.headless ? "hidden" : "visible");
               if (cfg.settings.rest_minutes !== undefined) setRestMinutes(String(cfg.settings.rest_minutes));
-              if (cfg.settings.delay_min !== undefined) setDelayMin(String(cfg.settings.delay_min));
-              if (cfg.settings.delay_max !== undefined) setDelayMax(String(cfg.settings.delay_max));
               if (cfg.settings.delay_unit !== undefined) setDelayUnit(String(cfg.settings.delay_unit));
+              if (cfg.settings.delay_input_min !== undefined) setDelayMin(String(cfg.settings.delay_input_min));
+              else if (cfg.settings.delay_min !== undefined) setDelayMin(String(cfg.settings.delay_unit === "minutes" ? Number(cfg.settings.delay_min) / 60 : cfg.settings.delay_min));
+              if (cfg.settings.delay_input_max !== undefined) setDelayMax(String(cfg.settings.delay_input_max));
+              else if (cfg.settings.delay_max !== undefined) setDelayMax(String(cfg.settings.delay_unit === "minutes" ? Number(cfg.settings.delay_max) / 60 : cfg.settings.delay_max));
               if (cfg.settings.comments_per_group !== undefined) setCommentsPerGroup(String(cfg.settings.comments_per_group));
               if (cfg.settings.comment_routing_mode !== undefined) setCommentRoutingMode(COMMENT_ROUTING_MODES.some((mode) => mode.id === cfg.settings.comment_routing_mode) ? cfg.settings.comment_routing_mode : "balanced_rotation");
+              if (!isComment && cfg.settings.post_routing_mode !== undefined) setCommentRoutingMode(["balanced_rotation", "shared_dedupe"].includes(cfg.settings.post_routing_mode) ? cfg.settings.post_routing_mode : "balanced_rotation");
               if (cfg.settings.recent_post_minutes !== undefined) setRecentPostMinutes(String(cfg.settings.recent_post_minutes));
               if (cfg.settings.min_media !== undefined) setMinMedia(String(cfg.settings.min_media));
               if (cfg.settings.max_media !== undefined) setMaxMedia(String(cfg.settings.max_media));
@@ -295,6 +298,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
           if (draft.isSettingsLocked !== undefined) setIsSettingsLocked(draft.isSettingsLocked);
           if (draft.confirmedApi !== undefined) setConfirmedApi(draft.confirmedApi);
           if (draft.groupSource !== undefined) setGroupSource(draft.groupSource);
+          if (draft.groupFile !== undefined) setGroupFile(draft.groupFile);
           if (draft.customGroups !== undefined) setCustomGroups(draft.customGroups);
           if (draft.groupSearch !== undefined) setGroupSearch(draft.groupSearch);
           if (draft.groupFilter !== undefined) setGroupFilter(draft.groupFilter);
@@ -922,6 +926,9 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
           rest_minutes: Number(restMinutes),
           delay_min: Math.round(Number(delayMin) * (delayUnit === "minutes" ? 60 : 1)),
           delay_max: Math.round(Number(delayMax) * (delayUnit === "minutes" ? 60 : 1)),
+          delay_unit: delayUnit,
+          delay_input_min: Number(delayMin),
+          delay_input_max: Number(delayMax),
           min_media: totalMediaCount > 0 ? (Number(minMedia) || 0) : 0,
           max_media: totalMediaCount > 0 ? (Number(maxMedia) || 0) : 0,
           avoid_duplicate: false,
@@ -930,13 +937,11 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
           ...(isComment ? {
             comment_routing_mode: commentRoutingMode,
             recent_post_minutes: commentRoutingMode === "recent_first" ? Number(recentPostMinutes) : 30,
-          } : {}),
+          } : { post_routing_mode: commentRoutingMode }),
           auto_like: isComment,
           post_phase_min: !isComment ? Number(postPhaseMin) : undefined,
           post_phase_max: !isComment ? Number(postPhaseMax) : undefined,
           post_failure_limit: !isComment ? Number(postFailureLimit) : undefined,
-          post_warm_interaction: !isComment ? postWarmInteraction : undefined,
-          post_transform_content: !isComment ? postTransformContent : undefined,
           schedule_times: scheduleAt,
         },
       });

@@ -2154,7 +2154,9 @@ class CampaignManager:
 
             action_type = str(payload.get("action_type") or "POST").upper()
             comments_per_group = comment_target_count(settings) if action_type == "COMMENT" else 1
-            routing_mode = comment_routing_settings(settings)[0] if action_type == "COMMENT" else "balanced_rotation"
+            routing_mode = comment_routing_settings(settings)[0] if action_type == "COMMENT" else str(settings.get("post_routing_mode") or "balanced_rotation")
+            if action_type == "POST" and routing_mode not in {"balanced_rotation", "shared_dedupe"}:
+                routing_mode = "balanced_rotation"
             if action_type == "COMMENT" and routing_mode == "shared_dedupe":
                 slot_plans = []
                 for _ in schedule_times:
@@ -2166,6 +2168,15 @@ class CampaignManager:
                     slot_plans.append(plan)
             elif action_type == "COMMENT" and routing_mode == "balanced_rotation":
                 slot_plans = self._daily_rotations(job.owner, uids, groups, schedule_times)
+            elif action_type == "POST" and routing_mode == "shared_dedupe":
+                slot_plans = []
+                for _ in schedule_times:
+                    plan = {}
+                    for uid in uids:
+                        assigned = list(groups)
+                        random.shuffle(assigned)
+                        plan[uid] = assigned
+                    slot_plans.append(plan)
             else:
                 slot_plans = plan_group_rotations(uids, groups, len(schedule_times))
             group_visits = sum(len(items) for plan in slot_plans for items in plan.values())
@@ -2175,9 +2186,23 @@ class CampaignManager:
             action_label = "bình luận" if action_type == "COMMENT" else "đăng bài"
             requested_threads = min(MAX_THREADS, max(MIN_THREADS, int(settings.get("threads") or DEFAULT_THREADS)))
 
+            phase_delays: dict[str, int] = {}
+            if action_type == "POST" and len(uids) > 1 and "post_phase_min" in settings and "post_phase_max" in settings:
+                phase_min = max(0, min(3600, int(settings.get("post_phase_min") or 0)))
+                phase_max = max(phase_min, min(3600, int(settings.get("post_phase_max") or phase_min)))
+                elapsed = 0
+                for uid in uids:
+                    phase_delays[uid] = elapsed
+                    elapsed += random.randint(phase_min, phase_max)
+
             def run_account(uid: str, items: list[dict[str, Any]]) -> None:
                 if job.cancel.is_set():
                     return
+                phase_delay = phase_delays.get(uid, 0)
+                if phase_delay:
+                    job.log("INFO", f"[{uid}] Khởi chạy sau {phase_delay} giây theo cấu hình lệch pha")
+                    if self._wait(job.cancel, phase_delay):
+                        return
                 job.log("INFO", f"[{uid}] Bắt đầu xử lý {len(items)} nhóm")
                 try:
                     self._run_account(job, accounts[uid], items)
@@ -2218,11 +2243,14 @@ class CampaignManager:
                 job.log(
                     "INFO",
                     f"Bắt đầu khung giờ {slot_number}/{len(schedule_times)} với {worker_count} luồng Chrome song song{queue_note}; "
-                    + ({
+                    + (({
+                        "balanced_rotation": "các lô nhóm chia đều được xoay vòng giữa tài khoản",
+                        "shared_dedupe": "mỗi tài khoản đăng vào toàn bộ nhóm theo thứ tự riêng",
+                    } if action_type == "POST" else {
                         "balanced_rotation": "các lô nhóm chia đều được xoay vòng giữa tài khoản",
                         "shared_dedupe": "mỗi tài khoản chạy toàn bộ nhóm theo thứ tự riêng; các bài đang/đã bình luận được khóa chung",
                         "recent_first": "chia nhóm để phủ nhanh, tối đa một bài mới hợp lệ mỗi nhóm",
-                    }[routing_mode]),
+                    })[routing_mode]),
                 )
                 with ThreadPoolExecutor(
                     max_workers=worker_count,
@@ -2280,6 +2308,9 @@ class CampaignManager:
         uid = account["uid"]
         join_results: list[dict[str, Any] | None] = [None] * len(groups)
         completed_actions: dict[int, int] = {}
+        post_failure_streak = 0
+        post_failure_limit = max(1, min(20, int(settings.get("post_failure_limit") or 3)))
+        post_circuit_open = False
 
         try:
             poster_session = self.poster_factory(account, job.cancel, job.log)
@@ -2292,6 +2323,14 @@ class CampaignManager:
                     group_name = _extract_group_field(group, "name") or _group_key(group)
                     group_url = _group_url(group)
                     url_display = f" ({group_url})" if group_url else ""
+                    if action_type == "POST" and post_circuit_open:
+                        message = f"Bỏ qua nhóm do cầu dao đã tạm dừng sau {post_failure_streak} lỗi liên tiếp"
+                        job.log("WARNING", f"[{uid}] {message}")
+                        self._record_join_step(job, uid, group_name, {"status": "SKIPPED", "message": message}, group_url)
+                        self._record_result(job, account, group, {"status": "SKIPPED", "message": message, "join_status": "SKIPPED"})
+                        self._advance_step(job)
+                        completed_actions[index] = actions_per_group
+                        continue
                     job.log("INFO", f"[{uid}] Luồng tham gia: kiểm tra {group_name}{url_display}")
                     try:
                         join_result = poster.join_group(group)
@@ -2396,12 +2435,21 @@ class CampaignManager:
                             if action_type == "COMMENT" and _account_unavailable(exc):
                                 raise
                             self._advance_step(job)
-                            self._record_result(job, account, group, {
+                            result = {
                                 "status": "FAILED", **_friendly_automation_error(exc),
                                 "join_status": join_result.get("status", "FAILED"), "content": content,
-                            })
+                            }
+                            self._record_result(job, account, group, result)
                             if action_type == "COMMENT":
                                 no_more_posts = True
+                        if action_type == "POST":
+                            if result.get("status") == "SUCCESS":
+                                post_failure_streak = 0
+                            elif result.get("status") == "FAILED":
+                                post_failure_streak += 1
+                                if post_failure_streak >= post_failure_limit:
+                                    post_circuit_open = True
+                                    job.log("WARNING", f"[{uid}] Cầu dao tạm dừng đăng bài sau {post_failure_streak} lỗi liên tiếp")
                         completed_actions[index] = completed_actions.get(index, 0) + 1
                         if action_type == "COMMENT" and no_more_posts:
                             for _ in range(actions_per_group - completed_actions[index]):

@@ -193,6 +193,26 @@ class CampaignInput(BaseModel):
             mode, minutes = comment_routing_settings(self.settings)
             count = comment_target_count(self.settings)
             self.settings = {**self.settings, "comment_routing_mode": mode, "recent_post_minutes": minutes, "comments_per_group": count}
+        else:
+            mode = str(self.settings.get("post_routing_mode") or "balanced_rotation")
+            if mode not in {"balanced_rotation", "shared_dedupe"}:
+                raise ValueError("Chế độ điều phối đăng bài không hợp lệ")
+            phase_min = self.settings.get("post_phase_min", 0)
+            phase_max = self.settings.get("post_phase_max", phase_min)
+            failure_limit = self.settings.get("post_failure_limit", 3)
+            try:
+                phase_min, phase_max, failure_limit = int(phase_min), int(phase_max), int(failure_limit)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("Cấu hình bảo vệ đăng bài phải là số nguyên") from exc
+            if not 0 <= phase_min <= phase_max <= 3600 or not 1 <= failure_limit <= 20:
+                raise ValueError("Cấu hình lệch pha hoặc ngưỡng cầu dao nằm ngoài giới hạn")
+            self.settings = {
+                **self.settings,
+                "post_routing_mode": mode,
+                "post_phase_min": phase_min,
+                "post_phase_max": phase_max,
+                "post_failure_limit": failure_limit,
+            }
         return self
 
 

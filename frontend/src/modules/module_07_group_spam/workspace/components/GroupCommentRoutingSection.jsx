@@ -36,16 +36,29 @@ export default function GroupCommentRoutingSection({
   contentType = "comment",
 }) {
   const actionLabel = contentType === "post" ? "đăng bài" : "bình luận";
+  const modes = contentType === "post" ? COMMENT_ROUTING_MODES.slice(0, 2) : COMMENT_ROUTING_MODES;
   const isRecent = routingMode === "recent_first";
   return (
     <SectionCard
       number={stepNumber}
-      title={`Chế độ điều phối ${actionLabel} (3 Luồng)`}
-      description="Chọn chiến lược phân bổ nhóm, lọc trùng bài viết và ưu tiên bài mới."
+      title={`Chế độ điều phối ${actionLabel} (${modes.length} Luồng)`}
+      description={contentType === "post"
+        ? "Chia đều nhóm giữa các tài khoản hoặc cho mỗi tài khoản chạy toàn bộ nhóm đã chọn."
+        : "Chọn chiến lược chia nhóm, lọc trùng bài viết và ưu tiên bài mới."}
       className="relative z-10"
     >
       <div className="grid gap-3 lg:grid-cols-2" role="group" aria-label={`Chiến lược điều phối ${actionLabel}`}>
-        {COMMENT_ROUTING_MODES.map((mode) => {
+        {modes.map((mode) => {
+          const postMode = contentType === "post" ? {
+            balanced_rotation: {
+              title: "Luồng 1: Chia đều & xoay vòng khung giờ",
+              description: "Chia đều nhóm cho các tài khoản; ở khung giờ sau, các tài khoản lần lượt nhận lô nhóm kế tiếp.",
+            },
+            shared_dedupe: {
+              title: "Luồng 2: Mỗi tài khoản chạy toàn bộ nhóm",
+              description: "Mỗi tài khoản đăng vào toàn bộ nhóm đã chọn theo thứ tự riêng.",
+            },
+          }[mode.id] : null;
           const selected = routingMode === mode.id;
           return (
             <button
@@ -60,8 +73,8 @@ export default function GroupCommentRoutingSection({
                   : "border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50"
               }`}
             >
-              <span className={`block text-sm font-semibold ${selected ? "text-primary" : "text-slate-800"}`}>{mode.title}</span>
-              <span className="mt-1 block text-xs leading-5 text-slate-500">{mode.description}</span>
+              <span className={`block text-sm font-semibold ${selected ? "text-primary" : "text-slate-800"}`}>{postMode?.title || mode.title}</span>
+              <span className="mt-1 block text-xs leading-5 text-slate-500">{postMode?.description || mode.description}</span>
             </button>
           );
         })}

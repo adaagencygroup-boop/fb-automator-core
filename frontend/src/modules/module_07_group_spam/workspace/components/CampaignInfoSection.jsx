@@ -39,6 +39,7 @@ export default function CampaignInfoSection({
             <Input
               id="group-campaign-name"
               aria-required="true"
+              maxLength={200}
               value={campaignName}
               onChange={(e) => setCampaignName(e.target.value)}
               placeholder="Ví dụ: Chiến dịch tuyển dụng"
@@ -52,6 +53,7 @@ export default function CampaignInfoSection({
             <Textarea
               id="group-campaign-description"
               rows={2}
+              maxLength={2000}
               value={campaignDescription}
               onChange={(e) => setCampaignDescription(e.target.value)}
               placeholder="Ghi chú mục tiêu chiến dịch, nhóm khách hàng hoặc thông điệp chính..."

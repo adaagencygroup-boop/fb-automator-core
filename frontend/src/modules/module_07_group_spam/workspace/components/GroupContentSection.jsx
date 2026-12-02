@@ -320,10 +320,10 @@ export default function GroupContentSection({
   const changeMode = (nextMultiple) => {
     if (nextMultiple === multiple) return;
     onCancelPostGeneration?.();
-    const nextPrompt = nextMultiple ? prompt : recognizedPosts[0] || "";
     setAiCount(nextMultiple ? "multiple" : "1");
-    setPrompt(nextPrompt);
-    setPosts(nextPrompt.trim() ? (nextMultiple ? splitPostContent(nextPrompt) : [nextPrompt.trim()]) : []);
+    // Keep the separator-delimited source intact so switching to the sample
+    // editor and back never discards the remaining posts.
+    setPosts(prompt.trim() ? (nextMultiple ? recognizedPosts : [prompt.trim()]) : []);
     setHasGeneratedContent(false);
   };
 
@@ -361,9 +361,9 @@ export default function GroupContentSection({
       {!multiple && <div className="flex flex-wrap items-end gap-3 rounded-lg border border-purple-100 bg-purple-50/40 p-3">
         <label className="space-y-1 text-xs font-semibold text-slate-600">
           <span className="block">Số bài AI tạo (1–20)</span>
-          <Input type="number" min={1} max={20} value={postAiCount} disabled={isLocked || isGenerating} onChange={(event) => setPostAiCount(event.target.value)} onBlur={() => setPostAiCount(String(Math.max(1, Math.min(20, Number(postAiCount) || 1))))} className="h-9 w-24 bg-white text-center" />
+          <Input type="number" min={1} max={20} step={1} value={postAiCount} disabled={isLocked || isGenerating} onChange={(event) => setPostAiCount(event.target.value)} onBlur={() => setPostAiCount(String(Math.max(1, Math.min(20, Math.trunc(Number(postAiCount) || 1)))))} className="h-9 w-24 bg-white text-center" />
         </label>
-        <Button type="button" variant="outline" disabled={isLocked || isGenerating || !prompt.trim() || prompt.length > 2000} onClick={() => onGeneratePosts(Number(postAiCount) || 1)} className="border-purple-200 bg-white text-purple-700 hover:bg-purple-100 hover:text-purple-800">
+        <Button type="button" variant="outline" disabled={isLocked || isGenerating || !prompt.trim() || prompt.length > 2000} onClick={() => onGeneratePosts(Math.trunc(Number(postAiCount)) || 1)} className="border-purple-200 bg-white text-purple-700 hover:bg-purple-100 hover:text-purple-800">
           <Sparkles className="mr-2" size={16} />{isGenerating ? "Đang tạo nội dung AI..." : "Tạo nội dung AI (Hỗ trợ)"}
         </Button>
         <p className="w-full text-xs text-slate-500">AI dùng nội dung gốc phía trên làm gợi ý, tối đa 2.000 ký tự. Bạn có thể chỉnh từng kết quả trước khi đăng.</p>
@@ -492,7 +492,7 @@ export default function GroupContentSection({
                   variant="outline"
                   className="text-purple-600 border-purple-200 hover:bg-purple-50 text-sm"
                   disabled={isLocked || isGenerating || !prompt.trim()}
-                  onClick={isComment ? onGeneratePosts : () => onGeneratePosts(Number(postAiCount) || 1)}
+                  onClick={isComment ? onGeneratePosts : () => onGeneratePosts(Math.trunc(Number(postAiCount)) || 1)}
                   title={`Yêu cầu AI sinh lại các ${itemLabel}`}
                 >
                   <Sparkles className="mr-2" size={16} /> Tạo lại bằng AI
