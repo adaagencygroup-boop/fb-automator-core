@@ -144,6 +144,10 @@ export function getGroupHistoryRecords(params, signal) {
   return api.get("/api/groups/history", { params, signal, cache: false });
 }
 
+export function getGroupHistoryCampaignOptions(signal) {
+  return api.get("/api/groups/history/campaigns", { signal, cache: false });
+}
+
 export function openGroupHistoryRecord(logId) {
   return api.post(`/api/groups/history/${encodeURIComponent(logId)}/open`);
 }

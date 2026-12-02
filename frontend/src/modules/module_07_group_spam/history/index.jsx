@@ -6,7 +6,7 @@ import { Download } from "lucide-react";
 import { toast } from "@/lib/toast";
 import { PageHeader } from "../shared/components";
 import { openGroupHistoryRecord } from "../service";
-import { useDebouncedSearch, useGroupHistory } from "../shared/queries";
+import { useDebouncedSearch, useGroupHistory, useGroupHistoryCampaignOptions } from "../shared/queries";
 import QueryFeedback from "../shared/QueryFeedback";
 import HistoryStatsSection from "./components/HistoryStatsSection";
 import HistoryFilterSection from "./components/HistoryFilterSection";
@@ -68,10 +68,12 @@ export default function GroupHistoryModule() {
     ...resolveDateParams(),
     page: currentPage,
     page_size: pageSize,
+    include_campaigns: false,
   };
   const historyQuery = useGroupHistory(params, !dateError);
+  const campaignOptionsQuery = useGroupHistoryCampaignOptions();
   const records = historyQuery.data?.records || [];
-  const campaignsList = historyQuery.data?.campaigns || [];
+  const campaignsList = campaignOptionsQuery.data?.campaigns || historyQuery.data?.campaigns || [];
   const stats = historyQuery.data?.stats || { total: 0, success: 0, failed: 0, success_rate: "0%", failed_rate: "0%" };
   const totalPages = historyQuery.data?.pagination?.total_pages || 1;
   const loading = historyQuery.isLoading;

@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { getSessionUserId } from "@/services/sessionIdentity.mjs";
-import { getGroupCampaigns, getGroupCampaignDetails, getGroupHistoryRecords, deleteGroupCampaign } from "../service";
+import { getGroupCampaigns, getGroupCampaignDetails, getGroupHistoryRecords, getGroupHistoryCampaignOptions, deleteGroupCampaign } from "../service";
 
 const scope = () => ["module-07", getSessionUserId() || "anonymous"];
 
@@ -14,6 +14,7 @@ export const groupQueryKeys = {
   details: (id) => [...scope(), "details", String(id ?? "")],
   get history() { return [...scope(), "history"]; },
   historyList: (params) => [...scope(), "history", params],
+  get historyCampaignOptions() { return [...scope(), "history-campaign-options"]; },
 };
 
 export function useDebouncedSearch(value) {
@@ -38,6 +39,14 @@ export function useGroupHistory(params, enabled = true) {
     queryKey: groupQueryKeys.historyList(params),
     queryFn: ({ signal }) => getGroupHistoryRecords(params, signal),
     enabled,
+  });
+}
+
+export function useGroupHistoryCampaignOptions() {
+  return useQuery({
+    queryKey: groupQueryKeys.historyCampaignOptions,
+    queryFn: ({ signal }) => getGroupHistoryCampaignOptions(signal),
+    staleTime: 5 * 60 * 1000,
   });
 }
 

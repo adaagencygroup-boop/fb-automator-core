@@ -6,15 +6,58 @@ import json
 import math
 import re
 from typing import Any
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 # pyrefly: ignore[missing-import]
 from core.database.connection import db
 from modules.module_02_account_manager.api.router import scoped_owner
+from modules.module_02_account_manager.context import normalize_owner, owner_scope
 from ..services.campaign import _friendly_automation_error
 from ..services.local_media import delete_campaign_media
 
 router = APIRouter(tags=["Module 07: Campaigns & History"])
+
+
+async def scoped_group_owner(request: Request):
+    """Reuse the request's middleware-validated user to avoid repeating DB auth checks."""
+    user_id = request.scope.get("state", {}).get("module_07_user_id")
+    if user_id is None:
+        async for owner in scoped_owner(request):
+            yield owner
+        return
+
+    values = [
+        request.headers.get("X-User-Id"),
+        request.headers.get("X-Owner-Username"),
+        request.query_params.get("user_id"),
+        request.query_params.get("owner_username"),
+    ]
+    if request.method in ("POST", "PATCH"):
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        if isinstance(body, dict):
+            values.extend([body.get("user_id"), body.get("owner_username")])
+            accounts = body.get("accounts")
+            if isinstance(accounts, list):
+                values.extend(
+                    value
+                    for account in accounts
+                    if isinstance(account, dict)
+                    for value in (account.get("user_id"), account.get("owner_username"))
+                )
+
+    owners = {normalize_owner(value) for value in values if normalize_owner(value) is not None}
+    if len(owners) > 1 or any(len(owner) > 100 for owner in owners):
+        raise HTTPException(422, "Owner không hợp lệ hoặc mâu thuẫn")
+    explicit_owner = next(iter(owners), None)
+    authenticated_owner = str(user_id)
+    if explicit_owner is not None and explicit_owner != authenticated_owner:
+        raise HTTPException(403, "Không có quyền truy cập dữ liệu của người dùng khác")
+
+    with owner_scope(authenticated_owner):
+        yield authenticated_owner
 
 
 def _history_result_message(status: str | None, message: str | None) -> str:
@@ -56,14 +99,14 @@ def _append_utc_date_range(
 
 
 @router.get("/campaigns")
-async def list_campaigns(
+def list_campaigns(
     q: str | None = Query(None, description="Tìm theo tên chiến dịch"),
     time_filter: str = Query("all", description="Khoảng thời gian: all, today, 7days, 30days, custom"),
     from_date: str | None = Query(None, description="Từ ngày (YYYY-MM-DD)"),
     to_date: str | None = Query(None, description="Đến ngày (YYYY-MM-DD)"),
     action_type: str = Query("ALL", description="Loại tác vụ: ALL, POST, COMMENT"),
     status: str = Query("ALL", description="Trạng thái: ALL, COMPLETED, FAILED"),
-    owner: str | None = Depends(scoped_owner),
+    owner: str | None = Depends(scoped_group_owner),
 ):
     """Lấy danh sách các chiến dịch đã lưu và thực thi."""
     where_clauses = ["1=1"]
@@ -73,8 +116,8 @@ async def list_campaigns(
     if owner:
         where_clauses.append("c.owner_key = ?")
         params.append(owner)
-        run_owner_clause = "WHERE owner_key = ?"
-        log_owner_clause = "WHERE owner_key = ?"
+        run_owner_clause = "AND r.owner_key = ?"
+        log_owner_clause = "AND l.owner_key = ?"
         sub_params.extend([owner, owner])
     else:
         run_owner_clause = ""
@@ -102,6 +145,12 @@ async def list_campaigns(
         _append_utc_date_range(where_clauses, params, "c.created_at", from_date, to_date)
 
     where_sql = " AND ".join(where_clauses)
+    normalized_status = str(status or "ALL").upper()
+    status_sql = ""
+    if normalized_status in {"COMPLETED", "SUCCESS"}:
+        status_sql = "AND lr.status = 'COMPLETED'"
+    elif normalized_status != "ALL":
+        status_sql = "AND COALESCE(lr.status, '') <> 'COMPLETED'"
     query = f"""
         SELECT
             c.campaign_id AS id,
@@ -121,19 +170,20 @@ async def list_campaigns(
             ORDER BY r.run_number DESC
             LIMIT 1
         ) lr ON TRUE
-        LEFT JOIN (
-            SELECT campaign_id, COUNT(run_id) AS total_runs
-            FROM group_spam_runs
+        LEFT JOIN LATERAL (
+            SELECT COUNT(r.run_id) AS total_runs
+            FROM group_spam_runs r
+            WHERE r.campaign_id = c.campaign_id
             {run_owner_clause}
-            GROUP BY campaign_id
-        ) rc ON rc.campaign_id = c.campaign_id
-        LEFT JOIN (
-            SELECT campaign_id, COUNT(DISTINCT account_uid) AS total_accounts_run
-            FROM group_spam_logs
+        ) rc ON TRUE
+        LEFT JOIN LATERAL (
+            SELECT COUNT(DISTINCT l.account_uid) AS total_accounts_run
+            FROM group_spam_logs l
+            WHERE l.campaign_id = c.campaign_id
             {log_owner_clause}
-            GROUP BY campaign_id
-        ) ac ON ac.campaign_id = c.campaign_id
+        ) ac ON TRUE
         WHERE {where_sql}
+        {status_sql}
         ORDER BY COALESCE(lr.started_at, lr.finished_at, lr.synced_at, c.created_at) DESC
     """
 
@@ -143,10 +193,6 @@ async def list_campaigns(
     for row in rows:
         raw_status = str(row.get("latest_status") or "").upper()
         st = "COMPLETED" if raw_status == "COMPLETED" else "FAILED"
-        if status != "ALL":
-            normalized_filter = "COMPLETED" if str(status).upper() in {"COMPLETED", "SUCCESS"} else "FAILED"
-            if st != normalized_filter:
-                continue
 
         items.append({
             "id": row["id"],
@@ -164,9 +210,9 @@ async def list_campaigns(
 
 
 @router.get("/campaigns/{campaign_id}/details")
-async def get_campaign_details(
+def get_campaign_details(
     campaign_id: str,
-    owner: str | None = Depends(scoped_owner),
+    owner: str | None = Depends(scoped_group_owner),
 ):
     """Lấy danh sách các tài khoản, nhóm và link bài viết của chiến dịch."""
     campaign_where = "c.campaign_id = ?"
@@ -246,9 +292,9 @@ async def get_campaign_details(
 
 
 @router.get("/campaigns/{campaign_id}/rerun")
-async def get_campaign_rerun_config(
+def get_campaign_rerun_config(
     campaign_id: str,
-    owner: str | None = Depends(scoped_owner),
+    owner: str | None = Depends(scoped_group_owner),
 ):
     """Nạp cấu hình của lượt chạy trước cho chức năng Chạy lại (CAMP-RUN-01)."""
     where = "campaign_id = ?"
@@ -290,9 +336,9 @@ async def get_campaign_rerun_config(
 
 
 @router.delete("/campaigns/{campaign_id}")
-async def delete_campaign(
+def delete_campaign(
     campaign_id: str,
-    owner: str | None = Depends(scoped_owner),
+    owner: str | None = Depends(scoped_group_owner),
 ):
     """Xóa cứng chiến dịch và toàn bộ lịch sử chạy/log liên quan (cascade)."""
     where = "campaign_id = ?"
@@ -325,8 +371,25 @@ async def delete_campaign(
     }
 
 
+@router.get("/history/campaigns")
+def get_group_history_campaign_options(owner: str | None = Depends(scoped_group_owner)):
+    """Return filter options separately so history pages do not reload them per query."""
+    campaign_filter = "1=1"
+    campaign_filter_params: tuple[Any, ...] = ()
+    if owner:
+        campaign_filter += " AND owner_key = ?"
+        campaign_filter_params = (owner,)
+    campaigns_list = db.fetch_all(
+        f"SELECT campaign_id AS id, name FROM group_spam_campaigns WHERE {campaign_filter} "
+        "ORDER BY created_at DESC LIMIT 100",
+        campaign_filter_params,
+    )
+    return {"campaigns": campaigns_list, "count": len(campaigns_list)}
+
+
 @router.get("/history")
-async def get_group_history_records(
+def get_group_history_records(
+    include_campaigns: bool = Query(True),
     q: str | None = Query(None, description="Tìm kiếm: chiến dịch, UID, link bài viết"),
     campaign_id: str | None = Query(None, description="Mã chiến dịch"),
     action_type: str = Query("ALL", description="Loại seeding: ALL, POST, COMMENT"),
@@ -335,7 +398,7 @@ async def get_group_history_records(
     to_date: str | None = Query(None, description="Đến ngày (YYYY-MM-DD)"),
     page: int = Query(1, ge=1, description="Trang hiện tại"),
     page_size: int = Query(10, ge=1, le=100, description="Số bản ghi mỗi trang"),
-    owner: str | None = Depends(scoped_owner),
+    owner: str | None = Depends(scoped_group_owner),
 ):
     """Tra cứu lịch sử đăng bài và bình luận theo Chương 3 SRS."""
     if from_date and to_date and from_date.strip() > to_date.strip():
@@ -375,17 +438,56 @@ async def get_group_history_records(
     has_q_filter = bool(q and q.strip())
     stats_join = "JOIN group_spam_campaigns c ON c.campaign_id = l.campaign_id" if has_q_filter else ""
 
-    stats_query = f"""
+    offset = (page - 1) * page_size
+    history_query = f"""
+        WITH filtered_logs AS MATERIALIZED (
+            SELECT l.log_id, l.status, l.finished_at
+            FROM group_spam_logs l
+            {stats_join}
+            WHERE {where_sql}
+        ),
+        stats AS (
+            SELECT
+                COUNT(*) AS total_count,
+                COALESCE(SUM(CASE WHEN status = 'SUCCESS' THEN 1 ELSE 0 END), 0) AS success_count,
+                COALESCE(SUM(CASE WHEN status IN ('FAILED', 'CANCELLED') THEN 1 ELSE 0 END), 0) AS failed_count
+            FROM filtered_logs
+        ),
+        page_rows AS (
+            SELECT
+                l.log_id AS id,
+                l.run_id,
+                l.campaign_id,
+                c.name AS campaign_name,
+                l.action_type,
+                l.account_uid,
+                l.account_name,
+                l.group_key,
+                l.group_name,
+                l.group_url,
+                l.content,
+                l.status,
+                l.result_message,
+                l.result_url,
+                l.finished_at,
+                l.synced_at
+            FROM filtered_logs f
+            JOIN group_spam_logs l ON l.log_id = f.log_id
+            JOIN group_spam_campaigns c ON c.campaign_id = l.campaign_id
+            ORDER BY f.finished_at DESC, f.log_id DESC
+            LIMIT ? OFFSET ?
+        )
         SELECT
-            COUNT(l.log_id) AS total_count,
-            SUM(CASE WHEN l.status = 'SUCCESS' THEN 1 ELSE 0 END) AS success_count,
-            SUM(CASE WHEN l.status IN ('FAILED', 'CANCELLED') THEN 1 ELSE 0 END) AS failed_count
-        FROM group_spam_logs l
-        {stats_join}
-        WHERE {where_sql}
+            stats.total_count,
+            stats.success_count,
+            stats.failed_count,
+            COALESCE((SELECT json_agg(to_jsonb(page_rows)) FROM page_rows), '[]'::json) AS records
+        FROM stats
     """
-    stats_row = db.fetch_one(stats_query, tuple(params)) or {}
+    result = db.fetch_one(history_query, tuple(params + [page_size, offset])) or {}
+    stats_row = result
     total = int(stats_row.get("total_count") or 0)
+    total_pages = max(1, math.ceil(total / page_size))
     success_cnt = int(stats_row.get("success_count") or 0)
     failed_cnt = int(stats_row.get("failed_count") or 0)
 
@@ -404,47 +506,22 @@ async def get_group_history_records(
         "failed_rate": failed_rate,
     }
 
-    campaign_filter = "1=1"
-    campaign_filter_params: tuple[Any, ...] = ()
-    if owner:
-        campaign_filter += " AND owner_key = ?"
-        campaign_filter_params = (owner,)
-    campaigns_list = db.fetch_all(
-        f"SELECT campaign_id AS id, name FROM group_spam_campaigns WHERE {campaign_filter} "
-        "ORDER BY created_at DESC LIMIT 100",
-        campaign_filter_params,
-    )
+    campaigns_list = []
+    if include_campaigns:
+        campaign_filter = "1=1"
+        campaign_filter_params: tuple[Any, ...] = ()
+        if owner:
+            campaign_filter += " AND owner_key = ?"
+            campaign_filter_params = (owner,)
+        campaigns_list = db.fetch_all(
+            f"SELECT campaign_id AS id, name FROM group_spam_campaigns WHERE {campaign_filter} "
+            "ORDER BY created_at DESC LIMIT 100",
+            campaign_filter_params,
+        )
 
-    total_pages = max(1, math.ceil(total / page_size))
-    offset = (page - 1) * page_size
-
-    list_query = f"""
-        SELECT
-            l.log_id AS id,
-            l.run_id,
-            l.campaign_id,
-            c.name AS campaign_name,
-            l.action_type,
-            l.account_uid,
-            l.account_name,
-            l.group_key,
-            l.group_name,
-            l.group_url,
-            l.content,
-            l.status,
-            l.result_message,
-            l.result_url,
-            l.finished_at,
-            l.synced_at
-        FROM group_spam_logs l
-        JOIN group_spam_campaigns c ON c.campaign_id = l.campaign_id
-        WHERE {where_sql}
-        ORDER BY l.finished_at DESC
-        LIMIT ? OFFSET ?
-    """
-    list_params = list(params)
-    list_params.extend([page_size, offset])
-    rows = db.fetch_all(list_query, tuple(list_params))
+    rows = result.get("records") or []
+    if isinstance(rows, str):
+        rows = json.loads(rows)
 
     records = []
     start_index = (page - 1) * page_size + 1
@@ -491,9 +568,9 @@ async def get_group_history_records(
 
 
 @router.post("/history/{log_id}/open")
-async def open_history_result(
+def open_history_result(
     log_id: str,
-    owner: str | None = Depends(scoped_owner),
+    owner: str | None = Depends(scoped_group_owner),
 ):
     where = ["l.log_id = ?"]
     params: list[Any] = [log_id]
