@@ -10,7 +10,9 @@ import inspect
 import hashlib
 import re
 from pathlib import Path
+import os
 import random
+import tempfile
 import threading
 import time
 import unicodedata
@@ -28,6 +30,78 @@ logger = logging.getLogger(__name__)
 
 GroupItem = GroupDTO | GroupResponse | dict[str, Any]
 AccountItem = AccountDTO | dict[str, Any]   
+
+
+_SPINTAX_RE = re.compile(r"\{([^{}]+)\}")
+_INVISIBLE_CHARS = ("\u200b", "\u200c")
+_IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp"}
+
+
+def spin_text(text: str) -> str:
+    """Resolve {option1|option2|...} spintax (including nested groups)."""
+    if not text or "{" not in text:
+        return text
+    result = text
+    for _ in range(10):
+        updated = _SPINTAX_RE.sub(
+            lambda m: random.choice(m.group(1).split("|")) if "|" in m.group(1) else m.group(0),
+            result,
+        )
+        if updated == result:
+            break
+        result = updated
+    return result
+
+
+def add_invisible_anti_duplicate_chars(text: str) -> str:
+    """Insert subtle zero-width characters at word boundaries to vary text fingerprint."""
+    if not text or not text.strip():
+        return text
+    words = text.split(" ")
+    if len(words) < 2:
+        return text + random.choice(_INVISIBLE_CHARS)
+    inject_count = min(4, max(1, len(words) // 4))
+    positions = random.sample(range(len(words) - 1), k=min(inject_count, len(words) - 1))
+    for pos in positions:
+        words[pos] = words[pos] + random.choice(_INVISIBLE_CHARS)
+    return " ".join(words)
+
+
+def transform_media_hash(file_path: str) -> tuple[str, bool]:
+    """Strip EXIF and apply a subtle 1-3px crop to create a unique image hash."""
+    path = Path(file_path)
+    if path.suffix.lower() not in _IMAGE_EXTENSIONS or not path.exists():
+        return file_path, False
+    try:
+        from PIL import Image
+
+        with Image.open(path) as img:
+            width, height = img.size
+            if width >= 20 and height >= 20:
+                left = random.randint(1, 3)
+                top = random.randint(1, 3)
+                right = width - random.randint(1, 3)
+                bottom = height - random.randint(1, 3)
+                cropped = img.crop((left, top, right, bottom))
+            else:
+                cropped = img.copy()
+
+            clean = Image.frombytes(cropped.mode, cropped.size, cropped.tobytes())
+
+            suffix = ".png" if path.suffix.lower() == ".png" else ".jpg"
+            if suffix == ".jpg" and clean.mode not in ("RGB", "L"):
+                clean = clean.convert("RGB")
+
+            fd, temp_path = tempfile.mkstemp(prefix="m7_hash_", suffix=suffix)
+            os.close(fd)
+            if suffix == ".jpg":
+                clean.save(temp_path, format="JPEG", quality=random.randint(91, 96))
+            else:
+                clean.save(temp_path, format="PNG")
+            return temp_path, True
+    except Exception as exc:
+        logger.warning(f"Không thể biến đổi hash ảnh {file_path}: {exc}")
+        return file_path, False
 
 
 def plan_group_rotations(uids: list[str], groups: list[GroupItem], slot_count: int) -> list[dict[str, list[GroupItem]]]:
@@ -610,6 +684,68 @@ class FacebookGroupPoster:
         raise RuntimeError(
             "Nút Tham gia nhóm đã biến mất nhưng Facebook chưa hiển thị trạng thái đã tham gia hoặc chờ duyệt."
         )
+
+    def warmup_feed(
+        self,
+        min_seconds: int = 20,
+        max_seconds: int = 40,
+        min_likes: int = 1,
+        max_likes: int = 2,
+    ) -> dict[str, int]:
+        """Lướt bảng tin tự nhiên 20–40s và thả like 1–2 bài trước khi đăng nhóm."""
+        from selenium.webdriver.common.by import By
+
+        self._raise_if_cancelled()
+        duration = random.randint(max(1, min_seconds), max(min_seconds, max_seconds))
+        target_likes = random.randint(max(0, min_likes), max(min_likes, max_likes))
+        uid = self.account.get("uid", "")
+        self.log("INFO", f"[{uid}] Tương tác đệm: lướt bảng tin {duration}s và thả like {target_likes} bài trước khi đăng")
+
+        driver = self.driver
+        driver.get("https://www.facebook.com/")
+        self._wait_until(
+            lambda: driver.execute_script("return document.readyState") == "complete",
+            20,
+            "Facebook tải bảng tin quá lâu",
+        )
+        if any(part in (driver.current_url or "").lower() for part in ("checkpoint", "/login", "two_step")):
+            raise RuntimeError("Tài khoản bị đăng xuất hoặc checkpoint")
+
+        liked = 0
+        end_time = time.monotonic() + duration
+        like_xpath = (
+            "//div[@role='button' and (@aria-label='Thích' or @aria-label='Like')"
+            " and not(@aria-pressed='true')]"
+        )
+        while time.monotonic() < end_time:
+            self._raise_if_cancelled()
+            scroll_px = random.randint(350, 850)
+            try:
+                driver.execute_script("window.scrollBy({top: arguments[0], behavior: 'smooth'});", scroll_px)
+            except Exception:
+                pass
+            if liked < target_likes:
+                try:
+                    for btn in driver.find_elements(By.XPATH, like_xpath)[:6]:
+                        if btn.is_displayed():
+                            driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", btn)
+                            if self.cancel.wait(random.uniform(0.4, 1.0)):
+                                self._raise_if_cancelled()
+                            driver.execute_script("arguments[0].click();", btn)
+                            liked += 1
+                            break
+                except InterruptedError:
+                    raise
+                except Exception:
+                    pass
+            remaining = end_time - time.monotonic()
+            if remaining <= 0:
+                break
+            if self.cancel.wait(min(remaining, random.uniform(2.5, 5.0))):
+                self._raise_if_cancelled()
+
+        self.log("SUCCESS", f"[{uid}] Hoàn tất tương tác đệm ({duration}s, đã thả like {liked}/{target_likes} bài)")
+        return {"duration": duration, "liked": liked, "target_likes": target_likes}
 
     def post(self, group: GroupItem, content: str, media: list[str]) -> dict[str, Any]:
         from selenium.webdriver.common.by import By
@@ -2317,6 +2453,13 @@ class CampaignManager:
             if isinstance(poster_session, FacebookGroupPoster):
                 poster_session.headless = bool(settings.get("headless", False))
             with owner_scope(job.owner), poster_session as poster:
+                if action_type == "POST" and settings.get("post_warm_interaction") and hasattr(poster, "warmup_feed"):
+                    try:
+                        poster.warmup_feed()
+                    except InterruptedError:
+                        raise
+                    except Exception as warmup_exc:
+                        job.log("WARNING", f"[{uid}] Tương tác đệm không hoàn tất ({warmup_exc}), tiếp tục đăng bài")
                 for index, group in enumerate(groups):
                     if job.cancel.is_set():
                         raise InterruptedError()
@@ -2417,8 +2560,28 @@ class CampaignManager:
                                 if result.get("status") == "SKIPPED":
                                     no_more_posts = True
                             else:
+                                post_content = content
+                                post_media = list(local_media)
+                                temp_media_paths: list[str] = []
+                                if settings.get("post_transform_content"):
+                                    if post_content:
+                                        post_content = add_invisible_anti_duplicate_chars(spin_text(post_content))
+                                    transformed_media: list[str] = []
+                                    for media_path in post_media:
+                                        new_path, is_temp = transform_media_hash(media_path)
+                                        transformed_media.append(new_path)
+                                        if is_temp:
+                                            temp_media_paths.append(new_path)
+                                    post_media = transformed_media
                                 job.log("INFO", f"[{uid}] Đang đăng bài vào {group_name}{url_display}")
-                                result = poster.post(group, content, local_media)
+                                try:
+                                    result = poster.post(group, post_content, post_media)
+                                finally:
+                                    for temp_path in temp_media_paths:
+                                        try:
+                                            os.remove(temp_path)
+                                        except OSError:
+                                            pass
                             result["join_status"] = join_result["status"]
                             result["content"] = content
                             self._advance_step(job)

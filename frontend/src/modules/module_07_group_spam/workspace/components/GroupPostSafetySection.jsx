@@ -1,12 +1,13 @@
 "use client";
 
 import React from "react";
+import { ShieldCheck } from "lucide-react";
 import { Input } from "@/components/ui/input";
-import { SectionCard } from "../../shared/components";
+import { CheckLabel } from "../../shared/components";
 
 function NumericSetting({ label, value, onChange, min = 0, max, disabled, id, hideLabel = false }) {
   return (
-    <label htmlFor={id} className="block min-w-0 text-sm font-semibold text-slate-600">
+    <label htmlFor={id} className="block min-w-0 text-xs font-medium text-slate-600">
       <span className={hideLabel ? "sr-only" : "mb-1.5 block"}>{label}</span>
       <Input
         id={id}
@@ -30,19 +31,36 @@ export default function GroupPostSafetySection({
   setPhaseMax,
   failureLimit,
   setFailureLimit,
+  warmInteraction = true,
+  setWarmInteraction,
+  transformContent = true,
+  setTransformContent,
   isLocked = false,
-  stepNumber = "10",
 }) {
   return (
-    <SectionCard
-      number={stepNumber}
-      title="Bảo vệ tài khoản & Chống spam đăng bài"
-      description="Giãn cách khởi chạy giữa các tài khoản và tự dừng một tài khoản sau nhiều lỗi liên tiếp."
-      className="relative z-10"
+    <section
+      aria-label="Bảo vệ tài khoản & Chống spam đăng bài"
+      className="relative z-10 rounded-xl border border-slate-200 bg-white p-5 shadow-xs"
     >
+      <div className="mb-4 flex items-center gap-3">
+        <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-emerald-50 text-emerald-600">
+          <ShieldCheck className="size-4" />
+        </span>
+        <div className="min-w-0">
+          <h3 className="text-base font-semibold text-slate-800">
+            Bảo vệ tài khoản &amp; Chống spam đăng bài
+          </h3>
+          <p className="text-xs text-slate-500">
+            Chia lô group độc lập, biến đổi kỹ thuật text/hash ảnh, tương tác đệm và cầu dao tự tạm dừng.
+          </p>
+        </div>
+      </div>
+
       <div className="grid gap-3 lg:grid-cols-2">
         <fieldset className="min-w-0">
-          <legend className="mb-1.5 text-sm font-semibold text-slate-600">Lệch pha khởi chạy giữa các nick (giây)</legend>
+          <legend className="mb-1.5 text-xs font-medium text-slate-600">
+            Lệch pha khởi chạy giữa các nick (giây)
+          </legend>
           <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2">
             <NumericSetting
               id="group-phase-min"
@@ -67,6 +85,7 @@ export default function GroupPostSafetySection({
             />
           </div>
         </fieldset>
+
         <NumericSetting
           id="group-failure-limit"
           label="Cầu dao tạm dừng sau (lỗi chặn liên tiếp)"
@@ -77,9 +96,21 @@ export default function GroupPostSafetySection({
           disabled={isLocked}
         />
       </div>
-      <p role="note" className="mt-4 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs leading-5 text-amber-900">
-        Tương tác tự động và biến đổi nội dung chưa được hỗ trợ trong worker, nên không hiển thị như tùy chọn đang hoạt động.
-      </p>
-    </SectionCard>
+
+      <div className={`mt-4 space-y-2.5 ${isLocked ? "pointer-events-none opacity-60" : ""}`}>
+        <CheckLabel
+          checked={Boolean(warmInteraction)}
+          onCheckedChange={(checked) => setWarmInteraction?.(Boolean(checked))}
+        >
+          Tương tác đệm trước khi đăng (lướt bảng tin 20–40s + thả like 1–2 bài)
+        </CheckLabel>
+        <CheckLabel
+          checked={Boolean(transformContent)}
+          onCheckedChange={(checked) => setTransformContent?.(Boolean(checked))}
+        >
+          Biến đổi kỹ thuật nội dung &amp; hash ảnh (Spin Text, ký tự ẩn chống trùng, xóa EXIF / crop nhẹ)
+        </CheckLabel>
+      </div>
+    </section>
   );
 }

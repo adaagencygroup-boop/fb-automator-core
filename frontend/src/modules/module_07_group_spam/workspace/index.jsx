@@ -942,6 +942,8 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
           post_phase_min: !isComment ? Number(postPhaseMin) : undefined,
           post_phase_max: !isComment ? Number(postPhaseMax) : undefined,
           post_failure_limit: !isComment ? Number(postFailureLimit) : undefined,
+          post_warm_interaction: !isComment ? Boolean(postWarmInteraction) : undefined,
+          post_transform_content: !isComment ? Boolean(postTransformContent) : undefined,
           schedule_times: scheduleAt,
         },
       });
