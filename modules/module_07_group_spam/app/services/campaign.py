@@ -2,10 +2,11 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from html.parser import HTMLParser
 import logging
+import inspect
 import hashlib
 import re
 from pathlib import Path
@@ -19,6 +20,7 @@ from typing import Any, Callable
 from modules.module_02_account_manager.context import owner_scope
 from ..core.constants import BLOCK_TAGS, DEFAULT_THREADS, MAX_THREADS, MIN_THREADS, TERMINAL_STATES, LogLevel
 from .local_media import download_or_cache_media, upload_local_media
+from .comment_routing import comment_routing_settings, comment_target_count, post_timestamp
 from ..schemas.request import AccountDTO, GroupDTO
 from ..schemas.response import GroupResponse
 
@@ -43,16 +45,6 @@ def plan_group_rotations(uids: list[str], groups: list[GroupItem], slot_count: i
         {uid: batches[(index + slot) % len(uids)] for index, uid in enumerate(uids)}
         for slot in range(slot_count)
     ]
-
-
-def comment_target_count(settings: dict[str, Any]) -> int:
-    try:
-        count = int(settings.get("comments_per_group", 1))
-    except (TypeError, ValueError) as exc:
-        raise ValueError("Số bài bình luận mỗi nhóm phải từ 1 đến 20") from exc
-    if count < 1 or count > 20:
-        raise ValueError("Số bài bình luận mỗi nhóm phải từ 1 đến 20")
-    return count
 
 
 class _TextExtractor(HTMLParser):
@@ -106,6 +98,17 @@ def _group_url(group: GroupItem) -> str:
     if value:
         return f"https://www.facebook.com/groups/{value.strip('/')}"
     return ""
+
+
+def _canonical_post_key(value: str) -> str:
+    """Use the parent Facebook post ID rather than tracking/group URL aliases."""
+    match = re.search(r"/(?:posts|permalink)/([^/?#]+)", value or "")
+    if match:
+        return f"post:{match.group(1)}"
+    match = re.search(r"[?&](?:story_fbid|multi_permalinks)=([^&#]+)", value or "")
+    if match:
+        return f"post:{match.group(1)}"
+    return str(value or "").rstrip("/")
 
 
 def _friendly_automation_error(error: Exception | str) -> dict[str, str]:
@@ -162,6 +165,18 @@ def _friendly_automation_error(error: Exception | str) -> dict[str, str]:
     return {"message": concise, "error_code": "AUTOMATION_ERROR", "error_detail": concise}
 
 
+def _account_unavailable(error: Exception | str) -> bool:
+    info = _friendly_automation_error(error)
+    if info["error_code"] in {"CHECKPOINT", "BROWSER_SESSION_LOST"}:
+        return True
+    lowered = str(error).lower()
+    return any(marker in lowered for marker in (
+        "đăng xuất", "not logged in", "login required", "chrome not reachable",
+        "invalidsessionid", "nosuchwindow", "session not created",
+        "profile đang được một tác vụ khác sử dụng",
+    ))
+
+
 _SENSITIVE_CONFIG_KEYS = {
     "api_key",
     "access_token",
@@ -212,6 +227,7 @@ class CampaignJob:
     logs: list[dict[str, str]] = field(default_factory=list)
     results: list[dict[str, Any]] = field(default_factory=list)
     commented_posts: dict[str, set[str]] = field(default_factory=dict, repr=False)
+    claimed_posts: set[str] = field(default_factory=set, repr=False)
     campaign_id: str | None = None
     run_number: int = 1
     cancel: threading.Event = field(default_factory=threading.Event, repr=False)
@@ -1085,6 +1101,45 @@ class FacebookGroupPoster:
         *,
         auto_like: bool = False,
         excluded_post_keys: set[str] | None = None,
+        claim_post: Callable[[str], bool] | None = None,
+        release_post: Callable[[str], None] | None = None,
+        recent_post_minutes: int | None = None,
+        require_stable_post_key: bool = False,
+    ) -> dict[str, Any]:
+        reservation: dict[str, Any] = {"key": None, "submitted": False}
+
+        def reserve(key):
+            if claim_post is not None and not claim_post(key):
+                return False
+            reservation["key"] = key
+            return True
+
+        try:
+            result = self._comment_impl(
+                group, content, media, auto_like=auto_like,
+                excluded_post_keys=excluded_post_keys, claim_post=reserve,
+                recent_post_minutes=recent_post_minutes, reservation=reservation,
+                require_stable_post_key=require_stable_post_key,
+            )
+            return result
+        finally:
+            # Enter can reach Facebook even if Selenium times out afterwards.
+            # Retain that reservation so another account cannot submit again.
+            if reservation["key"] and not reservation["submitted"] and release_post is not None:
+                release_post(reservation["key"])
+
+    def _comment_impl(
+        self,
+        group: GroupItem,
+        content: str,
+        media: list[str],
+        *,
+        auto_like: bool = False,
+        excluded_post_keys: set[str] | None = None,
+        claim_post: Callable[[str], bool] | None = None,
+        recent_post_minutes: int | None = None,
+        reservation: dict[str, Any] | None = None,
+        require_stable_post_key: bool = False,
     ) -> dict[str, Any]:
         """Comment on the first visible post not already handled by this campaign."""
         from selenium.webdriver.common.by import By
@@ -1095,7 +1150,7 @@ class FacebookGroupPoster:
         if not url:
             raise ValueError("Link nhóm không hợp lệ")
         driver = self.driver
-        driver.get(url)
+        driver.get(f"{url}?sorting_setting=CHRONOLOGICAL" if recent_post_minutes is not None else url)
         self._wait_until(
             lambda: driver.execute_script("return document.readyState") == "complete",
             25,
@@ -1104,22 +1159,90 @@ class FacebookGroupPoster:
         if any(part in (driver.current_url or "").lower() for part in ("checkpoint", "/login", "two_step")):
             raise RuntimeError("Tài khoản bị đăng xuất hoặc checkpoint")
         self._dismiss_group_join_overlays()
-        excluded_post_keys = excluded_post_keys or set()
+        excluded_post_keys = {_canonical_post_key(key) for key in (excluded_post_keys or set())}
+        observed_times: dict[str, float] = {}
 
         def post_key(candidate):
             permalink = self._extract_group_post_permalink(candidate, url)
             if permalink:
-                return permalink.rstrip("/")
-            lines = [line.strip() for line in (candidate.text or "").splitlines() if line.strip()]
-            if not lines:
-                return ""
-            fingerprint = "\n".join(lines[:4])[:500].encode("utf-8")
-            return f"{url}#text-{hashlib.sha256(fingerprint).hexdigest()}"
+                return _canonical_post_key(permalink)
+            # Visible like/comment counts change, so text fingerprints cannot
+            # safely coordinate accounts. Require a stable parent post ID.
+            for attr in ("data-ft", "data-store"):
+                value = candidate.get_attribute(attr) or ""
+                match = re.search(r'"(?:top_level_post_id|mf_story_key|story_fbid)"\s*:\s*"?(\d+)', value)
+                if match:
+                    return f"post:{match.group(1)}"
+            if not require_stable_post_key:
+                # The balanced strategy still supports DOMs without permalinks.
+                # Hash message text only; reaction counts/editor text are mutable.
+                message = driver.execute_script(
+                    """
+                    const root = arguments[0];
+                    const messages = root.querySelectorAll('[data-ad-preview="message"],[data-ad-rendering-role="story_message"]');
+                    return [...messages].filter(node => node.closest('[role="article"],article') === root)
+                        .map(node => node.textContent).join('\\n');
+                    """, candidate,
+                ) or ""
+                if not message:
+                    lines = [line.strip() for line in (candidate.text or "").splitlines() if line.strip()]
+                    message = "\n".join(line for line in lines[:8] if not re.fullmatch(
+                        r"[\d\s.,]+|like|comment|share|thích|bình luận|chia sẻ|(?:\d+\s*)?(?:phút|giờ|minutes?|hours?)(?:\s*(?:ago|trước))?", line, re.I,
+                    ))
+                if message.strip():
+                    normalized = " ".join(message.split())[:2000]
+                    return f"{url}#message-{hashlib.sha256(normalized.encode('utf-8')).hexdigest()}"
+            return ""
+
+        def candidate_timestamp(candidate, key):
+            if key in observed_times:
+                return observed_times[key]
+            values = driver.execute_script(
+                """
+                const root = arguments[0];
+                const nodes = root.querySelectorAll('time,abbr,[data-utime],a[href*="/posts/"],a[href*="/permalink/"],a[href*="story_fbid="]');
+                return [...nodes].filter(node => !node.closest('[role="article"]') || node.closest('[role="article"]') === root)
+                    .slice(0, 20).flatMap(node => [
+                        {value:node.getAttribute('data-utime'), explicit:true},
+                        {value:node.getAttribute('datetime'), explicit:true},
+                        {value:node.getAttribute('title'), explicit:false},
+                        {value:node.getAttribute('aria-label'), explicit:false},
+                        {value:node.textContent, explicit:false}
+                    ]);
+                """, candidate,
+            ) or []
+            now = datetime.now(timezone.utc)
+            parsed = []
+            for item in values:
+                value = str(item.get("value") or "").strip()
+                if not item.get("explicit") and not re.fullmatch(
+                    r"just now|vừa xong|vừa đăng|now|\d+\s*(?:seconds?|secs?|s|giây|minutes?|mins?|m|phút|hours?|hrs?|h|giờ)(?:\s*(?:ago|trước))?", value, re.I,
+                ):
+                    continue
+                stamp = post_timestamp(value, now)
+                if stamp is not None:
+                    parsed.append(stamp)
+            # Timestamp attributes describe the parent post; ignore future clocks.
+            stamp = max((value for value in parsed if value <= now.timestamp()), default=None)
+            if stamp is not None:
+                observed_times[key] = stamp
+            return stamp
 
         def eligible(candidate):
             try:
+                if driver.execute_script("return !!arguments[0].parentElement?.closest('[role=article], article');", candidate):
+                    return False
+                text = (candidate.text or "").lower()
+                if any(marker in text for marker in ("turned off commenting", "comments are turned off", "đã tắt bình luận", "bình luận đã bị tắt")):
+                    return False
                 key = post_key(candidate)
-                return bool(key and key not in excluded_post_keys)
+                if not key or key in excluded_post_keys:
+                    return False
+                if recent_post_minutes is not None:
+                    stamp = candidate_timestamp(candidate, key)
+                    if stamp is None or not 0 <= time.time() - stamp <= recent_post_minutes * 60:
+                        return False
+                return True
             except Exception:
                 return False
 
@@ -1157,7 +1280,7 @@ class FacebookGroupPoster:
 
         def find_first_article():
             public_comment_editor = find_public_comment_editor()
-            if public_comment_editor is not None:
+            if public_comment_editor is not None and recent_post_minutes is None:
                 container = driver.execute_script(
                     "return arguments[0].closest('[role=article], article') || arguments[0];",
                     public_comment_editor,
@@ -1174,6 +1297,10 @@ class FacebookGroupPoster:
                 )
                 if self._is_displayed(item)
             ]
+            if recent_post_minutes is not None:
+                candidates = [item for item in feed_articles if eligible(item)]
+                if candidates:
+                    return max(candidates, key=lambda item: observed_times.get(post_key(item), 0))
             for item in feed_articles:
                 try:
                     if eligible(item) and item.find_elements(By.XPATH, post_marker_xpath):
@@ -1184,6 +1311,9 @@ class FacebookGroupPoster:
                 return next((item for item in feed_articles if eligible(item)), None)
 
             visible = [item for item in driver.find_elements(By.XPATH, article_xpath) if self._is_displayed(item)]
+            if recent_post_minutes is not None:
+                candidates = [item for item in visible if eligible(item)]
+                return max(candidates, key=lambda item: observed_times.get(post_key(item), 0), default=None)
             # role=article còn được Facebook dùng cho thẻ giới thiệu và một số khối
             # phụ. Chỉ lấy article có permalink hoặc điều khiển bình luận để lấy
             # đúng bài viết đầu tiên trong feed.
@@ -1220,26 +1350,36 @@ class FacebookGroupPoster:
                 pass
             return None
 
-        article = find_first_article()
-        if article is None and excluded_post_keys:
-            stagnant_scrolls = 0
-            previous_count = 0
-            for _ in range(50):
-                driver.execute_script("window.scrollBy(0, Math.max(window.innerHeight, 700));")
-                if self.cancel.wait(1):
-                    self._raise_if_cancelled()
+        article = None
+        render_deadline = time.monotonic() + 4
+        while article is None:
+            article = find_first_article()
+            if article is not None or time.monotonic() >= render_deadline:
+                break
+            if self.cancel.wait(0.4):
+                self._raise_if_cancelled()
+        stagnant_scrolls = 0
+        previous_count = 0
+        max_scrolls = 2 if recent_post_minutes is not None else 10
+        scroll_count = 0
+        while True:
+            if article is not None:
+                selected_post_key = post_key(article)
+                if claim_post is None or claim_post(selected_post_key):
+                    break
+                excluded_post_keys.add(selected_post_key)
                 article = find_first_article()
-                if article is not None:
-                    break
-                count = len(driver.find_elements(By.XPATH, "//div[@role='feed']//div[@role='article']"))
-                stagnant_scrolls = stagnant_scrolls + 1 if count <= previous_count else 0
-                previous_count = count
-                if stagnant_scrolls >= 3:
-                    break
-            if article is None:
-                return {"status": "SKIPPED", "message": "Không tìm thấy bài viết mới chưa bình luận trong nhóm"}
-        if article is None:
-            article = self._wait_until(find_first_article, 30, "Không tìm thấy bài viết trong nhóm")
+                continue
+            if scroll_count >= max_scrolls or stagnant_scrolls >= 2:
+                return {"status": "SKIPPED", "message": "Không có bài viết hợp lệ, đủ mới và chưa được bình luận trong nhóm"}
+            driver.execute_script("window.scrollBy(0, Math.max(window.innerHeight, 700));")
+            if self.cancel.wait(0.6):
+                self._raise_if_cancelled()
+            article = find_first_article()
+            count = len(driver.find_elements(By.XPATH, "//div[@role='feed']//div[@role='article']"))
+            stagnant_scrolls = stagnant_scrolls + 1 if count <= previous_count else 0
+            previous_count = count
+            scroll_count += 1
         driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", article)
         self._raise_if_cancelled()
 
@@ -1248,7 +1388,6 @@ class FacebookGroupPoster:
 
         if auto_like:
             try:
-                article = find_first_article() or article
                 like_xpath = (
                     ".//*[@role='button' and @aria-pressed='false' and "
                     "(@aria-label='Thích' or @aria-label='Like' or "
@@ -1399,11 +1538,12 @@ class FacebookGroupPoster:
             if button:
                 driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", button)
                 driver.execute_script("arguments[0].click()", button)
-            textbox = self._wait_until(
-                find_textbox,
-                20,
-                "Không tìm thấy ô bình luận của bài viết đầu tiên",
-            )
+            try:
+                textbox = self._wait_until(find_textbox, 4, "Không tìm thấy ô bình luận")
+            except InterruptedError:
+                raise
+            except RuntimeError:
+                return {"status": "SKIPPED", "message": "Bài viết đã tắt hoặc giới hạn bình luận", "post_key": selected_post_key}
 
         try:
             textbox.click()
@@ -1560,6 +1700,8 @@ class FacebookGroupPoster:
         )
         if content.strip() and textbox_value(textbox) != content.strip():
             replace_textbox_content(textbox)
+        if reservation is not None:
+            reservation["submitted"] = True
         textbox.send_keys(Keys.ENTER)
 
         def comment_submitted():
@@ -1847,8 +1989,38 @@ class CampaignManager:
         self.jobs: dict[str, CampaignJob] = {}
         self.active_by_owner: dict[str | None, str] = {}
         self.lock = threading.RLock()
+        self.daily_group_batches: dict[tuple[Any, ...], list[list[GroupItem]]] = {}
+
+    def _daily_rotations(self, owner, uids, groups, schedule_times):
+        """Keep one balanced partition per owner/account/group set and local day."""
+        plans = []
+        slots_per_day: dict[str, int] = {}
+        canonical_groups = tuple(sorted(_group_url(group) for group in groups))
+        today = datetime.now().date().isoformat()
+        with self.lock:
+            # Only retain current/future scheduled days; a new process starts a new cache.
+            self.daily_group_batches = {key: value for key, value in self.daily_group_batches.items() if key[1] >= today}
+            for target in schedule_times:
+                day = (target.date().isoformat() if target is not None else today)
+                cache_key = (owner, day, tuple(uids), canonical_groups)
+                batches = self.daily_group_batches.get(cache_key)
+                if batches is None:
+                    initial = plan_group_rotations(uids, groups, 1)[0]
+                    batches = [initial[uid] for uid in uids]
+                    self.daily_group_batches[cache_key] = batches
+                # Rebind cached URLs to this campaign's latest group metadata.
+                by_url = {_group_url(group): group for group in groups}
+                slot = slots_per_day.get(day, 0)
+                plans.append({uid: [by_url[_group_url(group)] for group in batches[(index + slot) % len(uids)]] for index, uid in enumerate(uids)})
+                slots_per_day[day] = slot + 1
+        return plans
 
     def start(self, payload: dict[str, Any], owner: str | None) -> dict[str, Any]:
+        if str(payload.get("action_type") or "POST").upper() == "COMMENT":
+            settings = dict(payload.get("settings") or {})
+            mode, minutes = comment_routing_settings(settings)
+            count = comment_target_count(settings)
+            payload = {**payload, "settings": {**settings, "comment_routing_mode": mode, "recent_post_minutes": minutes, "comments_per_group": count}}
         with self.lock:
             terminal_ids = [job_id for job_id, item in self.jobs.items() if item.status in TERMINAL_STATES]
             for stale_id in terminal_ids[:-100]:
@@ -1982,9 +2154,23 @@ class CampaignManager:
 
             action_type = str(payload.get("action_type") or "POST").upper()
             comments_per_group = comment_target_count(settings) if action_type == "COMMENT" else 1
-            slot_plans = plan_group_rotations(uids, groups, len(schedule_times))
-            job.total = len(groups) * len(schedule_times) * comments_per_group
-            job.total_steps = len(groups) * len(schedule_times) * (1 + comments_per_group)
+            routing_mode = comment_routing_settings(settings)[0] if action_type == "COMMENT" else "balanced_rotation"
+            if action_type == "COMMENT" and routing_mode == "shared_dedupe":
+                slot_plans = []
+                for _ in schedule_times:
+                    plan = {}
+                    for uid in uids:
+                        assigned = list(groups)
+                        random.shuffle(assigned)
+                        plan[uid] = assigned
+                    slot_plans.append(plan)
+            elif action_type == "COMMENT" and routing_mode == "balanced_rotation":
+                slot_plans = self._daily_rotations(job.owner, uids, groups, schedule_times)
+            else:
+                slot_plans = plan_group_rotations(uids, groups, len(schedule_times))
+            group_visits = sum(len(items) for plan in slot_plans for items in plan.values())
+            job.total = group_visits * comments_per_group
+            job.total_steps = group_visits * (1 + comments_per_group)
             self._sync_run(job)
             action_label = "bình luận" if action_type == "COMMENT" else "đăng bài"
             requested_threads = min(MAX_THREADS, max(MIN_THREADS, int(settings.get("threads") or DEFAULT_THREADS)))
@@ -2032,7 +2218,11 @@ class CampaignManager:
                 job.log(
                     "INFO",
                     f"Bắt đầu khung giờ {slot_number}/{len(schedule_times)} với {worker_count} luồng Chrome song song{queue_note}; "
-                    "các lô nhóm đã xáo trộn đầu ngày được xoay vòng giữa tài khoản",
+                    + ({
+                        "balanced_rotation": "các lô nhóm chia đều được xoay vòng giữa tài khoản",
+                        "shared_dedupe": "mỗi tài khoản chạy toàn bộ nhóm theo thứ tự riêng; các bài đang/đã bình luận được khóa chung",
+                        "recent_first": "chia nhóm để phủ nhanh, tối đa một bài mới hợp lệ mỗi nhóm",
+                    }[routing_mode]),
                 )
                 with ThreadPoolExecutor(
                     max_workers=worker_count,
@@ -2085,6 +2275,7 @@ class CampaignManager:
         max_media = max(min_media, int(settings.get("max_media") or min_media))
         action_type = str(job.payload.get("action_type") or "POST").upper()
         actions_per_group = comment_target_count(settings) if action_type == "COMMENT" else 1
+        routing_mode, recent_minutes = comment_routing_settings(settings) if action_type == "COMMENT" else ("balanced_rotation", 30)
         used: list[int] = []
         uid = account["uid"]
         join_results: list[dict[str, Any] | None] = [None] * len(groups)
@@ -2107,14 +2298,26 @@ class CampaignManager:
                     except InterruptedError:
                         raise
                     except Exception as join_error:
+                        if action_type == "COMMENT" and _account_unavailable(join_error):
+                            raise
                         join_result = {"status": "FAILED", **_friendly_automation_error(join_error)}
-                        job.log("WARNING", f"[{uid}] Luồng tham gia lỗi nhưng luồng đăng vẫn tiếp tục")
+                        job.log("WARNING", f"[{uid}] Không thể tham gia nhóm; chuyển sang nhóm tiếp theo" if action_type == "COMMENT" else f"[{uid}] Luồng tham gia lỗi nhưng luồng đăng vẫn tiếp tục")
                     join_results[index] = join_result
                     self._record_join_step(job, uid, group_name, join_result, group_url)
                     self._record_group_membership(job, account, group, join_result)
 
-                    # A failed or pending join remains informational. The requested
-                    # action is attempted immediately before moving to the next group.
+                    if action_type == "COMMENT" and join_result.get("status") not in {"JOINED", "ALREADY_MEMBER"}:
+                        for _ in range(actions_per_group):
+                            self._advance_step(job)
+                            self._record_result(job, account, group, {
+                                "status": "SKIPPED", "message": "Bỏ qua nhóm vì tài khoản chưa được duyệt hoặc chưa thể tham gia",
+                                "join_status": join_result.get("status", "FAILED"),
+                            })
+                        completed_actions[index] = actions_per_group
+                        continue
+
+                    # The POST flow may still attempt publishing after a join error.
+                    # COMMENT only reaches this point after confirmed membership.
                     no_more_posts = False
                     for action_index in range(actions_per_group):
                         if job.cancel.is_set():
@@ -2142,14 +2345,35 @@ class CampaignManager:
                                 raise RuntimeError("Không còn ảnh/video khả dụng cho lượt đăng hoặc bình luận")
                             elif action_type == "COMMENT":
                                 with job.lock:
-                                    excluded = set(job.commented_posts.get(_group_key(group), set()))
+                                    excluded = set(job.claimed_posts)
+                                    excluded.update(job.commented_posts.get(_group_key(group), set()))
                                 job.log("INFO", f"[{uid}] Bình luận {action_index + 1}/{actions_per_group} trong {group_name}{url_display}")
-                                result = poster.comment(group, content, local_media,
-                                                        auto_like=bool(settings.get("auto_like")),
-                                                        excluded_post_keys=excluded)
+                                parameters = inspect.signature(poster.comment).parameters
+                                supports_claims = "claim_post" in parameters or any(parameter.kind == inspect.Parameter.VAR_KEYWORD for parameter in parameters.values())
+                                if supports_claims:
+                                    result = poster.comment(
+                                        group, content, local_media,
+                                        auto_like=bool(settings.get("auto_like")), excluded_post_keys=excluded,
+                                        claim_post=lambda key: self._claim_post(job, key),
+                                        release_post=lambda key: self._release_post(job, key),
+                                        recent_post_minutes=recent_minutes if routing_mode == "recent_first" else None,
+                                        require_stable_post_key=routing_mode in {"shared_dedupe", "recent_first"},
+                                    )
+                                else:
+                                    # Compatibility with older poster adapters: serialize selection
+                                    # and submission because they cannot reserve before Enter.
+                                    if routing_mode == "recent_first":
+                                        raise RuntimeError("Trình duyệt bình luận chưa hỗ trợ lọc tuổi bài viết")
+                                    with job.lock:
+                                        excluded.update(job.claimed_posts)
+                                        result = poster.comment(group, content, local_media,
+                                                                auto_like=bool(settings.get("auto_like")), excluded_post_keys=excluded)
+                                        if result.get("post_key") and result.get("status") in {"SUCCESS", "PENDING_APPROVAL"}:
+                                            job.claimed_posts.add(_canonical_post_key(result["post_key"]))
                                 key = result.get("post_key")
                                 if key and result.get("status") in {"SUCCESS", "PENDING_APPROVAL"}:
                                     with job.lock:
+                                        job.claimed_posts.add(_canonical_post_key(key))
                                         job.commented_posts.setdefault(_group_key(group), set()).add(key)
                                 if result.get("status") == "SKIPPED":
                                     no_more_posts = True
@@ -2169,12 +2393,25 @@ class CampaignManager:
                         except InterruptedError:
                             raise
                         except Exception as exc:
+                            if action_type == "COMMENT" and _account_unavailable(exc):
+                                raise
                             self._advance_step(job)
                             self._record_result(job, account, group, {
                                 "status": "FAILED", **_friendly_automation_error(exc),
                                 "join_status": join_result.get("status", "FAILED"), "content": content,
                             })
+                            if action_type == "COMMENT":
+                                no_more_posts = True
                         completed_actions[index] = completed_actions.get(index, 0) + 1
+                        if action_type == "COMMENT" and no_more_posts:
+                            for _ in range(actions_per_group - completed_actions[index]):
+                                self._advance_step(job)
+                                self._record_result(job, account, group, {
+                                    "status": "SKIPPED", "message": "Bỏ qua chỉ tiêu còn lại của nhóm không còn bài hợp lệ hoặc không thể bình luận",
+                                    "join_status": join_result.get("status", "FAILED"),
+                                })
+                            completed_actions[index] = actions_per_group
+                            break
                         if (index < len(groups) - 1 or action_index < actions_per_group - 1) and not no_more_posts and not job.cancel.is_set():
                             delay = random.randint(delay_min, delay_max)
                             job.log("INFO", f"[{uid}] Nghỉ {delay} giây trước lượt tiếp theo")
@@ -2196,6 +2433,22 @@ class CampaignManager:
                             "status": "FAILED", **error_info,
                             "join_status": join_result.get("status") if join_result else "FAILED",
                         })
+
+    @staticmethod
+    def _claim_post(job: CampaignJob, key: str) -> bool:
+        canonical = _canonical_post_key(key)
+        if not canonical:
+            return False
+        with job.lock:
+            if canonical in job.claimed_posts:
+                return False
+            job.claimed_posts.add(canonical)
+            return True
+
+    @staticmethod
+    def _release_post(job: CampaignJob, key: str) -> None:
+        with job.lock:
+            job.claimed_posts.discard(_canonical_post_key(key))
 
     @staticmethod
     def _advance_step(job: CampaignJob, count: int = 1) -> None:

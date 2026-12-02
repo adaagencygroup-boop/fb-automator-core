@@ -30,7 +30,7 @@ import { POST_SEPARATOR, splitPostContent } from "./contentPosts";
 import GroupPostingSettingsSection from "./components/GroupPostingSettingsSection";
 import GroupSummarySection from "./components/GroupSummarySection";
 import GroupProgressSection from "./components/GroupProgressSection";
-import GroupCommentRoutingSection from "./components/GroupCommentRoutingSection";
+import GroupCommentRoutingSection, { COMMENT_ROUTING_MODES } from "./components/GroupCommentRoutingSection";
 import GroupPostSafetySection from "./components/GroupPostSafetySection";
 
 const localToday = () => {
@@ -127,6 +127,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
   const [scheduleTimes, setScheduleTimes] = useState(["08:00"]);
   const [commentsPerGroup, setCommentsPerGroup] = useState("1");
   const [commentRoutingMode, setCommentRoutingMode] = useState("balanced_rotation");
+  const [recentPostMinutes, setRecentPostMinutes] = useState("30");
   const [postPhaseMin, setPostPhaseMin] = useState("180");
   const [postPhaseMax, setPostPhaseMax] = useState("480");
   const [postFailureLimit, setPostFailureLimit] = useState("3");
@@ -189,6 +190,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
     setScheduleTimes(["08:00"]);
     setCommentsPerGroup("1");
     setCommentRoutingMode("balanced_rotation");
+    setRecentPostMinutes("30");
     setPostPhaseMin("180");
     setPostPhaseMax("480");
     setPostFailureLimit("3");
@@ -256,6 +258,8 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
               if (cfg.settings.delay_max !== undefined) setDelayMax(String(cfg.settings.delay_max));
               if (cfg.settings.delay_unit !== undefined) setDelayUnit(String(cfg.settings.delay_unit));
               if (cfg.settings.comments_per_group !== undefined) setCommentsPerGroup(String(cfg.settings.comments_per_group));
+              if (cfg.settings.comment_routing_mode !== undefined) setCommentRoutingMode(COMMENT_ROUTING_MODES.some((mode) => mode.id === cfg.settings.comment_routing_mode) ? cfg.settings.comment_routing_mode : "balanced_rotation");
+              if (cfg.settings.recent_post_minutes !== undefined) setRecentPostMinutes(String(cfg.settings.recent_post_minutes));
               if (cfg.settings.min_media !== undefined) setMinMedia(String(cfg.settings.min_media));
               if (cfg.settings.max_media !== undefined) setMaxMedia(String(cfg.settings.max_media));
               if (cfg.settings.post_phase_min !== undefined) setPostPhaseMin(String(cfg.settings.post_phase_min));
@@ -313,7 +317,8 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
           if (Array.isArray(draft.scheduleTimes)) setScheduleTimes(draft.scheduleTimes);
           else if (draft.scheduleTime) setScheduleTimes([draft.scheduleTime]);
           if (draft.commentsPerGroup !== undefined) setCommentsPerGroup(String(draft.commentsPerGroup));
-          if (draft.commentRoutingMode) setCommentRoutingMode(draft.commentRoutingMode);
+          if (draft.commentRoutingMode) setCommentRoutingMode(COMMENT_ROUTING_MODES.some((mode) => mode.id === draft.commentRoutingMode) ? draft.commentRoutingMode : "balanced_rotation");
+          if (draft.recentPostMinutes !== undefined) setRecentPostMinutes(String(draft.recentPostMinutes));
           if (draft.postPhaseMin !== undefined) setPostPhaseMin(String(draft.postPhaseMin));
           if (draft.postPhaseMax !== undefined) setPostPhaseMax(String(draft.postPhaseMax));
           if (draft.postFailureLimit !== undefined) setPostFailureLimit(String(draft.postFailureLimit));
@@ -376,6 +381,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
       scheduleTimes,
       commentsPerGroup,
       commentRoutingMode,
+      recentPostMinutes,
       postPhaseMin,
       postPhaseMax,
       postFailureLimit,
@@ -410,7 +416,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
     confirmedApi, groupSource, groupFile, customGroups, groupSearch, groupFilter,
     selectedGroupKeys, isGroupSourceLocked, savedMedia, minMedia, maxMedia, isMediaLocked,
     prompt, aiCount, posts, activePost, hasGeneratedContent, isContentLocked, delayMin,
-    delayMax, delayUnit, scheduleEnabled, scheduleTimes, commentsPerGroup, commentRoutingMode,
+    delayMax, delayUnit, scheduleEnabled, scheduleTimes, commentsPerGroup, commentRoutingMode, recentPostMinutes,
     postPhaseMin, postPhaseMax, postFailureLimit, postWarmInteraction, postTransformContent, isPostingSettingsLocked,
     setUnsavedChanges,
   ]);
@@ -588,7 +594,9 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
   const generatedCount = isComment
     ? hasGeneratedContent ? posts.filter((post) => post.trim()).length : Number(Boolean(prompt.trim()))
     : hasGeneratedContent && !isMultiplePostContent ? posts.filter((post) => post.trim()).length : postContentCount;
-  const totalPlanned = activeGroupsCount * (scheduleEnabled ? scheduleTimes.length : 1) * (isComment ? Math.min(20, Math.max(1, Math.trunc(Number(commentsPerGroup) || 1))) : 1);
+  const effectiveCommentsPerGroup = commentRoutingMode === "recent_first" ? 1 : Math.min(20, Math.max(1, Math.trunc(Number(commentsPerGroup) || 1)));
+  const commentAccountMultiplier = isComment && commentRoutingMode === "shared_dedupe" ? selectedAccountCount : 1;
+  const totalPlanned = activeGroupsCount * (scheduleEnabled ? scheduleTimes.length : 1) * (isComment ? effectiveCommentsPerGroup * commentAccountMultiplier : 1);
   const hasApiKey = Boolean(apiSource.selected) && !apiSource.loading;
 
   const liveAccountsCount = useMemo(() => {
@@ -782,9 +790,14 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
       document.getElementById("step-7-posting")?.scrollIntoView({ behavior: "smooth", block: "start" });
       return;
     }
-    if (isComment && (!Number.isInteger(Number(commentsPerGroup)) || Number(commentsPerGroup) < 1 || Number(commentsPerGroup) > 20)) {
+    if (isComment && commentRoutingMode !== "recent_first" && (!Number.isInteger(Number(commentsPerGroup)) || Number(commentsPerGroup) < 1 || Number(commentsPerGroup) > 20)) {
       toast.warning("Số bài bình luận mỗi nhóm phải từ 1 đến 20.", "CẤU HÌNH CHƯA HỢP LỆ");
-      document.getElementById("step-7-posting")?.scrollIntoView({ behavior: "smooth", block: "start" });
+      document.getElementById("step-8-comment-routing")?.scrollIntoView({ behavior: "smooth", block: "start" });
+      return;
+    }
+    if (isComment && commentRoutingMode === "recent_first" && (!Number.isInteger(Number(recentPostMinutes)) || Number(recentPostMinutes) < 1 || Number(recentPostMinutes) > 1440)) {
+      toast.warning("Giới hạn tuổi bài viết phải từ 1 đến 1440 phút.", "CẤU HÌNH CHƯA HỢP LỆ");
+      document.getElementById("step-8-comment-routing")?.scrollIntoView({ behavior: "smooth", block: "start" });
       return;
     }
     if (!isComment && (
@@ -815,7 +828,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
       return;
     }
 
-    if (selectedAccounts.length > activeGroups.length) {
+    if (!isComment && selectedAccounts.length > activeGroups.length) {
       toast.error(
         `Chưa đủ số lượng nhóm. Bạn đã chọn ${selectedAccounts.length} tài khoản nhưng chỉ có ${activeGroups.length} nhóm. Vui lòng chọn thêm nhóm hoặc giảm số tài khoản để số tài khoản không lớn hơn số nhóm.`,
         "QUY TẮC PHÂN BỔ (A ≤ G)"
@@ -913,7 +926,11 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
           max_media: totalMediaCount > 0 ? (Number(maxMedia) || 0) : 0,
           avoid_duplicate: false,
           shuffle_content: true,
-          comments_per_group: isComment ? Number(commentsPerGroup) : 1,
+          comments_per_group: isComment ? effectiveCommentsPerGroup : 1,
+          ...(isComment ? {
+            comment_routing_mode: commentRoutingMode,
+            recent_post_minutes: commentRoutingMode === "recent_first" ? Number(recentPostMinutes) : 30,
+          } : {}),
           auto_like: isComment,
           post_phase_min: !isComment ? Number(postPhaseMin) : undefined,
           post_phase_max: !isComment ? Number(postPhaseMax) : undefined,
@@ -1152,6 +1169,8 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
           setRoutingMode={setCommentRoutingMode}
           commentsPerGroup={commentsPerGroup}
           setCommentsPerGroup={setCommentsPerGroup}
+          recentPostMinutes={recentPostMinutes}
+          setRecentPostMinutes={setRecentPostMinutes}
           showCommentLimit={isComment}
           isLocked={isCampaignActive}
         />
@@ -1167,7 +1186,9 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
           hasApiKey={hasApiKey}
           modelDisplayName={modelDisplayName}
           postsCount={isComment ? generatedCount : hasGeneratedContent && !isMultiplePostContent ? posts.length : postContentCount}
-          commentsPerGroup={Number(commentsPerGroup) || 1}
+          commentsPerGroup={effectiveCommentsPerGroup}
+          commentRoutingMode={commentRoutingMode}
+          recentPostMinutes={recentPostMinutes}
           groupSource={groupSource}
           groupSearch={groupSearch}
           groupFileName={groupFile?.name}

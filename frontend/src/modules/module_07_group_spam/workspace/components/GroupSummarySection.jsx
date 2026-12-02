@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { Tooltip } from "@/components/ui/tooltip";
 import { SectionCard } from "../../shared/components";
+import { COMMENT_ROUTING_MODES } from "./GroupCommentRoutingSection";
 
 export default function GroupSummarySection({
   campaignName,
@@ -25,6 +26,8 @@ export default function GroupSummarySection({
   modelDisplayName = "",
   postsCount = 0,
   commentsPerGroup = 1,
+  commentRoutingMode = "balanced_rotation",
+  recentPostMinutes = "30",
   groupSource = "search",
   groupSearch = "",
   groupFileName = "",
@@ -62,7 +65,9 @@ export default function GroupSummarySection({
     [
       <ListFilter key="b" className="size-3.5" />,
       `Lượt ${itemLabel}`,
-      `${totalPlanned} ${itemLabel} theo nhóm và khung giờ đã chọn`,
+      isComment
+        ? `Tối đa ${totalPlanned} bình luận${commentRoutingMode === "shared_dedupe" ? " cho toàn bộ tài khoản" : " theo nhóm và khung giờ"}`
+        : `${totalPlanned} ${itemLabel} theo nhóm và khung giờ đã chọn`,
     ],
     [
       <Sparkles key="c" className="size-3.5" />,
@@ -74,7 +79,11 @@ export default function GroupSummarySection({
       isComment ? "Nội dung bình luận" : "Nội dung bài viết",
       postsCount ? `${postsCount} nội dung` : mediaFilesCount ? "Chỉ ảnh/video" : "Chưa có nội dung",
     ],
-    ...(isComment ? [[<ListFilter key="count" className="size-3.5" />, "Số bài mỗi nhóm", `${commentsPerGroup} bài/nhóm/khung giờ`]] : []),
+    ...(isComment ? [
+      [<RefreshCw key="routing" className="size-3.5" />, "Điều phối", COMMENT_ROUTING_MODES.find((mode) => mode.id === commentRoutingMode)?.title || COMMENT_ROUTING_MODES[0].title],
+      [<ListFilter key="count" className="size-3.5" />, "Số bài mỗi nhóm", `${commentsPerGroup} bài/nhóm/${commentRoutingMode === "shared_dedupe" ? "tài khoản/" : ""}khung giờ`],
+      ...(commentRoutingMode === "recent_first" ? [[<Clock3 key="recent" className="size-3.5" />, "Tuổi bài tối đa", `${recentPostMinutes} phút · Chọn bài mới nhất`]] : []),
+    ] : []),
     [
       <Search key="e" className="size-3.5" />,
       "Nguồn nhóm",

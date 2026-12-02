@@ -187,6 +187,12 @@ class CampaignInput(BaseModel):
     def requires_content_or_media(self):
         if not any(str(post).strip() for post in self.posts) and not self.media:
             raise ValueError("Cần có nội dung hoặc ảnh/video để đăng bài hoặc bình luận")
+        if self.action_type == ActionType.COMMENT.value:
+            from ..services.comment_routing import comment_routing_settings, comment_target_count
+
+            mode, minutes = comment_routing_settings(self.settings)
+            count = comment_target_count(self.settings)
+            self.settings = {**self.settings, "comment_routing_mode": mode, "recent_post_minutes": minutes, "comments_per_group": count}
         return self
 
 
