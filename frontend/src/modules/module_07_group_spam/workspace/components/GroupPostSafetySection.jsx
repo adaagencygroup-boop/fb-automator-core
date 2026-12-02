@@ -1,13 +1,12 @@
 "use client";
 
 import React from "react";
-import { ShieldCheck } from "lucide-react";
 import { Input } from "@/components/ui/input";
-import { CheckLabel } from "../../shared/components";
+import { CheckLabel, SectionCard } from "../../shared/components";
 
 function NumericSetting({ label, value, onChange, min = 0, max, disabled, id, hideLabel = false }) {
   return (
-    <label htmlFor={id} className="block min-w-0 text-xs font-medium text-slate-600">
+    <label htmlFor={id} className="block min-w-0 text-sm font-semibold text-slate-600">
       <span className={hideLabel ? "sr-only" : "mb-1.5 block"}>{label}</span>
       <Input
         id={id}
@@ -36,29 +35,18 @@ export default function GroupPostSafetySection({
   transformContent = true,
   setTransformContent,
   isLocked = false,
+  stepNumber = "10",
 }) {
   return (
-    <section
-      aria-label="Bảo vệ tài khoản & Chống spam đăng bài"
-      className="relative z-10 rounded-xl border border-slate-200 bg-white p-5 shadow-xs"
+    <SectionCard
+      number={stepNumber}
+      title="Bảo vệ tài khoản & Chống spam đăng bài"
+      description="Chia lô nhóm độc lập, giãn cách khởi chạy, tương tác đệm và tự tạm dừng khi gặp lỗi liên tiếp."
+      className="relative z-10"
     >
-      <div className="mb-4 flex items-center gap-3">
-        <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-emerald-50 text-emerald-600">
-          <ShieldCheck className="size-4" />
-        </span>
-        <div className="min-w-0">
-          <h3 className="text-base font-semibold text-slate-800">
-            Bảo vệ tài khoản &amp; Chống spam đăng bài
-          </h3>
-          <p className="text-xs text-slate-500">
-            Chia lô group độc lập, biến đổi kỹ thuật text/hash ảnh, tương tác đệm và cầu dao tự tạm dừng.
-          </p>
-        </div>
-      </div>
-
       <div className="grid gap-3 lg:grid-cols-2">
         <fieldset className="min-w-0">
-          <legend className="mb-1.5 text-xs font-medium text-slate-600">
+          <legend className="mb-1.5 text-sm font-semibold text-slate-600">
             Lệch pha khởi chạy giữa các nick (giây)
           </legend>
           <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2">
@@ -111,6 +99,6 @@ export default function GroupPostSafetySection({
           Biến đổi kỹ thuật nội dung &amp; hash ảnh (Spin Text, ký tự ẩn chống trùng, xóa EXIF / crop nhẹ)
         </CheckLabel>
       </div>
-    </section>
+    </SectionCard>
   );
 }

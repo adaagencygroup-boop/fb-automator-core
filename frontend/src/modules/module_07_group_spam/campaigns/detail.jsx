@@ -322,16 +322,16 @@ export default function CampaignDetailModule({ campaignId, onBack }) {
   };
 
   return (
-    <div className="space-y-6 pb-12">
-      <div className="space-y-4">
+    <div className="space-y-3 pb-12">
+      <div className="space-y-3">
         <div className="flex items-center gap-3">
-          <div className="flex size-11 items-center justify-center rounded-xl bg-blue-50 shadow-xs">
+          <div className="flex size-10 items-center justify-center rounded-lg bg-blue-50">
             <svg width="20" height="16" viewBox="0 0 20 16" fill="none" xmlns="http://www.w3.org/2000/svg" className="shrink-0">
               <path d="M1 3V13C1 14.1038 1.89617 15 3 15H17C18.1038 15 19 14.1038 19 13V5C19 3.89617 18.1038 3 17 3H11L9 1H3C1.89617 1 1 1.89617 1 3V3" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" stroke="#2563EB" />
             </svg>
           </div>
           <div>
-            <h1 className="font-heading text-2xl font-bold tracking-tight text-slate-900">
+            <h1 className="font-heading text-xl font-bold tracking-tight text-slate-900 sm:text-2xl">
               Quản lý chiến dịch
             </h1>
             <p className="mt-0.5 text-xs text-slate-500">
@@ -358,7 +358,7 @@ export default function CampaignDetailModule({ campaignId, onBack }) {
         </div>
       </div>
 
-      <Card className="rounded-2xl border border-slate-200/80 bg-white p-6 shadow-xs sm:p-8">
+      <Card className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs sm:p-5">
         <CampaignDetailBody
           loading={loading}
           campaign={campaign}

@@ -12,6 +12,7 @@ import {
   Users,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
   Table,
@@ -77,7 +78,8 @@ export default function CampaignTableSection({
   onDelete,
 }) {
   return (
-    <div className="space-y-3.5">
+    <Card className="overflow-hidden rounded-xl border-slate-200 bg-white shadow-xs">
+      <div className="overflow-x-auto">
       <Table>
         <TableHeader>
           <TableRow className="hover:bg-transparent">
@@ -158,25 +160,16 @@ export default function CampaignTableSection({
                     <StatusPill status={camp.status} />
                   </TableCell>
                   <TableCell className="text-right">
-                    <div className="inline-flex items-center justify-end gap-4">
-                      <Eye
-                        className="size-5 cursor-pointer text-slate-500 transition-colors hover:text-slate-900"
-                        title="Xem chi tiết"
-                        aria-label="Xem chi tiết"
-                        onClick={() => onView(camp)}
-                      />
-                      <RotateCcw
-                        className="size-5 cursor-pointer text-blue-600 transition-colors hover:text-blue-700"
-                        title="Chạy lại chiến dịch"
-                        aria-label="Chạy lại chiến dịch"
-                        onClick={() => onRerun(camp)}
-                      />
-                      <Trash2
-                        className="size-5 cursor-pointer text-rose-500 transition-colors hover:text-rose-700"
-                        title="Xóa chiến dịch"
-                        aria-label="Xóa chiến dịch"
-                        onClick={() => onDelete(camp)}
-                      />
+                    <div className="inline-flex items-center justify-end gap-1">
+                      <Button type="button" variant="ghost" size="icon" onClick={() => onView(camp)} className="size-8 text-slate-500 hover:text-slate-900" aria-label="Xem chi tiết" title="Xem chi tiết">
+                        <Eye className="size-4" />
+                      </Button>
+                      <Button type="button" variant="ghost" size="icon" onClick={() => onRerun(camp)} className="size-8 text-blue-600 hover:text-blue-700" aria-label="Chạy lại chiến dịch" title="Chạy lại chiến dịch">
+                        <RotateCcw className="size-4" />
+                      </Button>
+                      <Button type="button" variant="ghost" size="icon" onClick={() => onDelete(camp)} className="size-8 text-rose-500 hover:text-rose-700" aria-label="Xóa chiến dịch" title="Xóa chiến dịch">
+                        <Trash2 className="size-4" />
+                      </Button>
                     </div>
                   </TableCell>
                 </TableRow>
@@ -185,9 +178,9 @@ export default function CampaignTableSection({
           )}
         </TableBody>
       </Table>
-
+      </div>
       {campaigns.length > 0 && (
-        <div className="flex flex-col items-center justify-between gap-4 pt-3 sm:flex-row">
+        <div className="flex flex-col items-center justify-between gap-4 border-t border-slate-100 px-4 py-3 sm:flex-row sm:px-5">
           <p className="text-xs text-slate-500">
             Hiển thị <strong className="text-slate-800">{(currentPage - 1) * itemsPerPage + 1}</strong> –{" "}
             <strong className="text-slate-800">
@@ -251,6 +244,6 @@ export default function CampaignTableSection({
           </div>
         </div>
       )}
-    </div>
+    </Card>
   );
 }

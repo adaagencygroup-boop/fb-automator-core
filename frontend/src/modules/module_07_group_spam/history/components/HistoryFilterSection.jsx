@@ -27,17 +27,17 @@ export default function HistoryFilterSection({
   onReset,
 }) {
   return (
-    <Card className="border-slate-200 bg-white p-4 shadow-xs">
-      <form onSubmit={onSubmit} className="space-y-3">
+    <Card className="rounded-xl border-slate-200 bg-white p-5 shadow-xs">
+      <form onSubmit={onSubmit} className="space-y-4">
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-6">
           {/* 1. Tìm kiếm (tên chiến dịch, UID, link bài) */}
           <div className="relative lg:col-span-2">
-            <Search className="absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-slate-400" />
+            <Search className="absolute left-3.5 top-1/2 size-4 -translate-y-1/2 text-slate-400" />
             <Input
               value={searchTerm}
               onChange={(e) => onSearchChange(e.target.value)}
               placeholder="Tìm chiến dịch, UID, link bài, nhóm..."
-              className="pl-9 text-xs"
+              className="h-10 pl-10 text-sm text-slate-700 placeholder:text-slate-400 focus-visible:ring-1 focus-visible:ring-blue-500"
             />
           </div>
 
@@ -46,7 +46,7 @@ export default function HistoryFilterSection({
             <select
               value={campaignFilter}
               onChange={(e) => onCampaignChange(e.target.value)}
-              className="h-9 w-full rounded-md border border-slate-200 bg-white px-2.5 text-xs text-slate-700 outline-none focus:border-primary focus:ring-1 focus:ring-primary"
+              className="h-10 w-full rounded-md border border-slate-200 bg-white px-3 text-sm text-slate-700 outline-none focus:border-primary focus:ring-2 focus:ring-primary/20"
             >
               <option value="ALL">Chiến dịch: Tất cả</option>
               {campaignsList.map((c) => (
@@ -62,7 +62,7 @@ export default function HistoryFilterSection({
             <select
               value={seedingType}
               onChange={(e) => onSeedingTypeChange(e.target.value)}
-              className="h-9 w-full rounded-md border border-slate-200 bg-white px-2.5 text-xs text-slate-700 outline-none focus:border-primary focus:ring-1 focus:ring-primary"
+              className="h-10 w-full rounded-md border border-slate-200 bg-white px-3 text-sm text-slate-700 outline-none focus:border-primary focus:ring-2 focus:ring-primary/20"
             >
               <option value="ALL">Loại: Tất cả</option>
               <option value="POST">Đăng bài</option>
@@ -75,7 +75,7 @@ export default function HistoryFilterSection({
             <select
               value={statusFilter}
               onChange={(e) => onStatusChange(e.target.value)}
-              className="h-9 w-full rounded-md border border-slate-200 bg-white px-2.5 text-xs text-slate-700 outline-none focus:border-primary focus:ring-1 focus:ring-primary"
+              className="h-10 w-full rounded-md border border-slate-200 bg-white px-3 text-sm text-slate-700 outline-none focus:border-primary focus:ring-2 focus:ring-primary/20"
             >
               <option value="ALL">Trạng thái: Tất cả</option>
               <option value="SUCCESS">Thành công</option>
@@ -90,7 +90,7 @@ export default function HistoryFilterSection({
               variant="outline"
               size="sm"
               onClick={onReset}
-              className="w-full text-xs"
+              className="h-10 w-full text-sm"
             >
               <RotateCcw className="mr-1.5 size-3" /> Đặt lại
             </Button>
@@ -105,7 +105,7 @@ export default function HistoryFilterSection({
             <select
               value={timeRange}
               onChange={(e) => onTimeRangeChange(e.target.value)}
-              className="h-8 rounded-md border border-slate-200 bg-white px-2.5 text-xs text-slate-700 outline-none"
+              className="h-10 rounded-md border border-slate-200 bg-white px-3 text-sm text-slate-700 outline-none focus:border-primary focus:ring-2 focus:ring-primary/20"
             >
               <option value="all">Tất cả thời gian</option>
               <option value="today">Hôm nay</option>
@@ -122,14 +122,14 @@ export default function HistoryFilterSection({
                 type="date"
                 value={startDate}
                 onChange={(e) => onStartDateChange(e.target.value)}
-                className="h-8 w-36 text-xs"
+                className="h-10 w-40 text-sm"
               />
               <span className="text-xs text-slate-500">Đến:</span>
               <Input
                 type="date"
                 value={endDate}
                 onChange={(e) => onEndDateChange(e.target.value)}
-                className="h-8 w-36 text-xs"
+                className="h-10 w-40 text-sm"
               />
             </div>
           )}
