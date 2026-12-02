@@ -2463,7 +2463,7 @@ class CampaignManager:
 
                 job.status = "RUNNING"
                 if not job.started_at:
-                    job.started_at = datetime.now().isoformat(timespec="seconds")
+                    job.started_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
                 self._sync_run(job)
                 per_account = {uid: items for uid, items in slot_plans[slot_number - 1].items() if items}
                 worker_count = min(requested_threads, len(per_account))
@@ -2523,7 +2523,7 @@ class CampaignManager:
             job.status = "FAILED"
             job.log("ERROR", _friendly_automation_error(exc)["message"])
         finally:
-            job.finished_at = datetime.now().isoformat(timespec="seconds")
+            job.finished_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
             self._persist_final_results(job)
 
     def _run_account(self, job: CampaignJob, account: AccountItem, groups: list[dict[str, Any]]) -> None:
@@ -2847,7 +2847,7 @@ class CampaignManager:
                 result.get("result_url") if status == "PENDING_APPROVAL"
                 else result.get("result_url") or result.get("group_url") or _group_url(group)
             ),
-            "finished_at": datetime.now().isoformat(timespec="seconds"),
+            "finished_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         }
         with job.lock:
             job.results.append(item)

@@ -1,7 +1,7 @@
 """Campaign management and execution history endpoints for Module 7."""
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import json
 import math
 import re
@@ -40,6 +40,21 @@ def _is_post_permalink(url: str | None) -> bool:
     )
 
 
+def _append_utc_date_range(
+    where_clauses: list[str],
+    params: list[Any],
+    column: str,
+    start_date: str | None,
+    end_date: str | None,
+) -> None:
+    if start_date and start_date.strip():
+        where_clauses.append(f"{column} >= (CAST(? AS DATE)::timestamp AT TIME ZONE 'UTC')")
+        params.append(start_date.strip())
+    if end_date and end_date.strip():
+        where_clauses.append(f"{column} < ((CAST(? AS DATE) + INTERVAL '1 day') AT TIME ZONE 'UTC')")
+        params.append(end_date.strip())
+
+
 @router.get("/campaigns")
 async def list_campaigns(
     q: str | None = Query(None, description="Tìm theo tên chiến dịch"),
@@ -53,10 +68,17 @@ async def list_campaigns(
     """Lấy danh sách các chiến dịch đã lưu và thực thi."""
     where_clauses = ["1=1"]
     params: list[Any] = []
+    sub_params: list[Any] = []
 
     if owner:
         where_clauses.append("c.owner_key = ?")
         params.append(owner)
+        run_owner_clause = "WHERE owner_key = ?"
+        log_owner_clause = "WHERE owner_key = ?"
+        sub_params.extend([owner, owner])
+    else:
+        run_owner_clause = ""
+        log_owner_clause = ""
 
     if q and q.strip():
         where_clauses.append("LOWER(c.name) LIKE ?")
@@ -66,69 +88,56 @@ async def list_campaigns(
         where_clauses.append("c.action_type = ?")
         params.append(action_type.upper())
 
-    # Time filters
-    now = datetime.now()
+    now = datetime.now(timezone.utc)
     if time_filter == "today":
         today_str = now.strftime("%Y-%m-%d")
-        where_clauses.append("CAST(c.created_at AS DATE) = CAST(? AS DATE)")
-        params.append(today_str)
+        _append_utc_date_range(where_clauses, params, "c.created_at", today_str, today_str)
     elif time_filter == "7days":
         seven_days_ago = (now - timedelta(days=7)).strftime("%Y-%m-%d")
-        where_clauses.append("CAST(c.created_at AS DATE) >= CAST(? AS DATE)")
-        params.append(seven_days_ago)
+        _append_utc_date_range(where_clauses, params, "c.created_at", seven_days_ago, None)
     elif time_filter == "30days":
         thirty_days_ago = (now - timedelta(days=30)).strftime("%Y-%m-%d")
-        where_clauses.append("CAST(c.created_at AS DATE) >= CAST(? AS DATE)")
-        params.append(thirty_days_ago)
+        _append_utc_date_range(where_clauses, params, "c.created_at", thirty_days_ago, None)
     elif time_filter == "custom":
-        if from_date and from_date.strip():
-            where_clauses.append("CAST(c.created_at AS DATE) >= CAST(? AS DATE)")
-            params.append(from_date.strip())
-        if to_date and to_date.strip():
-            where_clauses.append("CAST(c.created_at AS DATE) <= CAST(? AS DATE)")
-            params.append(to_date.strip())
+        _append_utc_date_range(where_clauses, params, "c.created_at", from_date, to_date)
 
     where_sql = " AND ".join(where_clauses)
     query = f"""
-        SELECT * FROM (
-            SELECT 
-                c.campaign_id AS id,
-                c.name,
-                c.description,
-                c.action_type,
-                c.created_at,
-                (
-                    SELECT COALESCE(r2.started_at, r2.finished_at, r2.synced_at)
-                    FROM cloud_group_runs r2
-                    WHERE r2.campaign_id = c.campaign_id
-                    ORDER BY r2.run_number DESC
-                    LIMIT 1
-                ) AS last_run_at,
-                (
-                    SELECT r3.status 
-                    FROM cloud_group_runs r3
-                    WHERE r3.campaign_id = c.campaign_id
-                    ORDER BY r3.run_number DESC
-                    LIMIT 1
-                ) AS latest_status,
-                (
-                    SELECT COUNT(r5.run_id)
-                    FROM cloud_group_runs r5
-                    WHERE r5.campaign_id = c.campaign_id
-                ) AS total_runs,
-                (
-                    SELECT COUNT(DISTINCT l.account_uid)
-                    FROM cloud_group_logs l
-                    JOIN cloud_group_runs r6 ON r6.run_id = l.run_id
-                    WHERE r6.campaign_id = c.campaign_id
-                ) AS total_accounts_run
-            FROM cloud_group_campaigns c
-            WHERE {where_sql}
-        ) t
-        ORDER BY COALESCE(t.last_run_at, t.created_at) DESC
+        SELECT
+            c.campaign_id AS id,
+            c.name,
+            c.description,
+            c.action_type,
+            c.created_at,
+            COALESCE(lr.started_at, lr.finished_at, lr.synced_at) AS last_run_at,
+            lr.status AS latest_status,
+            COALESCE(rc.total_runs, 0) AS total_runs,
+            COALESCE(ac.total_accounts_run, 0) AS total_accounts_run
+        FROM group_spam_campaigns c
+        LEFT JOIN LATERAL (
+            SELECT r.started_at, r.finished_at, r.synced_at, r.status
+            FROM group_spam_runs r
+            WHERE r.campaign_id = c.campaign_id
+            ORDER BY r.run_number DESC
+            LIMIT 1
+        ) lr ON TRUE
+        LEFT JOIN (
+            SELECT campaign_id, COUNT(run_id) AS total_runs
+            FROM group_spam_runs
+            {run_owner_clause}
+            GROUP BY campaign_id
+        ) rc ON rc.campaign_id = c.campaign_id
+        LEFT JOIN (
+            SELECT campaign_id, COUNT(DISTINCT account_uid) AS total_accounts_run
+            FROM group_spam_logs
+            {log_owner_clause}
+            GROUP BY campaign_id
+        ) ac ON ac.campaign_id = c.campaign_id
+        WHERE {where_sql}
+        ORDER BY COALESCE(lr.started_at, lr.finished_at, lr.synced_at, c.created_at) DESC
     """
 
-    rows = db.fetch_all(query, tuple(params))
+    rows = db.fetch_all(query, tuple(sub_params + params))
 
     items = []
     for row in rows:
@@ -148,7 +157,7 @@ async def list_campaigns(
             "last_run_at": row["last_run_at"] or row["created_at"],
             "status": st,
             "total_accounts_run": row.get("total_accounts_run") or 0,
-            "total_runs": row["total_runs"] or 0,
+            "total_runs": row.get("total_runs") or 0,
         })
 
     return {"campaigns": items, "count": len(items)}
@@ -159,28 +168,29 @@ async def get_campaign_details(
     campaign_id: str,
     owner: str | None = Depends(scoped_owner),
 ):
-    """Lấy danh sách các tài khoản, nhóm và link bài viết của chiến dịch (khoảng 5 dòng cuộn, Copy UID)."""
-    campaign_where = "campaign_id = ?"
+    """Lấy danh sách các tài khoản, nhóm và link bài viết của chiến dịch."""
+    campaign_where = "c.campaign_id = ?"
     campaign_params: list[Any] = [campaign_id]
     if owner:
-        campaign_where += " AND owner_key = ?"
+        campaign_where += " AND c.owner_key = ?"
         campaign_params.append(owner)
     campaign = db.fetch_one(
         f"""
-        SELECT 
-            c.campaign_id AS id, 
-            c.name, 
-            c.description, 
+        SELECT
+            c.campaign_id AS id,
+            c.name,
+            c.description,
             c.action_type,
             c.created_at,
-            (
-                SELECT COALESCE(r.finished_at, r.started_at, r.synced_at)
-                FROM cloud_group_runs r
-                WHERE r.campaign_id = c.campaign_id
-                ORDER BY r.run_number DESC
-                LIMIT 1
-            ) AS last_run_at
-        FROM cloud_group_campaigns c 
+            COALESCE(lr.finished_at, lr.started_at, lr.synced_at) AS last_run_at
+        FROM group_spam_campaigns c
+        LEFT JOIN LATERAL (
+            SELECT r.finished_at, r.started_at, r.synced_at
+            FROM group_spam_runs r
+            WHERE r.campaign_id = c.campaign_id
+            ORDER BY r.run_number DESC
+            LIMIT 1
+        ) lr ON TRUE
         WHERE {campaign_where}
         """,
         tuple(campaign_params),
@@ -188,13 +198,13 @@ async def get_campaign_details(
     if not campaign:
         raise HTTPException(404, "Không tìm thấy chiến dịch")
 
-    tasks_where = ["r.campaign_id = ?"]
+    tasks_where = ["l.campaign_id = ?"]
     task_params: list[Any] = [campaign_id]
     if owner:
-        tasks_where.append("r.owner_key = ?")
+        tasks_where.append("l.owner_key = ?")
         task_params.append(owner)
     tasks_query = f"""
-        SELECT 
+        SELECT
             l.log_id AS id,
             l.account_uid,
             l.account_name,
@@ -206,10 +216,9 @@ async def get_campaign_details(
             l.result_message,
             l.finished_at,
             l.synced_at
-        FROM cloud_group_logs l
-        JOIN cloud_group_runs r ON l.run_id = r.run_id
+        FROM group_spam_logs l
         WHERE {' AND '.join(tasks_where)}
-        ORDER BY COALESCE(l.finished_at, l.synced_at) DESC
+        ORDER BY l.finished_at DESC
     """
     task_rows = db.fetch_all(tasks_query, tuple(task_params))
 
@@ -249,7 +258,7 @@ async def get_campaign_rerun_config(
         params.append(owner)
     campaign = db.fetch_one(
         f"SELECT campaign_id AS id, name, description, action_type "
-        f"FROM cloud_group_campaigns WHERE {where}",
+        f"FROM group_spam_campaigns WHERE {where}",
         tuple(params),
     )
     if not campaign:
@@ -257,7 +266,7 @@ async def get_campaign_rerun_config(
 
     run = db.fetch_one(
         "SELECT run_id AS id, config_json, run_number, synced_at AS created_at "
-        "FROM cloud_group_runs WHERE campaign_id = ? "
+        "FROM group_spam_runs WHERE campaign_id = ? "
         "ORDER BY run_number DESC LIMIT 1",
         (campaign_id,),
     )
@@ -292,7 +301,7 @@ async def delete_campaign(
         where += " AND owner_key = ?"
         params.append(owner)
     campaign = db.fetch_one(
-        f"SELECT campaign_id AS id, name FROM cloud_group_campaigns WHERE {where}",
+        f"SELECT campaign_id AS id, name FROM group_spam_campaigns WHERE {where}",
         tuple(params),
     )
     if not campaign:
@@ -304,7 +313,7 @@ async def delete_campaign(
         delete_where += " AND owner_key = ?"
         delete_params.append(owner)
     db.execute(
-        f"DELETE FROM cloud_group_campaigns WHERE {delete_where}",
+        f"DELETE FROM group_spam_campaigns WHERE {delete_where}",
         tuple(delete_params),
     )
     delete_campaign_media(campaign_id)
@@ -329,7 +338,6 @@ async def get_group_history_records(
     owner: str | None = Depends(scoped_owner),
 ):
     """Tra cứu lịch sử đăng bài và bình luận theo Chương 3 SRS."""
-    # Validate date range: Từ ngày không được lớn hơn Đến ngày
     if from_date and to_date and from_date.strip() > to_date.strip():
         raise HTTPException(400, "Thời gian 'Từ ngày' không được lớn hơn 'Đến ngày'")
 
@@ -337,22 +345,22 @@ async def get_group_history_records(
     params: list[Any] = []
 
     if owner:
-        where_clauses.append("r.owner_key = ?")
+        where_clauses.append("l.owner_key = ?")
         params.append(owner)
 
     if q and q.strip():
         term = f"%{q.strip().lower()}%"
         where_clauses.append(
-            "(LOWER(r.campaign_name) LIKE ? OR LOWER(l.account_uid) LIKE ? OR LOWER(COALESCE(l.result_url, '')) LIKE ? OR LOWER(COALESCE(l.group_name, '')) LIKE ?)"
+            "(LOWER(COALESCE(c.name, '')) LIKE ? OR LOWER(l.account_uid) LIKE ? OR LOWER(COALESCE(l.result_url, '')) LIKE ? OR LOWER(COALESCE(l.group_name, '')) LIKE ?)"
         )
         params.extend([term, term, term, term])
 
     if campaign_id and campaign_id.strip() and campaign_id.strip() != "ALL":
-        where_clauses.append("r.campaign_id = ?")
+        where_clauses.append("l.campaign_id = ?")
         params.append(campaign_id.strip())
 
     if action_type and action_type.upper() in {"POST", "COMMENT"}:
-        where_clauses.append("r.action_type = ?")
+        where_clauses.append("l.action_type = ?")
         params.append(action_type.upper())
 
     if status and status.upper() in {"SUCCESS", "FAILED"}:
@@ -361,24 +369,19 @@ async def get_group_history_records(
         else:
             where_clauses.append("l.status IN ('FAILED', 'CANCELLED')")
 
-    if from_date and from_date.strip():
-        where_clauses.append("CAST(COALESCE(l.finished_at, l.synced_at) AS DATE) >= CAST(? AS DATE)")
-        params.append(from_date.strip())
-
-    if to_date and to_date.strip():
-        where_clauses.append("CAST(COALESCE(l.finished_at, l.synced_at) AS DATE) <= CAST(? AS DATE)")
-        params.append(to_date.strip())
+    _append_utc_date_range(where_clauses, params, "l.finished_at", from_date, to_date)
 
     where_sql = " AND ".join(where_clauses)
+    has_q_filter = bool(q and q.strip())
+    stats_join = "JOIN group_spam_campaigns c ON c.campaign_id = l.campaign_id" if has_q_filter else ""
 
-    # 1. Thống kê theo đúng bộ lọc
     stats_query = f"""
-        SELECT 
+        SELECT
             COUNT(l.log_id) AS total_count,
             SUM(CASE WHEN l.status = 'SUCCESS' THEN 1 ELSE 0 END) AS success_count,
             SUM(CASE WHEN l.status IN ('FAILED', 'CANCELLED') THEN 1 ELSE 0 END) AS failed_count
-        FROM cloud_group_logs l
-        JOIN cloud_group_runs r ON l.run_id = r.run_id
+        FROM group_spam_logs l
+        {stats_join}
         WHERE {where_sql}
     """
     stats_row = db.fetch_one(stats_query, tuple(params)) or {}
@@ -401,29 +404,27 @@ async def get_group_history_records(
         "failed_rate": failed_rate,
     }
 
-    # 2. Danh sách chiến dịch để đổ vào dropdown filter
     campaign_filter = "1=1"
     campaign_filter_params: tuple[Any, ...] = ()
     if owner:
         campaign_filter += " AND owner_key = ?"
         campaign_filter_params = (owner,)
     campaigns_list = db.fetch_all(
-        f"SELECT campaign_id AS id, name FROM cloud_group_campaigns WHERE {campaign_filter} "
+        f"SELECT campaign_id AS id, name FROM group_spam_campaigns WHERE {campaign_filter} "
         "ORDER BY created_at DESC LIMIT 100",
         campaign_filter_params,
     )
 
-    # 3. Phân trang danh sách bản ghi lịch sử
     total_pages = max(1, math.ceil(total / page_size))
     offset = (page - 1) * page_size
 
     list_query = f"""
-        SELECT 
+        SELECT
             l.log_id AS id,
             l.run_id,
-            r.campaign_id,
-            r.campaign_name,
-            r.action_type,
+            l.campaign_id,
+            c.name AS campaign_name,
+            l.action_type,
             l.account_uid,
             l.account_name,
             l.group_key,
@@ -435,10 +436,10 @@ async def get_group_history_records(
             l.result_url,
             l.finished_at,
             l.synced_at
-        FROM cloud_group_logs l
-        JOIN cloud_group_runs r ON l.run_id = r.run_id
+        FROM group_spam_logs l
+        JOIN group_spam_campaigns c ON c.campaign_id = l.campaign_id
         WHERE {where_sql}
-        ORDER BY COALESCE(l.finished_at, l.synced_at) DESC
+        ORDER BY l.finished_at DESC
         LIMIT ? OFFSET ?
     """
     list_params = list(params)
@@ -497,13 +498,12 @@ async def open_history_result(
     where = ["l.log_id = ?"]
     params: list[Any] = [log_id]
     if owner:
-        where.append("r.owner_key = ?")
+        where.append("l.owner_key = ?")
         params.append(owner)
     record = db.fetch_one(
         f"""
         SELECT l.account_uid, l.result_url, l.group_url
-        FROM cloud_group_logs l
-        JOIN cloud_group_runs r ON r.run_id = l.run_id
+        FROM group_spam_logs l
         WHERE {' AND '.join(where)}
         """,
         tuple(params),

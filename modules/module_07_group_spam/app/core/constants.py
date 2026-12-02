@@ -124,9 +124,10 @@ BLOCK_TAGS: Set[str] = {"p", "div", "h1", "h2", "h3", "blockquote", "li", "br", 
 # =============================================================================
 # 6. DATABASE TABLES V2 (POSTGRESQL)
 # =============================================================================
-TABLE_CLOUD_GROUP_CAMPAIGNS = "cloud_group_campaigns"
-TABLE_CLOUD_GROUP_RUNS = "cloud_group_runs"
-TABLE_CLOUD_GROUP_LOGS = "cloud_group_logs"
+TABLE_GROUP_SPAM_CAMPAIGNS = "group_spam_campaigns"
+TABLE_GROUP_SPAM_RUNS = "group_spam_runs"
+TABLE_GROUP_SPAM_LOGS = "group_spam_logs"
+TABLE_GROUP_SPAM_ACCOUNT_GROUPS = "group_spam_account_groups"
 
 # =============================================================================
 # 7. DEFINE LOG 

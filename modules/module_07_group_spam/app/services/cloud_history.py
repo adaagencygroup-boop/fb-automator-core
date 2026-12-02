@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 import json
 import logging
 import threading
@@ -47,7 +47,7 @@ class CloudHistoryStore:
         try:
             with self._db().session() as cursor:
                 cursor.execute(
-                    "SELECT owner_key FROM cloud_group_campaigns WHERE campaign_id = %s",
+                    "SELECT owner_key FROM group_spam_campaigns WHERE campaign_id = %s FOR UPDATE",
                     (campaign_id,),
                 )
                 existing = cursor.fetchone()
@@ -56,33 +56,33 @@ class CloudHistoryStore:
 
                 cursor.execute(
                     """
-                    INSERT INTO cloud_group_campaigns
+                    INSERT INTO group_spam_campaigns
                         (campaign_id, owner_key, name, description, action_type)
                     VALUES (%s, %s, %s, %s, %s)
                     ON CONFLICT (campaign_id) DO UPDATE SET
                         name = EXCLUDED.name,
                         description = EXCLUDED.description,
                         action_type = EXCLUDED.action_type,
-                        updated_at = CURRENT_TIMESTAMP AT TIME ZONE 'UTC'
-                    WHERE cloud_group_campaigns.owner_key = EXCLUDED.owner_key
+                        updated_at = now()
+                    WHERE group_spam_campaigns.owner_key = EXCLUDED.owner_key
                     """,
                     (campaign_id, owner_key, campaign_name, description, action_type),
                 )
                 cursor.execute(
                     "SELECT COALESCE(MAX(run_number), 0) + 1 AS next_number "
-                    "FROM cloud_group_runs WHERE campaign_id = %s",
+                    "FROM group_spam_runs WHERE campaign_id = %s",
                     (campaign_id,),
                 )
                 row = cursor.fetchone()
                 run_number = int(row["next_number"] if row else 1)
                 cursor.execute(
                     """
-                    INSERT INTO cloud_group_runs
+                    INSERT INTO group_spam_runs
                         (run_id, campaign_id, run_number, owner_key, campaign_name,
                          action_type, config_json, status, total_planned,
                          total_success, total_failed, total_skipped, synced_at)
                     VALUES (%s, %s, %s, %s, %s, %s, %s::jsonb, 'FAILED',
-                            0, 0, 0, 0, CURRENT_TIMESTAMP AT TIME ZONE 'UTC')
+                            0, 0, 0, 0, now())
                     """,
                     (
                         run_id, campaign_id, run_number, owner_key, campaign_name,
@@ -91,7 +91,7 @@ class CloudHistoryStore:
                 )
             cloud_ready = True
         except Exception:
-            logger.warning("Cannot initialize Module 7 campaign in cloud", exc_info=True)
+            logger.warning("Cannot initialize Module 7 campaign in PostgreSQL", exc_info=True)
 
         metadata = {
             "run_id": run_id,
@@ -120,15 +120,15 @@ class CloudHistoryStore:
         try:
             row = self._db().fetch_one(
                 """
-                INSERT INTO cloud_group_campaigns
+                INSERT INTO group_spam_campaigns
                     (campaign_id, owner_key, name, description, action_type)
                 VALUES (?, ?, ?, ?, ?)
                 ON CONFLICT (campaign_id) DO UPDATE SET
                     name = EXCLUDED.name,
                     description = EXCLUDED.description,
                     action_type = EXCLUDED.action_type,
-                    updated_at = CURRENT_TIMESTAMP AT TIME ZONE 'UTC'
-                WHERE cloud_group_campaigns.owner_key = EXCLUDED.owner_key
+                    updated_at = now()
+                WHERE group_spam_campaigns.owner_key = EXCLUDED.owner_key
                 RETURNING campaign_id
                 """,
                 (
@@ -139,20 +139,19 @@ class CloudHistoryStore:
             )
             return bool(row)
         except Exception:
-            logger.warning("Cannot write Module 7 campaign metadata to cloud", exc_info=True)
+            logger.warning("Cannot write Module 7 campaign metadata to PostgreSQL", exc_info=True)
             return False
 
     def _upsert_cloud_run(self, metadata: dict[str, Any]) -> bool:
         try:
             self._db().execute(
                 """
-                INSERT INTO cloud_group_runs
+                INSERT INTO group_spam_runs
                     (run_id, campaign_id, run_number, owner_key, campaign_name,
                      action_type, config_json, status, total_planned,
                      total_success, total_failed, total_skipped, started_at,
                      finished_at, synced_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?, ?, ?, ?, ?, ?,
-                        CURRENT_TIMESTAMP AT TIME ZONE 'UTC')
+                VALUES (?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?, ?, ?, ?, ?, ?, now())
                 ON CONFLICT (run_id) DO UPDATE SET
                     campaign_name = EXCLUDED.campaign_name,
                     action_type = EXCLUDED.action_type,
@@ -164,7 +163,7 @@ class CloudHistoryStore:
                     total_skipped = EXCLUDED.total_skipped,
                     started_at = EXCLUDED.started_at,
                     finished_at = EXCLUDED.finished_at,
-                    synced_at = CURRENT_TIMESTAMP AT TIME ZONE 'UTC'
+                    synced_at = now()
                 """,
                 (
                     metadata["run_id"], metadata["campaign_id"],
@@ -181,7 +180,39 @@ class CloudHistoryStore:
                 self._cloud_ready.add(metadata["run_id"])
             return True
         except Exception:
-            logger.warning("Cannot write Module 7 run summary to cloud", exc_info=True)
+            logger.warning("Cannot write Module 7 run summary to PostgreSQL", exc_info=True)
+            return False
+
+    def _update_cloud_run_counters(self, metadata: dict[str, Any]) -> bool:
+        """Update run counters and status without rewriting config_json (keeps HOT updates)."""
+        try:
+            self._db().execute(
+                """
+                UPDATE group_spam_runs
+                SET status = ?,
+                    total_planned = ?,
+                    total_success = ?,
+                    total_failed = ?,
+                    total_skipped = ?,
+                    started_at = ?,
+                    finished_at = ?,
+                    synced_at = now()
+                WHERE run_id = ?
+                """,
+                (
+                    "COMPLETED" if str(metadata.get("status") or "").upper() == "COMPLETED" else "FAILED",
+                    metadata["total_planned"],
+                    metadata["total_success"],
+                    metadata["total_failed"],
+                    metadata["total_skipped"],
+                    metadata["started_at"],
+                    metadata["finished_at"],
+                    metadata["run_id"],
+                ),
+            )
+            return True
+        except Exception:
+            logger.warning("Cannot update Module 7 run counters in PostgreSQL", exc_info=True)
             return False
 
     def _ensure_cloud_run(self, metadata: dict[str, Any]) -> bool:
@@ -222,7 +253,10 @@ class CloudHistoryStore:
 
         if metadata:
             if cloud_ready:
-                self._upsert_cloud_run(metadata)
+                if config is not None:
+                    self._upsert_cloud_run(metadata)
+                else:
+                    self._update_cloud_run_counters(metadata)
             else:
                 self._ensure_cloud_run(metadata)
 
@@ -237,13 +271,12 @@ class CloudHistoryStore:
         try:
             self._db().execute(
                 """
-                INSERT INTO cloud_group_logs
-                    (log_id, run_id, owner_key, action_type, account_uid,
+                INSERT INTO group_spam_logs
+                    (log_id, run_id, campaign_id, owner_key, action_type, account_uid,
                      account_name, group_key, group_name, group_url, content,
                      status, result_message, error_code, error_detail,
                      result_url, finished_at, synced_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                        CURRENT_TIMESTAMP AT TIME ZONE 'UTC')
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, now())
                 ON CONFLICT (log_id) DO UPDATE SET
                     status = EXCLUDED.status,
                     result_message = EXCLUDED.result_message,
@@ -251,20 +284,20 @@ class CloudHistoryStore:
                     error_detail = EXCLUDED.error_detail,
                     result_url = EXCLUDED.result_url,
                     finished_at = EXCLUDED.finished_at,
-                    synced_at = CURRENT_TIMESTAMP AT TIME ZONE 'UTC'
+                    synced_at = now()
                 """,
                 (
-                    item["id"], run_id, metadata["owner_key"], metadata["action_type"],
-                    item["account_uid"], item.get("account_name"), item["group_key"],
-                    item.get("group_name"), item["group_url"], item.get("content"),
-                    item["status"], item.get("message"), item.get("error_code"),
-                    item.get("error_detail"), item.get("result_url"),
-                    item.get("finished_at") or datetime.now().isoformat(timespec="seconds"),
+                    item["id"], run_id, metadata["campaign_id"], metadata["owner_key"],
+                    metadata["action_type"], item["account_uid"], item.get("account_name"),
+                    item["group_key"], item.get("group_name"), item["group_url"],
+                    item.get("content"), item["status"], item.get("message"),
+                    item.get("error_code"), item.get("error_detail"), item.get("result_url"),
+                    item.get("finished_at") or datetime.now(timezone.utc).isoformat(timespec="seconds"),
                 ),
             )
             return True
         except Exception:
-            logger.warning("Cannot write Module 7 task outcome to cloud", exc_info=True)
+            logger.warning("Cannot write Module 7 task outcome to PostgreSQL", exc_info=True)
             return False
 
     def record_group_membership(
@@ -283,28 +316,29 @@ class CloudHistoryStore:
         normalized_status = str(status or "").strip().upper()
         if normalized_status not in {"JOINED", "PENDING_APPROVAL"}:
             return
-        requested_at = datetime.now().isoformat(timespec="seconds") if normalized_status == "PENDING_APPROVAL" else None
-        joined_at = datetime.now().isoformat(timespec="seconds") if normalized_status == "JOINED" else None
+        now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        requested_at = now_iso if normalized_status == "PENDING_APPROVAL" else None
+        joined_at = now_iso if normalized_status == "JOINED" else None
         try:
             self._db().execute(
                 """
-                INSERT INTO module7_account_groups
+                INSERT INTO group_spam_account_groups
                     (owner_key, account_uid, group_key, group_name, group_url,
                      status, search_keyword, campaign_id, requested_at, joined_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP AT TIME ZONE 'UTC')
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, now())
                 ON CONFLICT (owner_key, account_uid, group_key) DO UPDATE SET
-                    group_name = COALESCE(EXCLUDED.group_name, module7_account_groups.group_name),
+                    group_name = COALESCE(EXCLUDED.group_name, group_spam_account_groups.group_name),
                     group_url = EXCLUDED.group_url,
                     status = CASE
-                        WHEN module7_account_groups.status = 'JOINED'
+                        WHEN group_spam_account_groups.status = 'JOINED'
                          AND EXCLUDED.status = 'PENDING_APPROVAL' THEN 'JOINED'
                         ELSE EXCLUDED.status
                     END,
-                    search_keyword = COALESCE(EXCLUDED.search_keyword, module7_account_groups.search_keyword),
-                    campaign_id = COALESCE(EXCLUDED.campaign_id, module7_account_groups.campaign_id),
-                    requested_at = COALESCE(EXCLUDED.requested_at, module7_account_groups.requested_at),
-                    joined_at = COALESCE(EXCLUDED.joined_at, module7_account_groups.joined_at),
-                    updated_at = CURRENT_TIMESTAMP AT TIME ZONE 'UTC'
+                    search_keyword = COALESCE(EXCLUDED.search_keyword, group_spam_account_groups.search_keyword),
+                    campaign_id = COALESCE(EXCLUDED.campaign_id, group_spam_account_groups.campaign_id),
+                    requested_at = COALESCE(EXCLUDED.requested_at, group_spam_account_groups.requested_at),
+                    joined_at = COALESCE(EXCLUDED.joined_at, group_spam_account_groups.joined_at),
+                    updated_at = now()
                 """,
                 (
                     owner or "", account_uid, group_key, group_name, group_url,
@@ -312,7 +346,7 @@ class CloudHistoryStore:
                 ),
             )
         except Exception:
-            logger.warning("Cannot write Module 7 group membership to cloud", exc_info=True)
+            logger.warning("Cannot write Module 7 group membership to PostgreSQL", exc_info=True)
 
 
 cloud_history = CloudHistoryStore()

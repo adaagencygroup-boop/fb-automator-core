@@ -6,7 +6,7 @@ Kế thừa & chuẩn hóa nghiệp vụ từ FaceBook_Post_Group.py:
    - Tách query parameters '?' (line.split('?')[0])
    - Khử trùng lặp (dedup)
    - Lọc bỏ link hỏng/rác
-   - Kiểm tra nhóm đã đăng trong lịch sử cloud (cloud_group_logs)
+   - Kiểm tra nhóm đã đăng trong lịch sử PostgreSQL (group_spam_logs)
 2. Tìm kiếm nhóm theo từ khóa (Keyword Group Search)
    - Tương thích cơ chế quét URL: https://www.facebook.com/search/groups/?q={search_term}
 3. Cung cấp file mẫu link nhóm (Template)
@@ -148,7 +148,7 @@ def get_posted_group_keys(owner: str | None = None) -> Set[str]:
 
         rows = db.fetch_all(
             """SELECT DISTINCT log.group_key, log.group_url
-               FROM cloud_group_logs log
+               FROM group_spam_logs log
                WHERE log.owner_key = ?
                  AND log.status IN ('SUCCESS', 'PENDING_APPROVAL')""",
             (owner or "",),
@@ -641,7 +641,7 @@ def is_group_relevant(keyword: str, name: str, url: str = "") -> bool:
 
 def get_posted_group_records(owner: str | None = None) -> List[Dict[str, Any]]:
     """
-    Lấy danh sách chi tiết các nhóm Facebook đã từng chạy thành công từ cloud_group_logs.
+    Lấy danh sách chi tiết các nhóm Facebook đã từng chạy thành công từ group_spam_logs.
     """
     records: List[Dict[str, Any]] = []
     try:
@@ -652,7 +652,7 @@ def get_posted_group_records(owner: str | None = None) -> List[Dict[str, Any]]:
                    SELECT DISTINCT ON (log.group_key)
                         log.group_key, log.group_url, log.group_name,
                         log.status, log.finished_at
-                    FROM cloud_group_logs log
+                    FROM group_spam_logs log
                     WHERE log.owner_key = ?
                       AND log.status IN ('SUCCESS', 'PENDING_APPROVAL')
                     ORDER BY log.group_key, log.finished_at DESC
