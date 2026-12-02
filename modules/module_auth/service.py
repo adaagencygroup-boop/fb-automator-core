@@ -1,4 +1,5 @@
 """Luồng user/admin giống vps-license-server: pending -> duyệt hạn -> login + HWID -> thu hồi phiên."""
+import hmac
 import logging
 import math
 import os
@@ -107,7 +108,14 @@ def admin_username() -> str:
 
 
 def admin_password() -> str:
-    return os.environ.get("ADMIN_PASSWORD", "Admin@123456")
+    return os.environ.get("ADMIN_PASSWORD", "")
+
+
+def is_env_admin(username: str, password: str) -> bool:
+    expected = admin_password()
+    if not expected or username != admin_username():
+        return False
+    return hmac.compare_digest((password or "").encode(), expected.encode())
 
 
 def _row(username: str):
@@ -653,7 +661,7 @@ def login_user(username, password, hwid, request: Optional[Request], remember_me
     if not user:
         raise HTTPException(401, "ACCOUNT_NOT_FOUND")
     if user.get("role") in ("admin", "ADMIN"):
-        if not verify_password(password, user.get("password_hash")) and not (username == admin_username() and password == admin_password()):
+        if not verify_password(password, user.get("password_hash")) and not is_env_admin(username, password):
             raise HTTPException(401, "INVALID_PASSWORD")
         if user.get("status") in LOCKED_STATUSES:
             raise HTTPException(403, f"ACCOUNT_{str(user.get('status')).upper()}")
@@ -678,6 +686,8 @@ def ensure_admin():
             user["status"] = "approved"
         db.execute("UPDATE users SET role = 'user' WHERE role = 'superadmin' AND username <> ?", (name,))
         return user
+    if not password:
+        raise RuntimeError("Thiếu ADMIN_PASSWORD, không tạo được tài khoản admin")
     db.execute(
         """INSERT INTO users (username, password_hash, contact_info, role, status, created_at)
            VALUES (?, ?, 'root@fbtool.internal', 'admin', 'approved', ?)""",
@@ -687,7 +697,7 @@ def ensure_admin():
 
 
 def admin_login(username, password, request: Optional[Request], remember_me: bool = True):
-    if username == admin_username() and password == admin_password():
+    if is_env_admin(username, password):
         user = ensure_admin()
         access, refresh, ip_address, device, browser, os_name = issue_browser_tokens(
             user, request, remember_me, revoke_others=False

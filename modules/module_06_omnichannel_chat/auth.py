@@ -9,8 +9,16 @@ from sqlalchemy.orm import Session
 from modules.module_06_omnichannel_chat.database import get_db
 from modules.module_06_omnichannel_chat.models import SystemUser
 
-SECRET_KEY = os.environ.get("JWT_SECRET") or os.environ.get("SECRET_KEY") or os.environ.get("JWT_SECRET_KEY", "super-secret-omni-key-change-in-prod")
 ALGORITHM = "HS256"
+
+
+def _secret_key() -> str:
+    # Thiếu cấu hình thì từ chối, không ký/kiểm token bằng một khóa mặc định ai cũng biết.
+    key = os.environ.get("JWT_SECRET") or os.environ.get("SECRET_KEY") or os.environ.get("JWT_SECRET_KEY")
+    if not key:
+        raise RuntimeError("Thiếu JWT_SECRET")
+    return key
+
 ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 24 * 7  # 7 days
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="api/auth/login")
@@ -32,7 +40,7 @@ def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -
     else:
         expire = datetime.utcnow() + timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
     to_encode.update({"exp": expire})
-    return jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
+    return jwt.encode(to_encode, _secret_key(), algorithm=ALGORITHM)
 
 def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(get_db)) -> SystemUser:
     credentials_exception = HTTPException(
@@ -41,7 +49,7 @@ def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(
         headers={"WWW-Authenticate": "Bearer"},
     )
     try:
-        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
+        payload = jwt.decode(token, _secret_key(), algorithms=[ALGORITHM])
         user_id = payload.get("sub")
         if user_id is None:
             raise credentials_exception
@@ -76,7 +84,7 @@ def get_current_user_optional(token: Optional[str] = Depends(oauth2_scheme_optio
     if not token:
         return None
     try:
-        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
+        payload = jwt.decode(token, _secret_key(), algorithms=[ALGORITHM])
         user_id = payload.get("sub")
         if user_id is None:
             return None

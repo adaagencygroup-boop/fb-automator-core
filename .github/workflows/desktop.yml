@@ -76,6 +76,10 @@ jobs:
           if ($env:DESKTOP_ENV_FILE -notmatch 'DATABASE_URL\s*=\s*.*postgresql') {
             throw "DESKTOP_ENV_FILE Phải Có DATABASE_URL=postgresql://..."
           }
+          # Engine không còn khóa ký token mặc định: thiếu thì dừng build, không ra bản không đăng nhập được.
+          if ($env:DESKTOP_ENV_FILE -notmatch '(?m)^\s*(JWT_SECRET|SECRET_KEY)\s*=\s*\S') {
+            throw "DESKTOP_ENV_FILE Phải Có JWT_SECRET=..."
+          }
           [System.IO.File]::WriteAllText(
             (Join-Path $pwd ".env"),
             $env:DESKTOP_ENV_FILE.Trim() + "`n",
