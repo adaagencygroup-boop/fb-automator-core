@@ -25,8 +25,8 @@ def initialize(database_url=None, run_migrations=True):
         # Tăng pool_size và timeout để tránh TimeoutError khi chạy đồng thời nhiều module và tác vụ nền
         kwargs = {
             "pool_pre_ping": True,
-            "pool_size": 10,
-            "max_overflow": 10,
+            "pool_size": int(os.getenv("DB_SQLA_POOL_SIZE", "10")),
+            "max_overflow": int(os.getenv("DB_SQLA_MAX_OVERFLOW", "10")),
             "pool_timeout": 30,
             "pool_recycle": 1800,
         }
