@@ -161,31 +161,101 @@ def is_logged_in_to_newsfeed(driver) -> bool:
         return False
 
 
+# Sau khi gửi mật khẩu / OTP: chờ Facebook trả lời tối đa bấy nhiêu giây (không gõ + gửi lại trong lúc chờ)
+LOGIN_RESULT_WAIT = 30.0
+# Facebook báo sai mật khẩu → dừng ngay, gõ lại nhiều lần dễ bị khoá nick
+_WRONG_PASSWORD_HINTS = (
+    "mật khẩu bạn đã nhập không chính xác", "mật khẩu bạn nhập không chính xác", "mật khẩu không chính xác",
+    "mật khẩu bạn nhập không đúng", "sai mật khẩu",
+    "password that you've entered is incorrect", "password you entered is incorrect", "incorrect password",
+    "wrong password",
+)
+
+
+def _wrong_password_shown(driver) -> bool:
+    try:
+        text = (driver.execute_script("return document.body ? document.body.innerText : '';") or "").lower()
+    except Exception:
+        return False
+    text = text.replace("\u2019", "'")
+    return any(h in text for h in _WRONG_PASSWORD_HINTS)
+
+
+def _wait_newsfeed(driver, seconds: float) -> bool:
+    """Chờ tối đa `seconds` cho tới khi vào được Newsfeed (lần đăng nhập vừa gửi có thể xử lý chậm)."""
+    end = time.monotonic() + seconds
+    while True:
+        if is_logged_in_to_newsfeed(driver):
+            return True
+        if time.monotonic() >= end:
+            return False
+        time.sleep(1.0)
+
+
+def _visible(driver, xpath: str):
+    for el in driver.find_elements(By.XPATH, xpath):
+        try:
+            if el.is_displayed():
+                return el
+        except Exception:
+            continue
+    return None
+
+
+def _fill_login_form(driver, uid: str, password: str, human: HumanInteraction, log: Any) -> None:
+    """Điền form đăng nhập CHỈ MỘT lần theo đúng những ô đang hiện: có ô UID → UID + mật khẩu; chỉ có ô mật khẩu
+    (Facebook nhớ sẵn nick) → chỉ mật khẩu. Bấm Đăng nhập (không thấy nút thì Enter)."""
+    email_xp = "//input[@id='email' or @name='email']"
+    pass_xp = "//input[@id='pass' or @name='pass' or @type='password']"
+    WebDriverWait(driver, 12).until(lambda d: _visible(d, pass_xp) is not None)
+
+    email_inp = _visible(driver, email_xp)
+    if email_inp is not None:
+        log(f"Đang điền UID ({uid}) và Mật khẩu Facebook...")
+        email_inp.clear()
+        human.human_type(email_inp, uid, mistake_rate=0.0)
+        time.sleep(0.4)
+    else:
+        log("Form chỉ có ô mật khẩu (Facebook nhớ sẵn nick) — chỉ điền Mật khẩu...")
+
+    pass_inp = _visible(driver, pass_xp)
+    if pass_inp is None:
+        raise RuntimeError("Mất ô mật khẩu sau khi điền UID")
+    pass_inp.clear()
+    human.human_type(pass_inp, password, mistake_rate=0.0)
+    time.sleep(0.4)
+
+    login_btn = _visible(
+        driver,
+        "//button[@name='login' or @id='loginbutton' or @type='submit'] | //input[@type='submit'] | "
+        "//div[@role='button' and (.//span[text()='Đăng nhập' or text()='Log in' or text()='Log In'])]",
+    )
+    if login_btn is not None:
+        human.click(login_btn)
+    else:
+        pass_inp.send_keys(Keys.ENTER)
+
+
 def _do_standard_login(driver, uid: str, password: str, two_fa_secret: str, human: HumanInteraction, log: Any) -> bool:
     """Thực hiện đăng nhập chuẩn bằng ô UID + Password + 2FA."""
     if not password:
         raise PostAccountDead(f"Tài khoản {uid} chưa đăng nhập và không có mật khẩu trong hệ thống.")
 
-    log(f"Đang điền UID ({uid}) và Mật khẩu Facebook...")
+    # Lần đăng nhập trước có thể vừa xong chậm → đã vào Newsfeed, không điền lại form
+    if is_logged_in_to_newsfeed(driver):
+        return True
+
     try:
-        email_inp = WebDriverWait(driver, 10).until(
-            EC.presence_of_element_located((By.XPATH, "//input[@id='email' or @name='email']"))
-        )
-        email_inp.clear()
-        human.human_type(email_inp, uid, mistake_rate=0.0)
-        time.sleep(0.5)
-
-        pass_inp = WebDriverWait(driver, 10).until(
-            EC.presence_of_element_located((By.XPATH, "//input[@id='pass' or @name='pass']"))
-        )
-        pass_inp.clear()
-        human.human_type(pass_inp, password, mistake_rate=0.0)
-        time.sleep(0.5)
-
-        login_btn = driver.find_element(
-            By.XPATH, "//button[@name='login' or @id='loginbutton'] | //input[@type='submit']"
-        )
-        human.click(login_btn)
+        # Trang đổi giữa lúc điền (phần tử cũ / chưa tương tác được) → thử lại 1 lần, mỗi lần điền ĐỦ form từ đầu
+        for attempt in (1, 2):
+            try:
+                _fill_login_form(driver, uid, password, human, log)
+                break
+            except (StaleElementReferenceException, NoSuchElementException, TimeoutException) as fe:
+                if attempt == 2 or is_logged_in_to_newsfeed(driver):
+                    raise
+                log(f"Form đăng nhập chưa ổn định ({type(fe).__name__}) — thử điền lại...")
+                time.sleep(1.5)
         time.sleep(5)
 
         # Kiểm tra 2FA
@@ -220,7 +290,7 @@ def _do_standard_login(driver, uid: str, password: str, two_fa_secret: str, huma
     except PostAccountDead:
         raise
     except Exception as e:
-        log(f"Lỗi thao tác form đăng nhập: {e}")
+        log(f"Lỗi thao tác form đăng nhập ({type(e).__name__}): {(str(e) or '').splitlines()[0] if str(e) else 'không có chi tiết'}")
         return False
 
 
@@ -324,9 +394,12 @@ def handle_saved_account_screen(
     except Exception:
         driver.execute_script("arguments[0].click();", continue_btn)
 
-    # Chờ phản ứng từ Facebook (trong tối đa 15 giây)
-    start_t = time.monotonic()
-    while time.monotonic() - start_t < 15:
+    # Chờ phản ứng từ Facebook. Mật khẩu / OTP chỉ gửi MỘT lần rồi chờ kết quả (trước đây hết 15s tính từ lúc bấm
+    # Tiếp tục — gồm cả thời gian gõ — nên gõ + gửi lại mật khẩu và chạy sang cách khác khi lần đầu còn đang xử lý).
+    deadline = time.monotonic() + 15
+    pw_sent_at = None
+    otp_sent_at = None
+    while time.monotonic() < deadline:
         time.sleep(1.2)
         curr = (driver.current_url or "").lower()
 
@@ -342,6 +415,11 @@ def handle_saved_account_screen(
         # 3. Nếu Facebook yêu cầu nhập mật khẩu
         pass_inputs = driver.find_elements(By.XPATH, "//input[@type='password' or @id='pass' or @name='pass']")
         visible_pass = [p for p in pass_inputs if p.is_displayed()]
+        if pw_sent_at is not None and _wrong_password_shown(driver):
+            log("Facebook báo sai mật khẩu — dừng, không thử lại để tránh bị khoá nick. Kiểm tra mật khẩu ở Quản lý tài khoản.")
+            return False
+        if visible_pass and pw_sent_at is not None:
+            continue  # đã gửi mật khẩu: đang chờ Facebook trả lời, không gõ lại
         if visible_pass:
             log("Facebook yêu cầu nhập mật khẩu để tiếp tục...")
             if not password:
@@ -360,7 +438,9 @@ def handle_saved_account_screen(
                 human.click(v_btn[0])
             else:
                 p_box.send_keys(Keys.ENTER)
-            time.sleep(4)
+            pw_sent_at = time.monotonic()
+            deadline = max(deadline, pw_sent_at + LOGIN_RESULT_WAIT)
+            time.sleep(2)
             continue
 
         # 4. Nếu Facebook yêu cầu 2FA
@@ -369,7 +449,8 @@ def handle_saved_account_screen(
             "//input[@id='approvals_code' or @name='approvals_code' or contains(@name, 'code') or @type='tel']"
         )
         visible_2fa = [i for i in two_fa_inputs if i.is_displayed()]
-        if "two_step_verification" in curr or visible_2fa:
+        otp_fresh = otp_sent_at is None or time.monotonic() - otp_sent_at > 25  # mã OTP đổi mỗi 30s
+        if ("two_step_verification" in curr or visible_2fa) and otp_fresh:
             log("Facebook yêu cầu mã xác thực 2 bước (2FA)...")
             if not two_fa_secret:
                 raise PostAccountDead("Tài khoản yêu cầu 2FA nhưng chưa cấu hình Secret Key 2FA.")
@@ -390,7 +471,9 @@ def handle_saved_account_screen(
                 human.click(v_sub[0])
             else:
                 field.send_keys(Keys.ENTER)
-            time.sleep(5)
+            otp_sent_at = time.monotonic()
+            deadline = max(deadline, otp_sent_at + LOGIN_RESULT_WAIT)
+            time.sleep(3)
             continue
 
     if is_saved_account_screen(driver):
@@ -448,6 +531,10 @@ def ensure_facebook_login(
             log_cb=log_cb
         )
         if ok and is_logged_in_to_newsfeed(driver):
+            return True
+        # Đăng nhập một chạm có thể vừa xong chậm — chờ thêm trước khi đổi cách (đổi cách = điều hướng chen ngang)
+        if _wait_newsfeed(driver, 6.0):
+            log("✓ Đăng nhập thành công (Facebook xử lý chậm).")
             return True
 
     # 3. Bước nạp Cookie nếu có
@@ -4304,7 +4391,12 @@ def extract_status_post_url(
     # Đánh dấu card khớp + nút Share (không click timestamp)
     find_card_js = r"""
         const hint = (arguments[0] || "").toLowerCase();
-        const maxCards = 3;
+        // Chuẩn hoá để so khớp: NFC + chỉ giữ chữ / số → bỏ emoji (Facebook vẽ bằng ảnh, innerText không có), dấu câu,
+        // ngoặc kép cong / thẳng, dấu "..." / "…", khoảng trắng lạ, ký tự vô hình
+        const norm = (s) => ((s || "") + "").normalize("NFC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+        const hintN = norm(arguments[0]);
+        const hintSlice = hintN.slice(0, 36);
+        const maxCards = 5;
         try { if ((window.scrollY || 0) > 0) window.scrollTo(0, 0); } catch (e) {}
         document.querySelectorAll("[data-ada-share-card],[data-ada-share-btn]").forEach(el => {
             el.removeAttribute("data-ada-share-card");
@@ -4357,6 +4449,9 @@ def extract_status_post_url(
                     || body.includes(hint.slice(0, Math.min(40, hint.length)))
                     || msgText.includes(hint.slice(0, Math.min(40, hint.length)))) {
                     matched = card; matchVia = "content_hint"; break;
+                }
+                if (hintSlice.length >= 10 && (norm(body).includes(hintSlice) || norm(msgText).includes(hintSlice))) {
+                    matched = card; matchVia = "content_norm"; break;
                 }
             }
         }
@@ -4654,28 +4749,46 @@ def extract_status_post_url(
 
         # ── 1. Tìm card khớp (≤10s, scrollY=0) ──
         _log("Extract(share): tìm card khớp trên feed hiện tại (scrollY=0, không /me)...")
-        matched_info = None
-        deadline = time.time() + 10.0
-        poll_n = 0
-        while time.time() < deadline:
-            poll_n += 1
+
+        def _scan_cards(seconds: float, label: str):
+            found = None
+            end = time.time() + seconds
+            n = 0
+            while time.time() < end:
+                n += 1
+                try:
+                    driver.execute_script("if ((window.scrollY||0)>0) window.scrollTo(0,0);")
+                    info = driver.execute_script(find_card_js, snippet)
+                except Exception as e:
+                    _log(f"Extract(share): scan card lỗi: {e}")
+                    info = None
+                if isinstance(info, dict):
+                    _log(
+                        f"Extract(share) {label}poll{n}: scrollY={info.get('scrollY')} "
+                        f"cards={info.get('cards')} matched={info.get('matched')} "
+                        f"via={info.get('matchVia')} hasShareBtn={info.get('hasShareBtn')} "
+                        f"preview={info.get('preview')!r}"
+                    )
+                    if int(info.get("matched") or 0) == 1:
+                        found = info
+                        break
+                time.sleep(max(0.5, float(poll_interval)))
+            return found
+
+        matched_info = _scan_cards(10.0, "")
+        if not matched_info and snippet:
+            # Facebook đôi khi chưa đưa bài mới lên feed (hoặc dựng lại feed làm mất bài): tải lại trang chủ 1 lần
+            _log("Extract(share): chưa thấy bài mới trên feed — tải lại trang chủ rồi tìm lại...")
             try:
-                driver.execute_script("if ((window.scrollY||0)>0) window.scrollTo(0,0);")
-                info = driver.execute_script(find_card_js, snippet)
+                driver.get("https://www.facebook.com/")
+                time.sleep(3.0)
+                try:
+                    _status_dismiss_notifications_dialog(driver, log_cb=_log)
+                except Exception:
+                    pass
             except Exception as e:
-                _log(f"Extract(share): scan card lỗi: {e}")
-                info = None
-            if isinstance(info, dict):
-                _log(
-                    f"Extract(share) poll{poll_n}: scrollY={info.get('scrollY')} "
-                    f"cards={info.get('cards')} matched={info.get('matched')} "
-                    f"via={info.get('matchVia')} hasShareBtn={info.get('hasShareBtn')} "
-                    f"preview={info.get('preview')!r}"
-                )
-                if int(info.get("matched") or 0) == 1:
-                    matched_info = info
-                    break
-            time.sleep(max(0.5, float(poll_interval)))
+                _log(f"Extract(share): tải lại trang chủ lỗi: {e}")
+            matched_info = _scan_cards(10.0, "reload-")
 
         if not matched_info:
             _log("Extract(share): không khớp card — Tier5, không thử timestamp/Embed/me.")
