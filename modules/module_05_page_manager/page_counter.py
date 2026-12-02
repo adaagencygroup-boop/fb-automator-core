@@ -236,17 +236,20 @@ def remember_avatar(owner, uid, page_key, avatar_url) -> None:
     if not key or not valid_page_avatar(url):
         return
     scope = _scope(owner, uid)
-    db.execute(
-        """
-        CREATE TABLE IF NOT EXISTS ai_page_avatars (
-            owner_username VARCHAR(100) NOT NULL,
-            page_key VARCHAR(200) NOT NULL,
-            avatar_url TEXT NOT NULL,
-            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            PRIMARY KEY (owner_username, page_key)
+    from config.constants import RUN_SCHEMA_MIGRATIONS
+    if RUN_SCHEMA_MIGRATIONS:
+        # Bản desktop không có quyền tạo bảng; server đã tạo sẵn lúc deploy.
+        db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS ai_page_avatars (
+                owner_username VARCHAR(100) NOT NULL,
+                page_key VARCHAR(200) NOT NULL,
+                avatar_url TEXT NOT NULL,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (owner_username, page_key)
+            )
+            """
         )
-        """
-    )
     db.execute(
         """
         INSERT INTO ai_page_avatars (owner_username, page_key, avatar_url, updated_at)

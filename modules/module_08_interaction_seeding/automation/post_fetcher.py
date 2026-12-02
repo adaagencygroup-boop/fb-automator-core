@@ -1145,8 +1145,11 @@ def init_post_fetch_schema() -> None:
 
         if engine is None:
             raise RuntimeError("Engine tài khoản chưa sẵn sàng")
-        SeedingPostFetchJob.__table__.create(bind=engine, checkfirst=True)
-        SeedingTemplate.__table__.create(bind=engine, checkfirst=True)
+        from config.constants import RUN_SCHEMA_MIGRATIONS
+        if RUN_SCHEMA_MIGRATIONS:
+            # Bản desktop không có quyền tạo bảng; server đã tạo sẵn lúc deploy.
+            SeedingPostFetchJob.__table__.create(bind=engine, checkfirst=True)
+            SeedingTemplate.__table__.create(bind=engine, checkfirst=True)
         with engine.begin() as conn:
             conn.execute(
                 text(

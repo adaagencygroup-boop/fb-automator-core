@@ -16,6 +16,11 @@ def ensure_schema() -> None:
   with _lock:
     if _ready:
       return
+    from config.constants import RUN_SCHEMA_MIGRATIONS
+    if not RUN_SCHEMA_MIGRATIONS:
+      # Bản desktop không có quyền tạo bảng; server đã tạo sẵn lúc deploy.
+      _ready = True
+      return
     db.execute(
       """
             CREATE TABLE IF NOT EXISTS stored_objects (

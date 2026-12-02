@@ -27,6 +27,10 @@ CREATE TABLE IF NOT EXISTS ai_post_settings (
 
 
 def ensure_table() -> None:
+    from config.constants import RUN_SCHEMA_MIGRATIONS
+    if not RUN_SCHEMA_MIGRATIONS:
+        # Bản desktop không có quyền tạo bảng; server đã tạo sẵn lúc deploy.
+        return
     db.execute(_CREATE_TABLE)
 
 
