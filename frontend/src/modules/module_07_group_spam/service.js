@@ -124,24 +124,24 @@ export function getGroupMediaList(campaignId = null) {
   return api.get(url);
 }
 
-export function getGroupCampaigns(params) {
-  return api.get("/api/groups/campaigns", { params });
+export function getGroupCampaigns(params, signal) {
+  return api.get("/api/groups/campaigns", { params, signal, cache: false });
 }
 
-export function getGroupCampaignDetails(campaignId) {
-  return api.get(`/api/groups/campaigns/${encodeURIComponent(campaignId)}/details`);
+export function getGroupCampaignDetails(campaignId, signal) {
+  return api.get(`/api/groups/campaigns/${encodeURIComponent(campaignId)}/details`, { signal, cache: false });
 }
 
 export function getGroupCampaignRerunConfig(campaignId) {
-  return api.get(`/api/groups/campaigns/${encodeURIComponent(campaignId)}/rerun`);
+  return api.get(`/api/groups/campaigns/${encodeURIComponent(campaignId)}/rerun`, { cache: false });
 }
 
 export function deleteGroupCampaign(campaignId) {
   return api.delete(`/api/groups/campaigns/${encodeURIComponent(campaignId)}`);
 }
 
-export function getGroupHistoryRecords(params) {
-  return api.get("/api/groups/history", { params });
+export function getGroupHistoryRecords(params, signal) {
+  return api.get("/api/groups/history", { params, signal, cache: false });
 }
 
 export function openGroupHistoryRecord(logId) {

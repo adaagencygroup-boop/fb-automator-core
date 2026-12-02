@@ -1,11 +1,13 @@
 "use client";
 
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useCallback } from "react";
 import { Download } from "lucide-react";
 
 import { toast } from "@/lib/toast";
 import { PageHeader } from "../shared/components";
-import { getGroupHistoryRecords, openGroupHistoryRecord } from "../service";
+import { openGroupHistoryRecord } from "../service";
+import { useDebouncedSearch, useGroupHistory } from "../shared/queries";
+import QueryFeedback from "../shared/QueryFeedback";
 import HistoryStatsSection from "./components/HistoryStatsSection";
 import HistoryFilterSection from "./components/HistoryFilterSection";
 import HistoryTableSection, { taskStatusLabel } from "./components/HistoryTableSection";
@@ -20,24 +22,13 @@ export default function GroupHistoryModule() {
   const [timeRange, setTimeRange] = useState("all");
   const [startDate, setStartDate] = useState("");
   const [endDate, setEndDate] = useState("");
-  const [dateError, setDateError] = useState("");
+  const dateError = timeRange === "custom" && startDate && endDate && startDate > endDate
+    ? "Khoảng ngày không hợp lệ: Từ ngày không được lớn hơn Đến ngày."
+    : "";
 
   // Phân trang & dữ liệu
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
-  const [loading, setLoading] = useState(false);
-
-  // Dữ liệu từ backend
-  const [records, setRecords] = useState([]);
-  const [campaignsList, setCampaignsList] = useState([]);
-  const [stats, setStats] = useState({
-    total: 0,
-    success: 0,
-    failed: 0,
-    success_rate: "0%",
-    failed_rate: "0%",
-  });
-  const [totalPages, setTotalPages] = useState(1);
   const [detailItem, setDetailItem] = useState(null);
   const [openingRecordId, setOpeningRecordId] = useState(null);
 
@@ -68,68 +59,47 @@ export default function GroupHistoryModule() {
   }, [timeRange, startDate, endDate]);
 
   // Tải dữ liệu lịch sử từ Backend API
-  const loadHistory = useCallback(async () => {
-    if (timeRange === "custom" && startDate && endDate && startDate > endDate) {
-      setDateError("Khoảng ngày không hợp lệ: Từ ngày không được lớn hơn Đến ngày.");
-      toast.error("Khoảng ngày không hợp lệ: Từ ngày không được lớn hơn Đến ngày", "LỖI BỘ LỌC");
-      return;
-    }
-    setDateError("");
-
-    setLoading(true);
-    try {
-      const { from_date, to_date } = resolveDateParams();
-      const params = {
-        q: searchTerm.trim() || undefined,
-        campaign_id: campaignFilter !== "ALL" ? campaignFilter : undefined,
-        action_type: seedingType,
-        status: statusFilter,
-        from_date,
-        to_date,
-        page: currentPage,
-        page_size: pageSize,
-      };
-
-      const res = await getGroupHistoryRecords(params);
-      setRecords(res.records || []);
-      setStats(res.stats || { total: 0, success: 0, failed: 0, success_rate: "0%", failed_rate: "0%" });
-      setCampaignsList(res.campaigns || []);
-      setTotalPages(res.pagination?.total_pages || 1);
-    } catch (err) {
-      toast.error(err.message || "Không thể tải dữ liệu lịch sử", "LỖI TẢI DỮ LIỆU");
-    } finally {
-      setLoading(false);
-    }
-  }, [timeRange, startDate, endDate, resolveDateParams, searchTerm, campaignFilter, seedingType, statusFilter, currentPage, pageSize]);
-
-  useEffect(() => {
-    Promise.resolve().then(loadHistory);
-  }, [loadHistory]);
-
-  // Nhấn Lọc
-  const handleFilter = (e) => {
-    if (e) e.preventDefault();
+  const [debouncedSearch, flushSearch] = useDebouncedSearch(searchTerm);
+  const params = {
+    q: debouncedSearch || undefined,
+    campaign_id: campaignFilter !== "ALL" ? campaignFilter : undefined,
+    action_type: seedingType,
+    status: statusFilter,
+    ...resolveDateParams(),
+    page: currentPage,
+    page_size: pageSize,
+  };
+  const historyQuery = useGroupHistory(params, !dateError);
+  const records = historyQuery.data?.records || [];
+  const campaignsList = historyQuery.data?.campaigns || [];
+  const stats = historyQuery.data?.stats || { total: 0, success: 0, failed: 0, success_rate: "0%", failed_rate: "0%" };
+  const totalPages = historyQuery.data?.pagination?.total_pages || 1;
+  const loading = historyQuery.isLoading;
+  const updateFilter = (setter) => (value) => {
+    setter(value);
     setCurrentPage(1);
-    loadHistory();
   };
 
-  // Đặt lại bộ lọc về mặc định
+  const handleFilter = (e) => {
+    e?.preventDefault();
+    if (dateError) return;
+    flushSearch();
+    if (currentPage === 1 && debouncedSearch === searchTerm.trim()) historyQuery.refetch();
+    else setCurrentPage(1);
+  };
+
   const handleResetFilter = () => {
     setSearchTerm("");
+    flushSearch("");
     setCampaignFilter("ALL");
     setSeedingType("ALL");
     setStatusFilter("ALL");
     setTimeRange("all");
     setStartDate("");
     setEndDate("");
-    setDateError("");
     setCurrentPage(1);
-    setTimeout(() => {
-      loadHistory();
-    }, 50);
   };
 
-  // Xuất CSV
   const handleExportCSV = () => {
     if (!records.length) {
       toast.warning("Không có dữ liệu lịch sử để xuất file!", "THÔNG BÁO");
@@ -182,24 +152,26 @@ export default function GroupHistoryModule() {
 
       <HistoryFilterSection
         searchTerm={searchTerm}
-        onSearchChange={setSearchTerm}
+        onSearchChange={updateFilter(setSearchTerm)}
         campaignFilter={campaignFilter}
-        onCampaignChange={setCampaignFilter}
+        onCampaignChange={updateFilter(setCampaignFilter)}
         campaignsList={campaignsList}
         seedingType={seedingType}
-        onSeedingTypeChange={setSeedingType}
+        onSeedingTypeChange={updateFilter(setSeedingType)}
         statusFilter={statusFilter}
-        onStatusChange={setStatusFilter}
+        onStatusChange={updateFilter(setStatusFilter)}
         timeRange={timeRange}
-        onTimeRangeChange={setTimeRange}
+        onTimeRangeChange={updateFilter(setTimeRange)}
         startDate={startDate}
-        onStartDateChange={setStartDate}
+        onStartDateChange={updateFilter(setStartDate)}
         endDate={endDate}
-        onEndDateChange={setEndDate}
+        onEndDateChange={updateFilter(setEndDate)}
         dateError={dateError}
         onSubmit={handleFilter}
         onReset={handleResetFilter}
       />
+
+      <QueryFeedback query={historyQuery} label="lịch sử" />
 
       <HistoryTableSection
         records={records}

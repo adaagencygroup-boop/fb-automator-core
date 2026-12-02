@@ -1,16 +1,16 @@
 "use client";
 
-import React, { useState, useEffect, useMemo, useCallback } from "react";
+import React, { useState, useMemo } from "react";
 import { useRouter } from "next/navigation";
 import { Download } from "lucide-react";
 import { toast } from "@/lib/toast";
 import { PageHeader } from "../shared/components";
 import {
-  getGroupCampaigns,
   getGroupCampaignRerunConfig,
-  deleteGroupCampaign,
 } from "../service";
 import { CampaignDetailDialog } from "./detail";
+import { useDebouncedSearch, useGroupCampaigns, useDeleteGroupCampaign } from "../shared/queries";
+import QueryFeedback from "../shared/QueryFeedback";
 import CampaignStatsSection from "./components/CampaignStatsSection";
 import CampaignFilterSection from "./components/CampaignFilterSection";
 import CampaignTableSection from "./components/CampaignTableSection";
@@ -22,8 +22,6 @@ export default function GroupCampaignsModule() {
   const router = useRouter();
 
   const [activeDetailCampaign, setActiveDetailCampaign] = useState(null);
-  const [campaigns, setCampaigns] = useState([]);
-  const [loading, setLoading] = useState(false);
 
   // Bộ lọc
   const [searchQuery, setSearchQuery] = useState("");
@@ -39,34 +37,27 @@ export default function GroupCampaignsModule() {
   // Modal Xóa chiến dịch (CAMP-04)
   const [deleteModalOpen, setDeleteModalOpen] = useState(false);
   const [campaignToDelete, setCampaignToDelete] = useState(null);
-  const [deleteLoading, setDeleteLoading] = useState(false);
-
-  const loadCampaigns = useCallback(async () => {
-    setLoading(true);
-    try {
-      const params = {
-        q: searchQuery.trim() || undefined,
-        time_filter: timeFilter,
-        from_date: timeFilter === "custom" ? customFromDate || undefined : undefined,
-        to_date: timeFilter === "custom" ? customToDate || undefined : undefined,
-        action_type: actionTypeFilter,
-        status: statusFilter,
-      };
-      const res = await getGroupCampaigns(params);
-      setCampaigns(res?.campaigns || []);
-      setCurrentPage(1);
-    } catch (err) {
-      setCampaigns([]);
-      toast.error(err.message || "Không thể tải danh sách chiến dịch");
-      setCurrentPage(1);
-    } finally {
-      setLoading(false);
-    }
-  }, [searchQuery, timeFilter, customFromDate, customToDate, actionTypeFilter, statusFilter]);
-
-  useEffect(() => {
-    Promise.resolve().then(loadCampaigns);
-  }, [loadCampaigns]);
+  const deleteMutation = useDeleteGroupCampaign();
+  const deleteLoading = deleteMutation.isPending;
+  const [debouncedSearch, flushSearch] = useDebouncedSearch(searchQuery);
+  const dateError = timeFilter === "custom" && customFromDate && customToDate && customFromDate > customToDate
+    ? "Khoảng ngày không hợp lệ: Từ ngày không được lớn hơn Đến ngày."
+    : "";
+  const params = {
+    q: debouncedSearch || undefined,
+    time_filter: timeFilter,
+    from_date: timeFilter === "custom" ? customFromDate || undefined : undefined,
+    to_date: timeFilter === "custom" ? customToDate || undefined : undefined,
+    action_type: actionTypeFilter,
+    status: statusFilter,
+  };
+  const campaignQuery = useGroupCampaigns(params, !dateError);
+  const campaigns = campaignQuery.data?.campaigns || [];
+  const loading = campaignQuery.isLoading;
+  const updateFilter = (setter) => (value) => {
+    setter(value);
+    setCurrentPage(1);
+  };
 
   const stats = useMemo(() => {
     const total = campaigns.length;
@@ -83,24 +74,25 @@ export default function GroupCampaignsModule() {
   }, [campaigns, currentPage]);
 
   const handleFilter = (e) => {
-    if (e) e.preventDefault();
-    if (timeFilter === "custom" && customFromDate && customToDate && customFromDate > customToDate) {
-      toast.error("Khoảng ngày không hợp lệ: Từ ngày không được lớn hơn Đến ngày", "LỖI BỘ LỌC");
+    e?.preventDefault();
+    if (dateError) {
+      toast.error(dateError, "LỖI BỘ LỌC");
       return;
     }
-    loadCampaigns();
+    flushSearch();
+    setCurrentPage(1);
+    if (debouncedSearch === searchQuery.trim()) campaignQuery.refetch();
   };
 
   const handleResetFilter = () => {
     setSearchQuery("");
+    flushSearch("");
     setTimeFilter("all");
     setCustomFromDate("");
     setCustomToDate("");
     setActionTypeFilter("ALL");
     setStatusFilter("ALL");
-    setTimeout(() => {
-      loadCampaigns();
-    }, 50);
+    setCurrentPage(1);
   };
 
   const handleExportData = () => {
@@ -152,17 +144,14 @@ export default function GroupCampaignsModule() {
 
   const handleConfirmDelete = async () => {
     if (!campaignToDelete) return;
-    setDeleteLoading(true);
     try {
-      await deleteGroupCampaign(campaignToDelete.id);
+      await deleteMutation.mutateAsync(campaignToDelete.id);
       toast.success(`Đã xóa vĩnh viễn chiến dịch "${campaignToDelete.name}" thành công!`, "ĐÃ XÓA");
       setDeleteModalOpen(false);
       setCampaignToDelete(null);
-      loadCampaigns();
+      setCurrentPage(1);
     } catch (err) {
       toast.error(err.message || "Không thể xóa chiến dịch", "LỖI");
-    } finally {
-      setDeleteLoading(false);
     }
   };
 
@@ -192,20 +181,23 @@ export default function GroupCampaignsModule() {
 
       <CampaignFilterSection
         searchQuery={searchQuery}
-        setSearchQuery={setSearchQuery}
+        setSearchQuery={updateFilter(setSearchQuery)}
         timeFilter={timeFilter}
-        setTimeFilter={setTimeFilter}
+        setTimeFilter={updateFilter(setTimeFilter)}
         actionTypeFilter={actionTypeFilter}
-        setActionTypeFilter={setActionTypeFilter}
+        setActionTypeFilter={updateFilter(setActionTypeFilter)}
         statusFilter={statusFilter}
-        setStatusFilter={setStatusFilter}
+        setStatusFilter={updateFilter(setStatusFilter)}
         customFromDate={customFromDate}
-        setCustomFromDate={setCustomFromDate}
+        setCustomFromDate={updateFilter(setCustomFromDate)}
         customToDate={customToDate}
-        setCustomToDate={setCustomToDate}
+        setCustomToDate={updateFilter(setCustomToDate)}
         onReset={handleResetFilter}
         onSubmit={handleFilter}
       />
+
+      {dateError && <p role="alert" className="text-sm text-rose-600">{dateError}</p>}
+      <QueryFeedback query={campaignQuery} label="danh sách chiến dịch" />
 
       <CampaignTableSection
         campaigns={campaigns}

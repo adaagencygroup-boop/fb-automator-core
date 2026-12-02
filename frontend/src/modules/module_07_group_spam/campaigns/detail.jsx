@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState } from "react";
 import { useRouter, useParams } from "next/navigation";
 import {
   ArrowLeft,
@@ -20,9 +20,10 @@ import {
 } from "@/components/ui/dialog";
 import { toast } from "@/lib/toast";
 import {
-  getGroupCampaignDetails,
   getGroupCampaignRerunConfig,
 } from "../service";
+import { useGroupCampaignDetails } from "../shared/queries";
+import QueryFeedback from "../shared/QueryFeedback";
 
 function formatDateOnly(timeStr) {
   if (!timeStr) return "--/--/----";
@@ -40,40 +41,11 @@ function formatDateOnly(timeStr) {
 
 function useCampaignDetailState(campaignId, enabled = true) {
   const router = useRouter();
-  const [loading, setLoading] = useState(false);
-  const [campaign, setCampaign] = useState(null);
-  const [details, setDetails] = useState([]);
+  const detailQuery = useGroupCampaignDetails(campaignId, enabled);
+  const loading = detailQuery.isLoading;
+  const campaign = enabled ? detailQuery.data?.campaign || null : null;
+  const details = enabled ? detailQuery.data?.details || [] : [];
   const [rerunLoading, setRerunLoading] = useState(false);
-
-  useEffect(() => {
-    if (!enabled || !campaignId) {
-      setCampaign(null);
-      setDetails([]);
-      setLoading(false);
-      return;
-    }
-    let cancelled = false;
-    Promise.resolve().then(async () => {
-      if (cancelled) return;
-      setLoading(true);
-      try {
-        const res = await getGroupCampaignDetails(campaignId);
-        if (cancelled) return;
-        setCampaign(res?.campaign || null);
-        setDetails(res?.details || []);
-      } catch (err) {
-        if (cancelled) return;
-        setCampaign(null);
-        setDetails([]);
-        toast.error(err.message || "Không thể tải chi tiết chiến dịch");
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [campaignId, enabled]);
 
   const handleCopyUid = (uid) => {
     if (!uid) return;
@@ -108,13 +80,14 @@ function useCampaignDetailState(campaignId, enabled = true) {
     }
   };
 
-  return { loading, campaign, details, rerunLoading, handleCopyUid, handleRerun };
+  return { loading, campaign, details, detailQuery, rerunLoading, handleCopyUid, handleRerun };
 }
 
 function CampaignDetailBody({
   loading,
   campaign,
   details,
+  detailQuery,
   rerunLoading,
   onCopyUid,
   onRerun,
@@ -128,6 +101,10 @@ function CampaignDetailBody({
         <p className="mt-3 text-xs font-medium">Đang tải thông tin chiến dịch...</p>
       </div>
     );
+  }
+
+  if (!campaign && detailQuery?.isError) {
+    return <QueryFeedback query={detailQuery} />;
   }
 
   if (!campaign) {
@@ -149,6 +126,7 @@ function CampaignDetailBody({
 
   return (
     <div className="space-y-5">
+      {detailQuery && <QueryFeedback query={detailQuery} />}
       {showHeader && (
         <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-start">
           <div>
@@ -261,7 +239,7 @@ function CampaignDetailBody({
 }
 
 export function CampaignDetailDialog({ open, onOpenChange, campaignId }) {
-  const { loading, campaign, details, rerunLoading, handleCopyUid, handleRerun } =
+  const { loading, campaign, details, detailQuery, rerunLoading, handleCopyUid, handleRerun } =
     useCampaignDetailState(campaignId, open);
   const accountCount = new Set(details.map((item) => item.account_uid)).size || details.length || 0;
 
@@ -295,6 +273,7 @@ export function CampaignDetailDialog({ open, onOpenChange, campaignId }) {
 
         <CampaignDetailBody
           loading={loading}
+          detailQuery={detailQuery}
           campaign={campaign}
           details={details}
           rerunLoading={rerunLoading}
@@ -313,7 +292,7 @@ export default function CampaignDetailModule({ campaignId, onBack }) {
   const routeParams = useParams();
   const activeCampaignId = campaignId || routeParams?.id;
 
-  const { loading, campaign, details, rerunLoading, handleCopyUid, handleRerun } =
+  const { loading, campaign, details, detailQuery, rerunLoading, handleCopyUid, handleRerun } =
     useCampaignDetailState(activeCampaignId, true);
 
   const handleClose = () => {
@@ -361,6 +340,7 @@ export default function CampaignDetailModule({ campaignId, onBack }) {
       <Card className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs sm:p-5">
         <CampaignDetailBody
           loading={loading}
+          detailQuery={detailQuery}
           campaign={campaign}
           details={details}
           rerunLoading={rerunLoading}

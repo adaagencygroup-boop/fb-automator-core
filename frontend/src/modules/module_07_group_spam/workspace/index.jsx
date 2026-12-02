@@ -20,6 +20,7 @@ import {
 import { INITIAL_POST } from "../shared/constants";
 import { PageHeader, normalizeAccount } from "../shared/components";
 import useSavedApis from "../shared/useSavedApis";
+import { useInvalidateGroupResults } from "../shared/queries";
 import CampaignInfoSection from "./components/CampaignInfoSection";
 import GroupAccountSection from "./components/GroupAccountSection";
 import GroupSettingsSection from "./components/GroupSettingsSection";
@@ -47,6 +48,7 @@ import {
 } from "./draftStorage";
 
 export default function GroupCampaignWorkspace({ actionType = "POST" }) {
+  const invalidateGroupResults = useInvalidateGroupResults();
   const isComment = actionType === "COMMENT";
   const draftScope = isComment ? "comment" : "post";
   const actionLabel = isComment ? "bình luận" : "đăng bài";
@@ -512,6 +514,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
         }
         const terminal = ["COMPLETED", "PARTIAL", "STOPPED", "CANCELLED", "FAILED"].includes(job.status);
         if (terminal) {
+          invalidateGroupResults();
           window.localStorage.removeItem("fb-group-campaign-active");
           return;
         }
@@ -524,7 +527,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
       })
       .catch(() => { });
     return () => { cancelled = true; };
-  }, [actionType]);
+  }, [actionType, invalidateGroupResults]);
 
   // Polling tiến trình khi có chiến dịch đang chạy
   useEffect(() => {
@@ -538,6 +541,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
         setCampaignProgress(job);
         const terminal = ["COMPLETED", "PARTIAL", "STOPPED", "CANCELLED", "FAILED"].includes(job.status);
         if (terminal) {
+          invalidateGroupResults();
           window.localStorage.removeItem("fb-group-campaign-active");
           setRunState("idle");
           setJobId(null);
@@ -570,7 +574,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
       cancelled = true;
       if (timer) window.clearTimeout(timer);
     };
-  }, [jobId, resetCompletedRun]);
+  }, [jobId, resetCompletedRun, invalidateGroupResults]);
 
   const currentGroupPool = useMemo(() => {
     if (groupSource === "file" || groupSource === "paste") {
@@ -948,6 +952,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
         },
       });
       setJobId(campaign.job_id);
+      invalidateGroupResults();
       setCampaignId(campaign.campaign_id);
       setCampaignProgress(campaign);
       window.localStorage.setItem("fb-group-campaign-active", campaign.job_id);
@@ -971,6 +976,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
     try {
       setRunState("stopping");
       const job = await stopGroupCampaign(jobId);
+      invalidateGroupResults();
       setCampaignProgress(job);
       toast.info("Hệ thống sẽ dừng sau thao tác Facebook hiện tại.", "ĐANG DỪNG");
     } catch (error) {
