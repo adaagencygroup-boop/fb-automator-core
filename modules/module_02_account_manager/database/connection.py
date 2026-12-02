@@ -7,7 +7,7 @@ Base = declarative_base()
 engine = None
 SessionLocal = sessionmaker(autoflush=False, expire_on_commit=False)
 
-def initialize(database_url=None):
+def initialize(database_url=None, run_migrations=True):
     global engine
     if engine is not None:
         return engine
@@ -32,12 +32,13 @@ def initialize(database_url=None):
         }
 
     candidate = create_engine(url, **kwargs)
-    try:
-        from .migrations import migrate
-        migrate(candidate)
-    except Exception:
-        candidate.dispose()
-        raise
+    if run_migrations:
+        try:
+            from .migrations import migrate
+            migrate(candidate)
+        except Exception:
+            candidate.dispose()
+            raise
     engine = candidate
     SessionLocal.configure(bind=engine)
     return engine

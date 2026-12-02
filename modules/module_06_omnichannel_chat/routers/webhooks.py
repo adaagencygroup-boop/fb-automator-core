@@ -51,6 +51,9 @@ async def receive_webhook_event(payload: dict):
 
 @router.api_route("/sync-webhook", methods=["GET", "POST"])
 def manual_sync_webhook():
+    from config.constants import RUN_SERVER_WORKERS
+    if not RUN_SERVER_WORKERS:
+        raise HTTPException(status_code=403, detail="Chỉ server được đồng bộ webhook")
     from modules.module_06_omnichannel_chat.services.sync_service import sync_app_webhook
     return sync_app_webhook(force=True)
 

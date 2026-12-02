@@ -50,6 +50,16 @@ if DATABASE_URL:
   os.environ["DATABASE_URL"] = DATABASE_URL
 ENGINE_HOST = os.environ.get("ENGINE_HOST", "127.0.0.1").strip()
 ENGINE_PORT = int(os.environ.get("ENGINE_PORT", 28129))
+IS_DESKTOP_BUILD = bool(getattr(sys, "frozen", False))
+def _env_flag(name: str, default: bool) -> bool:
+  raw = (os.environ.get(name) or "").strip().lower()
+  if not raw:
+    return default
+  return raw in {"1", "true", "yes", "on"}
+# Server (Docker) mặc định bật; bản .exe mặc định tắt: chỉ server được đổi schema
+# và chạy việc nền dùng secret của Meta (đồng bộ webhook).
+RUN_SCHEMA_MIGRATIONS = _env_flag("RUN_SCHEMA_MIGRATIONS", not IS_DESKTOP_BUILD)
+RUN_SERVER_WORKERS = _env_flag("RUN_SERVER_WORKERS", not IS_DESKTOP_BUILD)
 class AccountStatus(str, Enum):
   NEW = "NEW"
   LIVE = "LIVE"

@@ -14,7 +14,7 @@ from modules.module_02_account_manager.api.router import scoped_owner
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from config.settings import settings
-from config.constants import UPLOADS_DIR
+from config.constants import UPLOADS_DIR, RUN_SCHEMA_MIGRATIONS, RUN_SERVER_WORKERS
 from core.database.connection import db
 from core.database.models import init_core_tables, init_database
 from core.facebook.fb_graph_client import fb_client
@@ -157,8 +157,9 @@ async def _finish_engine_startup(fast_startup: bool):
   if not fast_startup:
     await asyncio.to_thread(_init_remaining_schemas)
   else:
-    await asyncio.to_thread(initialize_accounts)
-    await asyncio.to_thread(_init_module_08_schema)
+    await asyncio.to_thread(initialize_accounts, run_migrations=RUN_SCHEMA_MIGRATIONS)
+    if RUN_SCHEMA_MIGRATIONS:
+      await asyncio.to_thread(_init_module_08_schema)
   with startup_step("Backend Module Imports"):
     loaded = load_backend_modules()
   print(
@@ -168,7 +169,9 @@ async def _finish_engine_startup(fast_startup: bool):
     from modules.module_06_omnichannel_chat.queue_worker import start_queue_worker
     from modules.module_06_omnichannel_chat.services.sync_service import watch_and_sync_webhook_loop
     asyncio.create_task(start_queue_worker())
-    asyncio.create_task(watch_and_sync_webhook_loop())
+    if RUN_SERVER_WORKERS:
+      # Gọi Meta bằng App Secret để đăng ký webhook: việc của server, không chạy trên máy khách.
+      asyncio.create_task(watch_and_sync_webhook_loop())
   except Exception as qe:
     print(f"[Local Engine] Queue Worker Note: {qe}")
   if farm_on_startup:
@@ -185,10 +188,13 @@ async def _finish_engine_startup(fast_startup: bool):
   print("[Startup] Backend Ready", flush=True)
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-  fast_startup = os.environ.get("FB_FAST_STARTUP", "").strip().lower() in {"1", "true", "yes"}
+  fast_startup = (
+    os.environ.get("FB_FAST_STARTUP", "").strip().lower() in {"1", "true", "yes"}
+    or not RUN_SCHEMA_MIGRATIONS
+  )
   deferred = None
   if fast_startup:
-    print("[Startup] Fast Mode Enabled (FB_FAST_STARTUP=1): Skipping Remote DB Schema Checks")
+    print("[Startup] Fast Mode Enabled (FB_FAST_STARTUP=1 or RUN_SCHEMA_MIGRATIONS=0): Skipping Remote DB Schema Checks")
     await _finish_engine_startup(True)
   else:
     with startup_step("Core Tables"):

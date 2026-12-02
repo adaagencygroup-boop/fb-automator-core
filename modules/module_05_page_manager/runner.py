@@ -32,6 +32,11 @@ def _ensure_download_mode_column():
   with _folder_num_lock:
     if _mode_col_ready:
       return
+    from config.constants import RUN_SCHEMA_MIGRATIONS
+    if not RUN_SCHEMA_MIGRATIONS:
+      # Bản desktop không có quyền sửa bảng; server đã thêm cột lúc deploy.
+      _mode_col_ready = True
+      return
     try:
       db.execute("ALTER TABLE downloaded_videos ADD COLUMN IF NOT EXISTS download_mode VARCHAR(50)")
       _mode_col_ready = True

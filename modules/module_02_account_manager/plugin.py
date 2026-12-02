@@ -2,12 +2,12 @@
 from .database import connection
 from .services import runtime
 
-def initialize(database_url=None, profile_root=None):
+def initialize(database_url=None, profile_root=None, run_migrations=True):
     if profile_root:
         from .utils import paths
         from pathlib import Path
         paths.PROFILES_DIR = str(Path(profile_root).resolve())
-    connection.initialize(database_url)
+    connection.initialize(database_url, run_migrations=run_migrations)
     runtime.initialize()
 
 async def shutdown():
