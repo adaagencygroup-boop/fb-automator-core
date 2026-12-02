@@ -159,14 +159,24 @@ export default function HistoryTableSection({
                         onClick={() => onOpenResult(item)}
                         disabled={Boolean(openingRecordId)}
                         className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-primary shadow-2xs transition-colors hover:bg-slate-50"
-                        title={`Mở bằng Chrome profile của UID ${item.account_uid}`}
+                        title={
+                          item.has_permalink
+                            ? `Mở bài viết bằng Chrome profile của UID ${item.account_uid}`
+                            : `Chưa có liên kết bài viết riêng — mở nhóm bằng Chrome profile của UID ${item.account_uid}`
+                        }
                       >
                         {openingRecordId === item.id ? (
                           <RotateCcw className="size-3.5 animate-spin" />
                         ) : (
                           <ExternalLink className="size-3.5" />
                         )}
-                        <span>{openingRecordId === item.id ? "Đang mở" : "Mở bài viết"}</span>
+                        <span>
+                          {openingRecordId === item.id
+                            ? "Đang mở"
+                            : item.has_permalink
+                              ? "Mở bài viết"
+                              : "Mở nhóm"}
+                        </span>
                       </button>
                     ) : null}
                   </TableCell>

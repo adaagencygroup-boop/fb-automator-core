@@ -185,6 +185,56 @@ def _canonical_post_key(value: str) -> str:
     return str(value or "").rstrip("/")
 
 
+def _normalize_post_match_text(value: str) -> str:
+    """Normalize text for reliable post matching without invisible chars or diacritics."""
+    text = re.sub(r"[\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]", "", str(value or ""))
+    text = unicodedata.normalize("NFKD", text)
+    text = "".join(char for char in text if not unicodedata.category(char).startswith("M"))
+    text = re.sub(r"[^\w]+", " ", text, flags=re.UNICODE)
+    return " ".join(text.split()).casefold()
+
+
+def _extract_post_id_from_url(href: str) -> str | None:
+    """Extract numeric post ID from common Facebook group post URL shapes."""
+    value = str(href or "")
+    for pattern in (
+        r"/(?:posts|permalink)/(\d+)",
+        r"[?&](?:story_fbid|multi_permalinks)=(\d+)",
+        r"set=gm\.(\d+)",
+    ):
+        match = re.search(pattern, value, flags=re.IGNORECASE)
+        if match:
+            return match.group(1)
+    return None
+
+
+def _canonicalize_group_post_url(href: str, group_url: str) -> str | None:
+    """Normalize a Facebook post permalink href into a canonical clean URL."""
+    value = str(href or "").strip()
+    if not value:
+        return None
+    group_base = str(group_url or "").split("?", 1)[0].rstrip("/")
+    match = re.search(r"/groups/([^/?#]+)/(posts|permalink)/(\d+)", value, flags=re.IGNORECASE)
+    if match:
+        return f"https://www.facebook.com/groups/{match.group(1)}/{match.group(2).lower()}/{match.group(3)}/"
+    for pattern in (
+        r"[?&]multi_permalinks=(\d+)",
+        r"[?&]story_fbid=(\d+)",
+        r"set=gm\.(\d+)",
+    ):
+        id_match = re.search(pattern, value, flags=re.IGNORECASE)
+        if id_match and group_base:
+            return f"{group_base}/posts/{id_match.group(1)}/"
+    share_match = re.search(
+        r"https?://(?:(?:www|m|web)\.)?facebook\.com/share/(p|v)/([^/?#]+)",
+        value,
+        flags=re.IGNORECASE,
+    )
+    if share_match:
+        return f"https://www.facebook.com/share/{share_match.group(1).lower()}/{share_match.group(2)}/"
+    return None
+
+
 def _friendly_automation_error(error: Exception | str) -> dict[str, str]:
     """Convert verbose Selenium errors into stable messages for logs/history."""
     raw = str(error or "").strip()
@@ -764,6 +814,7 @@ class FacebookGroupPoster:
         if any(part in (driver.current_url or "").lower() for part in ("checkpoint", "/login", "two_step")):
             raise RuntimeError("Tài khoản bị đăng xuất hoặc checkpoint")
         self._dismiss_group_join_overlays()
+        existing_post_ids = self._collect_feed_post_ids()
 
         opener_xpath = (
             "//div[@role='button'][contains(@aria-label,'Bạn viết gì') or "
@@ -935,45 +986,82 @@ class FacebookGroupPoster:
         self._wait_until(dialog_is_closed, 35, "Facebook chưa đóng popup sau khi gửi bài")
         handle_video_processing_toast()
 
-        result_url = url
-        content_marker = " ".join(content.split())[:80].lower()
+        content_marker = _normalize_post_match_text(content)[:48]
+        uid = str(self.account.get("uid") or "").strip()
+        profile_name = _normalize_post_match_text(self.account.get("profile_name") or "")
 
-        def find_post_permalink():
+        def article_has_own_author(article) -> bool:
             try:
-                articles = driver.find_elements(By.XPATH, "//div[@role='feed']//div[@role='article'] | //div[@role='article']")
+                for anchor in article.find_elements(By.XPATH, ".//a[@href]"):
+                    href = str(anchor.get_attribute("href") or "")
+                    if uid and (
+                        f"/user/{uid}/" in href
+                        or href.rstrip("/").endswith(f"/user/{uid}")
+                        or f"profile.php?id={uid}" in href
+                    ):
+                        return True
+                    if profile_name and ("/user/" in href or "profile.php" in href):
+                        if profile_name in _normalize_post_match_text(anchor.text or ""):
+                            return True
+            except Exception:
+                pass
+            return False
+
+        matched_article = None
+        post_permalink = None
+        find_started = time.monotonic()
+
+        def find_published_post():
+            nonlocal matched_article
+            fallback_article = None
+            try:
+                articles = driver.find_elements(
+                    By.XPATH,
+                    "//div[@role='feed']//div[@role='article'] | //div[@role='article']",
+                )
                 for article in articles:
                     if not self._is_displayed(article):
                         continue
-                    article_text = " ".join((article.text or "").split()).lower()
-                    if content_marker and content_marker not in article_text:
+                    article_ids: set[str] = set()
+                    try:
+                        for link in article.find_elements(By.XPATH, ".//a[@href]"):
+                            pid = _extract_post_id_from_url(link.get_attribute("href") or "")
+                            if pid:
+                                article_ids.add(pid)
+                    except Exception:
+                        pass
+                    if article_ids & existing_post_ids:
                         continue
-                    links = article.find_elements(
-                        By.XPATH,
-                        ".//a[contains(@href,'/posts/') or contains(@href,'/permalink/') or contains(@href,'story_fbid=') or contains(@href,'multi_permalinks=') or contains(@href,'/photo')]",
-                    )
-                    hrefs = [str(href) for link in links if (href := link.get_attribute("href"))]
-                    for href_str in hrefs:
-                        if "/posts/" in href_str or "/permalink/" in href_str:
-                            return href_str
-                    for href_str in hrefs:
-                        if "set=gm." in href_str:
-                            m = re.search(r"set=gm\.(\d+)", href_str)
-                            if m:
-                                clean_group = url.split("?", 1)[0].rstrip("/")
-                                return f"{clean_group}/posts/{m.group(1)}"
-                        if "multi_permalinks=" in href_str:
-                            m = re.search(r"multi_permalinks=(\d+)", href_str)
-                            if m:
-                                clean_group = url.split("?", 1)[0].rstrip("/")
-                                return f"{clean_group}/posts/{m.group(1)}"
-                        if "/photo" in href_str:
-                            return href_str
+                    normalized_text = _normalize_post_match_text(article.text or "")
+                    is_own_author = article_has_own_author(article)
+                    if content_marker:
+                        if content_marker not in normalized_text:
+                            continue
+                    else:
+                        has_new_id = bool(article_ids - existing_post_ids)
+                        is_recent = any(
+                            tok in normalized_text
+                            for tok in ("vua xong", "just now", "1 phut", "1m")
+                        )
+                        if not (is_own_author and (has_new_id or is_recent)):
+                            continue
+                    permalink = self._extract_article_permalink(article, url, existing_post_ids)
+                    if permalink:
+                        return (article, permalink)
+                    if fallback_article is None or is_own_author:
+                        fallback_article = article
             except Exception:
                 return None
+            if fallback_article is not None:
+                matched_article = fallback_article
+                if time.monotonic() - find_started >= 6.0:
+                    return (fallback_article, None)
             return None
 
         try:
-            result_url = self._wait_until(find_post_permalink, 5, "Chưa lấy được liên kết bài vừa đăng")
+            found = self._wait_until(find_published_post, 10, "Chưa lấy được liên kết bài vừa đăng")
+            if isinstance(found, tuple) and len(found) == 2:
+                matched_article, post_permalink = found
         except RuntimeError:
             pass
 
@@ -984,50 +1072,141 @@ class FacebookGroupPoster:
                 raise RuntimeError("Facebook đang giới hạn thao tác đăng bài của tài khoản")
         except Exception:
             pass
-        post_permalink = (
-            result_url
-            if re.search(r"/posts/|/permalink/|/photo/|story_fbid=|multi_permalinks=", result_url, re.I)
-            else None
-        )
-        copied_link = self._extract_post_share_link(content, post_permalink)
+
+        copied_link = None
+        if post_permalink:
+            result_url = post_permalink
+        elif matched_article is not None:
+            copied_link = self._extract_post_share_link(
+                content,
+                None,
+                article=matched_article,
+                existing_post_ids=existing_post_ids,
+            )
+            result_url = copied_link or url
+        else:
+            result_url = url
         return {
             "status": "SUCCESS",
             "message": "Đăng bài thành công",
             "group_url": url,
-            "result_url": copied_link or result_url,
+            "result_url": result_url,
             "share_link_copied": bool(copied_link),
         }
 
-    def _extract_post_share_link(self, content: str, post_url: str | None = None) -> str | None:
-        """Click Share -> Sao chép liên kết for the post just published."""
+    def _collect_feed_post_ids(self) -> set[str]:
+        """Collect existing feed post IDs before opening the post composer."""
+        from selenium.webdriver.common.by import By
+
+        ids: set[str] = set()
+        try:
+            articles = self.driver.find_elements(
+                By.XPATH,
+                "//div[@role='feed']//div[@role='article'] | //div[@role='article']",
+            )
+            for article in articles:
+                for link in article.find_elements(By.XPATH, ".//a[@href]"):
+                    post_id = _extract_post_id_from_url(link.get_attribute("href") or "")
+                    if post_id:
+                        ids.add(post_id)
+        except Exception:
+            pass
+        return ids
+
+    def _extract_article_permalink(self, article, group_url: str, existing_post_ids: set[str]) -> str | None:
+        """Extract a new canonical permalink strictly from links inside the verified article."""
+        from selenium.webdriver.common.by import By
+
+        def scan_links() -> str | None:
+            try:
+                links = article.find_elements(By.XPATH, ".//a[@href]")
+            except Exception:
+                return None
+            for link in links:
+                try:
+                    href = link.get_attribute("href")
+                except Exception:
+                    continue
+                canonical = _canonicalize_group_post_url(href or "", group_url)
+                if not canonical:
+                    continue
+                post_id = _extract_post_id_from_url(canonical)
+                if post_id and post_id in existing_post_ids:
+                    continue
+                return canonical
+            return None
+
+        found = scan_links()
+        if found:
+            return found
+
+        try:
+            anchors = article.find_elements(By.XPATH, ".//a")
+            timestamp_anchors = []
+            for anchor in anchors:
+                href = str(anchor.get_attribute("href") or "")
+                aria_label = str(anchor.get_attribute("aria-label") or "")
+                if "/user/" in href or "profile.php" in href:
+                    continue
+                if href.endswith("#") or aria_label:
+                    timestamp_anchors.append(anchor)
+            if timestamp_anchors:
+                self.driver.execute_script(
+                    """
+                    for (const el of arguments[0]) {
+                      el.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+                      el.dispatchEvent(new FocusEvent('focus', { bubbles: true }));
+                    }
+                    """,
+                    timestamp_anchors[:4],
+                )
+                if self.cancel.wait(0.2):
+                    self._raise_if_cancelled()
+        except InterruptedError:
+            raise
+        except Exception:
+            pass
+        return scan_links()
+
+    def _extract_post_share_link(
+        self,
+        content: str,
+        post_url: str | None = None,
+        *,
+        article=None,
+        existing_post_ids: set[str] | None = None,
+    ) -> str | None:
+        """Click Share -> Sao chép liên kết strictly inside the verified post article."""
         from selenium.webdriver.common.by import By
 
         driver = self.driver
-        def normalize_match_text(value: str) -> str:
-            value = re.sub(r"[\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]", "", str(value or ""))
-            value = unicodedata.normalize("NFKD", value)
-            value = "".join(char for char in value if not unicodedata.category(char).startswith("M"))
-            value = re.sub(r"[^\w]+", " ", value, flags=re.UNICODE)
-            return " ".join(value.split()).casefold()
-
-        content_marker = normalize_match_text(content)[:48]
+        content_marker = _normalize_post_match_text(content)[:48]
+        excluded_ids = set(existing_post_ids or ())
         article_xpath = "//div[@role='feed']//div[@role='article'] | //div[@role='article']"
 
         def find_post_article():
+            if not content_marker:
+                return None
             try:
-                for article in driver.find_elements(By.XPATH, article_xpath):
-                    if not self._is_visible(article):
+                for candidate in driver.find_elements(By.XPATH, article_xpath):
+                    if not self._is_visible(candidate):
                         continue
-                    article_text = normalize_match_text(article.text or "")
-                    if content_marker and content_marker in article_text:
-                        return article
+                    candidate_ids = {
+                        pid
+                        for link in candidate.find_elements(By.XPATH, ".//a[@href]")
+                        if (pid := _extract_post_id_from_url(link.get_attribute("href") or ""))
+                    }
+                    if candidate_ids & excluded_ids:
+                        continue
+                    article_text = _normalize_post_match_text(candidate.text or "")
+                    if content_marker in article_text:
+                        return candidate
             except Exception:
                 pass
             return None
 
         try:
-            # Ưu tiên nút Share trong bài có nội dung vừa đăng.
-            article = find_post_article()
+            target_article = article if article is not None else find_post_article()
             share_xpath = (
                 ".//*[@role='button' and (normalize-space(.)='Share' or "
                 "normalize-space(.)='Chia sẻ' or "
@@ -1037,95 +1216,13 @@ class FacebookGroupPoster:
                 "contains(@aria-label,'Gửi') or contains(@aria-label,'Chia sẻ'))]"
             )
             share_button = None
-            if article is not None:
+            if target_article is not None:
                 try:
                     share_button = next(
-                        (button for button in article.find_elements(By.XPATH, share_xpath) if self._is_visible(button)),
+                        (button for button in target_article.find_elements(By.XPATH, share_xpath) if self._is_visible(button)),
                         None,
                     )
                 except Exception:
-                    share_button = None
-            if share_button is None and content_marker:
-                try:
-                    share_button = self._wait_until(
-                        lambda: driver.execute_script(
-                    """
-                    const stripInvisible = value => String(value || '').replace(/[\\u200B-\\u200F\\u202A-\\u202E\\u2060-\\u206F\\uFEFF]/g, '');
-                    const marker = stripInvisible(arguments[0]);
-                    const postUrl = String(arguments[1] || '');
-                    const accountUid = String(arguments[2] || '');
-                    const normalize = value => stripInvisible(value).normalize('NFKD')
-                      .replace(/\\p{M}/gu, '').replace(/[^\\p{L}\\p{N}_]+/gu, ' ')
-                      .replace(/\\s+/g, ' ').trim().toLowerCase();
-                    const normalizedMarker = normalize(marker);
-                    const accountName = normalize(arguments[3] || '');
-                    const pathOf = value => { try { return new URL(value, location.href).pathname.replace(/\\/+$/, ''); } catch (_) { return ''; } };
-                    const postPath = pathOf(postUrl);
-                    const visible = element => !!(
-                      element.getClientRects().length &&
-                      getComputedStyle(element).display !== 'none' &&
-                      getComputedStyle(element).visibility !== 'hidden'
-                    );
-                    const isPostShareButton = element => {
-                      const label = normalize(element.getAttribute('aria-label'));
-                      const text = normalize(element.innerText || element.textContent);
-                      const accessibleName = `${label} ${text}`;
-                      if (accessibleName.normalize('NFKD').replace(/\\p{M}/gu, '').includes('chia se bai viet')) return true;
-                      return /chia s[ẻ] bài viết|chia sẻ bài viết|share.{0,40}post|post.{0,40}share|send this to friends or post/i.test(accessibleName);
-                    };
-                    const permalinkCandidates = postPath
-                      ? [...document.querySelectorAll('a[href]')].filter(anchor => pathOf(anchor.href) === postPath)
-                      : [];
-                    const contentCandidates = marker
-                      ? [...document.querySelectorAll('div')]
-                      .filter(element => visible(element) && normalize(element.innerText).includes(normalizedMarker))
-                          .sort((left, right) => normalize(left.innerText).length - normalize(right.innerText).length)
-                      : [];
-                    const candidates = [...permalinkCandidates, ...contentCandidates];
-                    for (const candidate of candidates) {
-                      let container = candidate;
-                      for (let depth = 0; container && depth < 12; depth += 1, container = container.parentElement) {
-                        const button = [...container.querySelectorAll('button, [role="button"]')]
-                          .find(control => visible(control) && isPostShareButton(control));
-                        if (button) return button;
-                        if (container.matches('main, body')) break;
-                      }
-                    }
-                    if (accountUid) {
-                      const accountPosts = new Set();
-                      const authorLinks = [...document.querySelectorAll('a[href]')].filter(anchor => {
-                        const href = anchor.href || '';
-                        return href.includes(`/user/${accountUid}/`) || href.includes(`profile.php?id=${accountUid}`);
-                      });
-                      for (const authorLink of authorLinks) {
-                        let container = authorLink;
-                        for (let depth = 0; container && depth < 12; depth += 1, container = container.parentElement) {
-                          const button = [...container.querySelectorAll('button, [role="button"]')]
-                            .find(control => {
-                              const label = normalize(control.getAttribute('aria-label'));
-                              return visible(control) && isPostShareButton(control) &&
-                                (!accountName || label.includes(accountName));
-                            });
-                          if (button) {
-                            accountPosts.add(button);
-                            break;
-                          }
-                          if (container.matches('main, body')) break;
-                        }
-                      }
-                      if (accountPosts.size === 1) return [...accountPosts][0];
-                    }
-                    return null;
-                    """,
-                    content_marker,
-                    post_url or "",
-                    str(self.account.get("uid") or ""),
-                    str(self.account.get("profile_name") or ""),
-                        ),
-                        8,
-                        "Không tìm thấy nút chia sẻ gắn với bài vừa đăng",
-                    )
-                except RuntimeError:
                     share_button = None
             if share_button is None:
                 self.log("WARNING", f"[{self.account['uid']}] Không tìm thấy nút Chia sẻ trong bài vừa đăng (đã đối chiếu nội dung bài)")
@@ -2582,6 +2679,7 @@ class CampaignManager:
                                             os.remove(temp_path)
                                         except OSError:
                                             pass
+                                content = re.sub(r"[\u200b\u200c]", "", post_content)
                             result["join_status"] = join_result["status"]
                             result["content"] = content
                             self._advance_step(job)

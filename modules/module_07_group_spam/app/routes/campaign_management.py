@@ -34,7 +34,10 @@ def _history_group_uid(group_key: str | None, group_url: str | None) -> str:
 
 def _is_post_permalink(url: str | None) -> bool:
     value = str(url or "").lower()
-    return "/posts/" in value or "/permalink/" in value or "story_fbid=" in value
+    return any(
+        token in value
+        for token in ("/posts/", "/permalink/", "story_fbid=", "/share/p/", "/share/v/")
+    )
 
 
 @router.get("/campaigns")
