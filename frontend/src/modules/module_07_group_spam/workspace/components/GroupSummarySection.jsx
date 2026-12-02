@@ -141,10 +141,10 @@ export default function GroupSummarySection({
         </Tooltip>
       )}
     >
-      <div className="grid gap-x-10 gap-y-3 text-sm md:grid-cols-2">
+      <div className="grid gap-x-6 gap-y-3 text-sm lg:grid-cols-2">
         {summaryItems.map(([icon, label, value]) => (
-          <div key={label} className="flex flex-wrap items-start justify-between gap-x-4 gap-y-1 border-b border-slate-100 pb-2.5">
-            <span className="flex shrink-0 items-center gap-2 text-slate-500 [&>svg]:shrink-0">
+          <div key={label} className="grid min-w-0 items-start gap-x-4 gap-y-1 border-b border-slate-100 pb-2.5 sm:grid-cols-[minmax(0,0.8fr)_minmax(0,1.2fr)]">
+            <span className="flex min-w-0 items-center gap-2 text-slate-500 [&>svg]:shrink-0">
               {icon}
               {label}
             </span>

@@ -159,7 +159,7 @@ function Workspace({ session, children }) {
           onLogout={session.logout}
         />
 
-        <main className={`flex-1 overflow-y-auto p-6 ${!moduleAllowed || ["dashboard", "profile"].includes(activeTab) ? "bg-[#f7f8ff]" : "bg-background"}`}>
+        <main className={`flex-1 overflow-y-auto p-6 ${activeTab === "groups.post" || activeTab === "groups.comment" ? "[scrollbar-gutter:stable]" : ""} ${!moduleAllowed || ["dashboard", "profile"].includes(activeTab) ? "bg-[#f7f8ff]" : "bg-background"}`}>
           {moduleAllowed ? (
             <SessionContext.Provider value={session}>{children}</SessionContext.Provider>
           ) : (

@@ -216,10 +216,10 @@ export function SearchFilterCard({
   );
 }
 
-export function SectionCard({ number, title, description, aside, children, className = "" }) {
+export function SectionCard({ number, title, description, aside, children, className = "", contentClassName = "px-4 py-4 sm:px-6 sm:py-5" }) {
   return (
-    <Card className={`overflow-hidden border-slate-200 shadow-sm ${className}`}>
-      <div className="flex items-start justify-between gap-4 border-b border-slate-100 px-6 py-5">
+    <Card className={`min-w-0 overflow-hidden border-slate-200 shadow-sm ${className}`}>
+      <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 px-4 py-4 sm:flex-nowrap sm:gap-4 sm:px-6 sm:py-5">
         <div className="flex min-w-0 items-start gap-3">
           {number && (
             <span className="flex size-7 shrink-0 items-center justify-center rounded-full bg-primary text-xs font-bold text-white">
@@ -231,9 +231,9 @@ export function SectionCard({ number, title, description, aside, children, class
             {description && <p className="mt-0.5 text-xs leading-4 text-slate-400">{description}</p>}
           </div>
         </div>
-        {aside}
+        {aside && <div className="shrink-0">{aside}</div>}
       </div>
-      <div className="px-6 py-5">{children}</div>
+      <div className={contentClassName}>{children}</div>
     </Card>
   );
 }

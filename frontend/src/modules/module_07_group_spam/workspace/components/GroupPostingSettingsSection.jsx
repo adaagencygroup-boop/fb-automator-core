@@ -23,6 +23,7 @@ export default function GroupPostingSettingsSection({
   activeGroupsCount = 0,
   isLocked = false,
   stepNumber = "7",
+  showCommentLimit = true,
   contentType = "post",
 }) {
   const [duplicateTimeWarning, setDuplicateTimeWarning] = useState(false);
@@ -199,7 +200,7 @@ export default function GroupPostingSettingsSection({
             : ""}
         </p>
       )}
-      {contentType === "comment" && (
+      {contentType === "comment" && showCommentLimit && (
         <label className="mt-3 block rounded-lg border border-slate-200 bg-slate-50/50 p-4 text-sm font-semibold text-slate-700">
           Số bài bình luận mỗi nhóm (1–20)
           <Input

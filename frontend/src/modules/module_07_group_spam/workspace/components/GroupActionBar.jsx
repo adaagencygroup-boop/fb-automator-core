@@ -15,7 +15,7 @@ export default function GroupActionBar({
   const isComment = contentType === "comment";
   const statusLabel = runState === "pending" ? "Chiến dịch đang chờ đến giờ chạy" : runState === "starting" ? "Đang khởi động chiến dịch" : runState === "running" ? "Chiến dịch đang chạy" : "Kiểm tra cấu hình chiến dịch";
   return (
-    <Card className="sticky bottom-0 z-20 flex flex-col items-center justify-between gap-4 border-slate-200 bg-white/95 px-6 py-4 shadow-[0_-8px_24px_rgba(15,23,42,0.08)] backdrop-blur sm:flex-row">
+    <Card className="sticky bottom-0 z-20 flex flex-col items-stretch justify-between gap-4 border-slate-200 bg-white/95 px-4 py-4 shadow-[0_-8px_24px_rgba(15,23,42,0.08)] backdrop-blur sm:flex-row sm:items-center sm:px-6">
       <div className="flex items-center gap-3">
         <span className="flex size-9 shrink-0 items-center justify-center rounded-full bg-blue-50 text-primary">
           <Info size={20} />

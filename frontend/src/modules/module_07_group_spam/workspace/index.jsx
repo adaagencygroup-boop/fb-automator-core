@@ -30,6 +30,8 @@ import { POST_SEPARATOR, splitPostContent } from "./contentPosts";
 import GroupPostingSettingsSection from "./components/GroupPostingSettingsSection";
 import GroupSummarySection from "./components/GroupSummarySection";
 import GroupProgressSection from "./components/GroupProgressSection";
+import GroupCommentRoutingSection from "./components/GroupCommentRoutingSection";
+import GroupPostSafetySection from "./components/GroupPostSafetySection";
 
 const localToday = () => {
   const now = new Date();
@@ -124,6 +126,12 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
   const [scheduleEnabled, setScheduleEnabled] = useState(false);
   const [scheduleTimes, setScheduleTimes] = useState(["08:00"]);
   const [commentsPerGroup, setCommentsPerGroup] = useState("1");
+  const [commentRoutingMode, setCommentRoutingMode] = useState("balanced_rotation");
+  const [postPhaseMin, setPostPhaseMin] = useState("180");
+  const [postPhaseMax, setPostPhaseMax] = useState("480");
+  const [postFailureLimit, setPostFailureLimit] = useState("3");
+  const [postWarmInteraction, setPostWarmInteraction] = useState(true);
+  const [postTransformContent, setPostTransformContent] = useState(true);
   const [isPostingSettingsLocked, setIsPostingSettingsLocked] = useState(false);
 
   // Bước 9: Tiến trình thực thi
@@ -180,6 +188,12 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
     setScheduleEnabled(false);
     setScheduleTimes(["08:00"]);
     setCommentsPerGroup("1");
+    setCommentRoutingMode("balanced_rotation");
+    setPostPhaseMin("180");
+    setPostPhaseMax("480");
+    setPostFailureLimit("3");
+    setPostWarmInteraction(true);
+    setPostTransformContent(true);
     setIsPostingSettingsLocked(false);
     setCampaignProgress(null);
     setRunState("idle");
@@ -244,6 +258,11 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
               if (cfg.settings.comments_per_group !== undefined) setCommentsPerGroup(String(cfg.settings.comments_per_group));
               if (cfg.settings.min_media !== undefined) setMinMedia(String(cfg.settings.min_media));
               if (cfg.settings.max_media !== undefined) setMaxMedia(String(cfg.settings.max_media));
+              if (cfg.settings.post_phase_min !== undefined) setPostPhaseMin(String(cfg.settings.post_phase_min));
+              if (cfg.settings.post_phase_max !== undefined) setPostPhaseMax(String(cfg.settings.post_phase_max));
+              if (cfg.settings.post_failure_limit !== undefined) setPostFailureLimit(String(cfg.settings.post_failure_limit));
+              if (cfg.settings.post_warm_interaction !== undefined) setPostWarmInteraction(Boolean(cfg.settings.post_warm_interaction));
+              if (cfg.settings.post_transform_content !== undefined) setPostTransformContent(Boolean(cfg.settings.post_transform_content));
             }
             // Theo SRS: "Hẹn giờ cũ đã qua phải chọn lại"
             setScheduleEnabled(false);
@@ -292,8 +311,14 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
           if (draft.delayUnit !== undefined) setDelayUnit(draft.delayUnit);
           if (draft.scheduleEnabled !== undefined) setScheduleEnabled(draft.scheduleEnabled);
           if (Array.isArray(draft.scheduleTimes)) setScheduleTimes(draft.scheduleTimes);
-          if (draft.commentsPerGroup !== undefined) setCommentsPerGroup(String(draft.commentsPerGroup));
           else if (draft.scheduleTime) setScheduleTimes([draft.scheduleTime]);
+          if (draft.commentsPerGroup !== undefined) setCommentsPerGroup(String(draft.commentsPerGroup));
+          if (draft.commentRoutingMode) setCommentRoutingMode(draft.commentRoutingMode);
+          if (draft.postPhaseMin !== undefined) setPostPhaseMin(String(draft.postPhaseMin));
+          if (draft.postPhaseMax !== undefined) setPostPhaseMax(String(draft.postPhaseMax));
+          if (draft.postFailureLimit !== undefined) setPostFailureLimit(String(draft.postFailureLimit));
+          if (draft.postWarmInteraction !== undefined) setPostWarmInteraction(Boolean(draft.postWarmInteraction));
+          if (draft.postTransformContent !== undefined) setPostTransformContent(Boolean(draft.postTransformContent));
           if (draft.isPostingSettingsLocked !== undefined) setIsPostingSettingsLocked(draft.isPostingSettingsLocked);
           setMediaFiles(await readGroupPostDraftMedia(draftScope));
         }
@@ -350,6 +375,12 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
       scheduleEnabled,
       scheduleTimes,
       commentsPerGroup,
+      commentRoutingMode,
+      postPhaseMin,
+      postPhaseMax,
+      postFailureLimit,
+      postWarmInteraction,
+      postTransformContent,
       isPostingSettingsLocked,
     };
     const draftSnapshot = JSON.stringify(draft);
@@ -379,7 +410,8 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
     confirmedApi, groupSource, groupFile, customGroups, groupSearch, groupFilter,
     selectedGroupKeys, isGroupSourceLocked, savedMedia, minMedia, maxMedia, isMediaLocked,
     prompt, aiCount, posts, activePost, hasGeneratedContent, isContentLocked, delayMin,
-    delayMax, delayUnit, scheduleEnabled, scheduleTimes, commentsPerGroup, isPostingSettingsLocked,
+    delayMax, delayUnit, scheduleEnabled, scheduleTimes, commentsPerGroup, commentRoutingMode,
+    postPhaseMin, postPhaseMax, postFailureLimit, postWarmInteraction, postTransformContent, isPostingSettingsLocked,
     setUnsavedChanges,
   ]);
 
@@ -755,6 +787,15 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
       document.getElementById("step-7-posting")?.scrollIntoView({ behavior: "smooth", block: "start" });
       return;
     }
+    if (!isComment && (
+      !Number.isInteger(Number(postPhaseMin)) || Number(postPhaseMin) < 0 || Number(postPhaseMin) > 3600 ||
+      !Number.isInteger(Number(postPhaseMax)) || Number(postPhaseMax) < Number(postPhaseMin) || Number(postPhaseMax) > 3600 ||
+      !Number.isInteger(Number(postFailureLimit)) || Number(postFailureLimit) < 1 || Number(postFailureLimit) > 20
+    )) {
+      toast.warning("Bước 10: kiểm tra lại khoảng lệch pha và số lỗi chặn liên tiếp.", "CẤU HÌNH CHƯA HỢP LỆ");
+      document.getElementById("step-10-post-safety")?.scrollIntoView({ behavior: "smooth", block: "start" });
+      return;
+    }
 
     try {
       normalizedSettings();
@@ -874,6 +915,11 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
           shuffle_content: true,
           comments_per_group: isComment ? Number(commentsPerGroup) : 1,
           auto_like: isComment,
+          post_phase_min: !isComment ? Number(postPhaseMin) : undefined,
+          post_phase_max: !isComment ? Number(postPhaseMax) : undefined,
+          post_failure_limit: !isComment ? Number(postFailureLimit) : undefined,
+          post_warm_interaction: !isComment ? postWarmInteraction : undefined,
+          post_transform_content: !isComment ? postTransformContent : undefined,
           schedule_times: scheduleAt,
         },
       });
@@ -1090,18 +1136,30 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
             setScheduleTimes={setScheduleTimes}
             commentsPerGroup={commentsPerGroup}
             setCommentsPerGroup={setCommentsPerGroup}
+            showCommentLimit={false}
             selectedAccountCount={selectedAccountCount}
             activeGroupsCount={activeGroupsCount}
             isLocked={false}
           />
         </div>
 
-        {/* Bước 8: Thông tin cấu hình tổng hợp */}
       </div>
-      <div id="step-8-summary" className="scroll-mt-6">
-        <GroupSummarySection
+      <div id="step-8-comment-routing" className="scroll-mt-6">
+        <GroupCommentRoutingSection
           contentType={isComment ? "comment" : "post"}
           stepNumber="8"
+          routingMode={commentRoutingMode}
+          setRoutingMode={setCommentRoutingMode}
+          commentsPerGroup={commentsPerGroup}
+          setCommentsPerGroup={setCommentsPerGroup}
+          showCommentLimit={isComment}
+          isLocked={isCampaignActive}
+        />
+      </div>
+      <div id="step-9-summary" className="scroll-mt-6">
+        <GroupSummarySection
+          contentType={isComment ? "comment" : "post"}
+          stepNumber="9"
           campaignName={campaignName}
           selectedAccountsCount={selectedAccounts.length}
           liveAccountsCount={liveAccountsCount}
@@ -1128,9 +1186,29 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
         />
       </div>
 
-      {/* Bước 9: Tiến trình */}
-      <div id="step-9-progress" className="scroll-mt-6">
+      {!isComment && (
+        <div id="step-10-post-safety" className="scroll-mt-6">
+          <GroupPostSafetySection
+            stepNumber="10"
+            phaseMin={postPhaseMin}
+            setPhaseMin={setPostPhaseMin}
+            phaseMax={postPhaseMax}
+            setPhaseMax={setPostPhaseMax}
+            failureLimit={postFailureLimit}
+            setFailureLimit={setPostFailureLimit}
+            warmInteraction={postWarmInteraction}
+            setWarmInteraction={setPostWarmInteraction}
+            transformContent={postTransformContent}
+            setTransformContent={setPostTransformContent}
+            isLocked={isCampaignActive}
+          />
+        </div>
+      )}
+
+      {/* Tiến trình thực thi */}
+      <div id={isComment ? "step-10-progress" : "step-11-progress"} className="scroll-mt-6">
         <GroupProgressSection
+          stepNumber={isComment ? "10" : "11"}
           runState={runState}
           campaignProgress={campaignProgress}
           onClearLogs={() => setCampaignProgress((current) => current ? { ...current, logs: [] } : current)}

@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
-import { Card } from "@/components/ui/card";
+import { SectionCard } from "../../shared/components";
 import { CheckCircle2, XCircle, ExternalLink, Maximize2, Minimize2 } from "lucide-react";
 
 function renderLogContent(message, colorClass) {
@@ -41,6 +41,7 @@ export default function GroupProgressSection({
   runState = "idle",
   campaignProgress = null,
   onClearLogs,
+  stepNumber,
 }) {
   const status = campaignProgress?.status || (runState === "pending" ? "SCHEDULED" : runState === "starting" ? "STARTING" : runState === "running" ? "RUNNING" : "IDLE");
   const logs = campaignProgress?.logs || [];
@@ -53,13 +54,12 @@ export default function GroupProgressSection({
   }, [logs]);
 
 return (
-  <Card className="overflow-hidden rounded-2xl border border-slate-200 bg-white p-0 shadow-sm">
-    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50/70 px-5 py-3.5">
-      <div className="flex items-center gap-2.5">
-        <span className={`size-2.5 rounded-full ${status === "RUNNING" || runState === "running" ? "animate-pulse bg-emerald-500" : "bg-slate-300"}`} />
-        <h2 className="text-base font-bold text-slate-800 uppercase">Nhật ký hoạt động</h2>
-        {logs.length > 0 && <span className="text-xs text-slate-400">{logs.length} dòng</span>}
-      </div>
+  <SectionCard
+    number={stepNumber}
+    title="Nhật ký hoạt động"
+    description={logs.length ? `${logs.length} dòng nhật ký` : "Theo dõi tiến trình thực thi chiến dịch."}
+    contentClassName="p-0"
+    aside={(
       <div className="flex items-center gap-2">
         <button
           type="button"
@@ -80,7 +80,8 @@ return (
           {expanded ? <Minimize2 className="size-3.5" /> : <Maximize2 className="size-3.5" />}
         </button>
       </div>
-    </div>
+    )}
+  >
 
     <div
       ref={logContainerRef}
@@ -129,7 +130,7 @@ return (
       )}
     </div>
 
-    <div className="flex items-center justify-between border-t border-slate-200 px-5 py-2.5">
+    <div className="flex items-center justify-between border-t border-slate-200 px-4 py-3 sm:px-6">
       <div className="flex items-center gap-2">
         {status === "RUNNING" || runState === "running" ? (
           <span className="inline-flex items-center gap-1.5 rounded-full border border-blue-200 bg-blue-50 px-3 py-1 text-xs font-semibold text-primary">
@@ -163,6 +164,6 @@ return (
         ) : null}
       </div>
     </div>
-  </Card>
+  </SectionCard>
 );
 }
