@@ -21,8 +21,8 @@ engine_kwargs = {
 
 if not DATABASE_URL.startswith("sqlite"):
     engine_kwargs.update({
-        "pool_size": 10,
-        "max_overflow": 15,
+        "pool_size": int(os.getenv("DB_SQLA_POOL_SIZE", "10")),
+        "max_overflow": int(os.getenv("DB_SQLA_MAX_OVERFLOW", "15")),
         "pool_timeout": 30,
         "pool_recycle": 300
     })
