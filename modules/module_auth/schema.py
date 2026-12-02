@@ -5,6 +5,7 @@ _USER_COLUMNS = {
     "contact_info": "VARCHAR(100)",
     "hwid": "VARCHAR(64)",
     "previous_hwid": "VARCHAR(64)",
+    "approved_at": "TIMESTAMP",
     "expired_at": "TIMESTAMP",
     "last_login_at": "TIMESTAMP",
     "last_login_ip": "VARCHAR(45)",
@@ -161,13 +162,16 @@ def backfill_account_licenses():
                    GREATEST(0, CEIL(EXTRACT(EPOCH FROM (expiry - CURRENT_TIMESTAMP)) / 86400))::INTEGER,
                    expiry
             FROM (
-                SELECT u.id, GREATEST(u.created_at, COALESCE(MAX(f.expired_at), u.created_at))
-                             + INTERVAL '30 days' AS expiry
+                SELECT u.id, GREATEST(
+                           COALESCE(u.approved_at, u.created_at),
+                           COALESCE(MAX(f.expired_at), COALESCE(u.approved_at, u.created_at))
+                       ) + INTERVAL '30 days' AS expiry
                 FROM users u
                 LEFT JOIN user_feature_licenses f ON f.user_id = u.id
                     AND f.feature_key <> 'fb_account' AND (f.is_enabled = TRUE OR f.days_granted > 0)
                 WHERE LOWER(COALESCE(u.role, 'user')) <> 'admin'
-                GROUP BY u.id, u.created_at
+                  AND COALESCE(u.status, 'pending') NOT IN ('pending', 'rejected')
+                GROUP BY u.id, u.approved_at, u.created_at
             ) terms
             ON CONFLICT (user_id, feature_key) DO UPDATE
             SET is_enabled = TRUE, days_granted = EXCLUDED.days_granted,

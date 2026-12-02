@@ -49,7 +49,7 @@ export function RegisterForm({
             Đăng ký tài khoản mới
           </h2>
           <p className="auth-form-description">
-            Đăng ký để dùng miễn phí Quản lý tài khoản Facebook trong 30 ngày.
+            Vui lòng điền thông tin bên dưới để thiết lập quyền truy cập phần mềm
           </p>
         </div>
 
@@ -61,11 +61,10 @@ export function RegisterForm({
               Tên đăng nhập <span className="text-red-500">*</span>
             </label>
             <div
-              className={`h-11 px-3.5 rounded-lg bg-[#eff3ff] border flex items-center justify-between transition-all ${
-                fieldErrors.username
+              className={`h-11 px-3.5 rounded-lg bg-[#eff3ff] border flex items-center justify-between transition-all ${fieldErrors.username
                   ? "border-red-500 bg-red-50 focus-within:border-red-400 shadow-sm"
                   : "border-[#e6ecfa] focus-within:border-[#245ff4]"
-              }`}
+                }`}
             >
               <input
                 type="text"
@@ -87,9 +86,8 @@ export function RegisterForm({
                 className="w-full min-w-0 bg-transparent text-sm text-slate-900 placeholder-[#7c8599] outline-none"
               />
               <User
-                className={`w-5 h-5 flex-shrink-0 ml-3 transition-colors ${
-                  fieldErrors.username ? "text-red-500" : "text-[#7c8599]"
-                }`}
+                className={`w-5 h-5 flex-shrink-0 ml-3 transition-colors ${fieldErrors.username ? "text-red-500" : "text-[#7c8599]"
+                  }`}
               />
             </div>
             {fieldErrors.username && (
@@ -108,20 +106,19 @@ export function RegisterForm({
                 Mật khẩu <span className="text-red-500">*</span>
               </label>
               <div
-                className={`h-11 px-3.5 rounded-lg bg-[#eff3ff] border flex items-center justify-between transition-all ${
-                  fieldErrors.password
+                className={`h-11 px-3.5 rounded-lg bg-[#eff3ff] border flex items-center justify-between transition-all ${fieldErrors.password
                     ? "border-red-500 bg-red-50 focus-within:border-red-400 shadow-sm"
                     : "border-[#e6ecfa] focus-within:border-[#245ff4]"
-                }`}
+                  }`}
               >
                 <input
                   type={showPassword ? "text" : "password"}
                   id="register-password"
-                name="password"
-                autoComplete="new-password"
-                aria-invalid={Boolean(fieldErrors.password)}
-                aria-describedby={fieldErrors.password ? "register-password-error" : undefined}
-                value={password}
+                  name="password"
+                  autoComplete="new-password"
+                  aria-invalid={Boolean(fieldErrors.password)}
+                  aria-describedby={fieldErrors.password ? "register-password-error" : undefined}
+                  value={password}
                   onChange={(e) => {
                     setPassword(e.target.value);
                   }}
@@ -155,20 +152,19 @@ export function RegisterForm({
                 Xác nhận mật khẩu <span className="text-red-500">*</span>
               </label>
               <div
-                className={`h-11 px-3.5 rounded-lg bg-[#eff3ff] border flex items-center justify-between transition-all ${
-                  fieldErrors.confirmPassword
+                className={`h-11 px-3.5 rounded-lg bg-[#eff3ff] border flex items-center justify-between transition-all ${fieldErrors.confirmPassword
                     ? "border-red-500 bg-red-50 focus-within:border-red-400 shadow-sm"
                     : "border-[#e6ecfa] focus-within:border-[#245ff4]"
-                }`}
+                  }`}
               >
                 <input
                   type={showConfirmPassword ? "text" : "password"}
                   id="register-confirmPassword"
-                name="confirmPassword"
-                autoComplete="new-password"
-                aria-invalid={Boolean(fieldErrors.confirmPassword)}
-                aria-describedby={fieldErrors.confirmPassword ? "register-confirmPassword-error" : undefined}
-                value={confirmPassword}
+                  name="confirmPassword"
+                  autoComplete="new-password"
+                  aria-invalid={Boolean(fieldErrors.confirmPassword)}
+                  aria-describedby={fieldErrors.confirmPassword ? "register-confirmPassword-error" : undefined}
+                  value={confirmPassword}
                   onChange={(e) => {
                     setConfirmPassword(e.target.value);
                   }}
@@ -205,11 +201,10 @@ export function RegisterForm({
               Thông tin liên hệ (Số điện thoại) <span className="text-red-500">*</span>
             </label>
             <div
-              className={`h-11 px-3.5 rounded-lg bg-[#eff3ff] border flex items-center justify-between transition-all ${
-                fieldErrors.contactInfo
+              className={`h-11 px-3.5 rounded-lg bg-[#eff3ff] border flex items-center justify-between transition-all ${fieldErrors.contactInfo
                   ? "border-red-500 bg-red-50 focus-within:border-red-400 shadow-sm"
                   : "border-[#e6ecfa] focus-within:border-[#245ff4]"
-              }`}
+                }`}
             >
               <input
                 type="text"
@@ -256,9 +251,8 @@ export function RegisterForm({
                 className="w-full min-w-0 bg-transparent text-sm text-slate-900 placeholder-[#7c8599] outline-none font-mono"
               />
               <Phone
-                className={`w-5 h-5 flex-shrink-0 ml-3 transition-colors ${
-                  fieldErrors.contactInfo ? "text-red-500" : "text-[#7c8599]"
-                }`}
+                className={`w-5 h-5 flex-shrink-0 ml-3 transition-colors ${fieldErrors.contactInfo ? "text-red-500" : "text-[#7c8599]"
+                  }`}
               />
             </div>
             {fieldErrors.contactInfo && (
@@ -323,11 +317,10 @@ export function RegisterForm({
                 onClick={onCopyHwid}
                 disabled={!hwid}
                 title={hwid ? "Sao chép HWID" : "Đang chờ nhận diện HWID"}
-                className={`p-1 flex items-center gap-1.5 text-xs font-medium transition-colors flex-shrink-0 ${
-                  hwid
+                className={`p-1 flex items-center gap-1.5 text-xs font-medium transition-colors flex-shrink-0 ${hwid
                     ? "text-[#7c8599] hover:text-[#245ff4] cursor-pointer"
                     : "text-slate-600 cursor-not-allowed opacity-50"
-                }`}
+                  }`}
               >
                 {copied ? (
                   <>
@@ -394,7 +387,7 @@ export function RegisterForm({
 
         {/* Separator & Alternate Entry Option */}
         <div className="pt-1 flex items-center gap-3 w-full">
-          
+
           <div className="font-sans text-xs text-[#475569] text-center flex items-center gap-1">
             <span>Đã có tài khoản?</span>
             <button
@@ -405,7 +398,7 @@ export function RegisterForm({
               Đăng nhập ngay
             </button>
           </div>
-          
+
         </div>
       </div>
     </section>
