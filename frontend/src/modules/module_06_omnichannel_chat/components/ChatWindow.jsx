@@ -21,7 +21,7 @@ import {
 } from "lucide-react";
 import { MaskIcon } from "@/components/icons/MaskIcon";
 import { CONVERSATION_TAGS, REACTIONS, REPLY_WINDOW_MS } from "../constants";
-import { displayMediaUrl, refreshMessageMedia } from "../service";
+import { displayMediaUrl, isFbCdnUrlExpired, refreshMessageMedia } from "../service";
 import { useVoiceRecorder } from "../hooks/useVoiceRecorder";
 import EmojiPickerPanel from "./EmojiPickerPanel";
 import GiphyPicker from "./GiphyPicker";
@@ -328,9 +328,24 @@ function MenuItem({ children, onClick, danger }) {
 
 function Avatar({ src, name, size }) {
   const style = { width: size, height: size };
-  if (src) {
+  const [failed, setFailed] = useState(() => !src || isFbCdnUrlExpired(src));
+
+  useEffect(() => {
+    setFailed(!src || isFbCdnUrlExpired(src));
+  }, [src]);
+
+  if (src && !failed) {
     // eslint-disable-next-line @next/next/no-img-element -- ảnh ngoài (Facebook / placehold.co), app dùng static export
-    return <img src={src} alt="" style={style} className="shrink-0 rounded-full object-cover bg-[#E5E7EB]" />;
+    return (
+      <img
+        src={src}
+        alt=""
+        style={style}
+        referrerPolicy="no-referrer"
+        onError={() => setFailed(true)}
+        className="shrink-0 rounded-full object-cover bg-[#E5E7EB]"
+      />
+    );
   }
   const initials = String(name || "KH")
     .split(/\s+/)
@@ -584,6 +599,109 @@ function MessageActions({ message, outgoing, onReply, onReact }) {
   );
 }
 
+function ChatImage({
+  message,
+  attachment,
+  className,
+  skeletonClassName,
+  radius,
+  linkClassName,
+  loading,
+}) {
+  const rawUrl = attachment ? displayMediaUrl(attachment.url) : "";
+  const isLocalPreview = rawUrl.startsWith("blob:") || rawUrl.startsWith("data:");
+  const targetId = message?.facebookMessageId || (message?.id ? String(message.id).split("__att_")[0] : "");
+  const isSticker = isStickerAttachment(attachment);
+
+  const [src, setSrc] = useState(() => (isFbCdnUrlExpired(rawUrl) ? "" : rawUrl));
+  const [status, setStatus] = useState(() => (isFbCdnUrlExpired(rawUrl) ? "refreshing" : "ready"));
+  const triedRef = useRef(false);
+
+  const triggerRefresh = async () => {
+    if (triedRef.current || isLocalPreview || !targetId) {
+      setStatus("failed");
+      return;
+    }
+    triedRef.current = true;
+    setStatus("refreshing");
+    try {
+      const res = await refreshMessageMedia(targetId);
+      if (res?.url) {
+        setSrc(res.url);
+        setStatus("ready");
+      } else {
+        setStatus("failed");
+      }
+    } catch {
+      setStatus("failed");
+    }
+  };
+
+  useEffect(() => {
+    triedRef.current = false;
+    if (isFbCdnUrlExpired(rawUrl)) {
+      setSrc("");
+      setStatus("refreshing");
+      triggerRefresh();
+    } else {
+      setSrc(rawUrl);
+      setStatus(rawUrl ? "ready" : "failed");
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rawUrl, targetId]);
+
+  if (status === "refreshing") {
+    return (
+      <div
+        aria-label="Đang tải hình ảnh"
+        className={cn(
+          "animate-pulse bg-slate-200/80 border border-slate-200/70",
+          skeletonClassName || (isSticker ? "size-20 rounded-xl" : "h-44 w-56 rounded-xl"),
+          radius,
+        )}
+      />
+    );
+  }
+
+  if (status === "failed" || !src) {
+    return (
+      <div
+        className={cn(
+          "flex items-center justify-center gap-1.5 bg-slate-100 border border-slate-200 text-slate-400 text-xs px-3 py-2",
+          skeletonClassName || (isSticker ? "size-16 rounded-xl" : "h-28 w-44 rounded-xl"),
+          radius,
+        )}
+      >
+        <ImageIcon className="size-4 shrink-0" />
+        {!isSticker && <span>Không tải được</span>}
+      </div>
+    );
+  }
+
+  return (
+    <a
+      href={src}
+      target="_blank"
+      rel="noreferrer"
+      className={cn(
+        linkClassName || "block overflow-hidden border border-slate-200",
+        radius,
+        FOCUS,
+      )}
+    >
+      {/* eslint-disable-next-line @next/next/no-img-element -- ảnh khách gửi / ảnh tạm khi chọn tệp */}
+      <img
+        src={src}
+        alt=""
+        loading={loading}
+        referrerPolicy="no-referrer"
+        onError={triggerRefresh}
+        className={className || "block max-h-60 max-w-full object-cover bg-slate-100"}
+      />
+    </a>
+  );
+}
+
 function MessageBody({ message, outgoing, radius }) {
   const { attachment } = message;
   const [refreshedUrl, setRefreshedUrl] = useState(null);
@@ -614,10 +732,21 @@ function MessageBody({ message, outgoing, radius }) {
   return (
     <>
       {attachment?.type === "image" && (
-        <a href={mediaUrl} target="_blank" rel="noreferrer" className={cn("block overflow-hidden border border-slate-200", radius, FOCUS)}>
-          {/* eslint-disable-next-line @next/next/no-img-element -- ảnh khách gửi / ảnh tạm khi chọn tệp */}
-          <img src={mediaUrl} alt={attachment.name || "Hình ảnh"} referrerPolicy="no-referrer" onError={handleMediaError} className="block max-h-60 max-w-full object-cover bg-slate-100" />
-        </a>
+        <ChatImage
+          message={message}
+          attachment={attachment}
+          radius={radius}
+          linkClassName={
+            isStickerAttachment(attachment)
+              ? "block overflow-hidden"
+              : "block overflow-hidden border border-slate-200"
+          }
+          className={
+            isStickerAttachment(attachment)
+              ? "block max-h-36 max-w-full object-contain"
+              : "block max-h-60 max-w-full object-cover bg-slate-100"
+          }
+        />
       )}
       {attachment?.type === "audio" && (
         <div className={cn("px-2 py-2", bubbleColor, radius)}>
@@ -794,26 +923,17 @@ function ImageGridRow({
             radius,
           )}
         >
-          {messages.map((m) => {
-            const mediaUrl = displayMediaUrl(m.attachment?.url);
-            return (
-              <a
-                key={m.id}
-                href={mediaUrl}
-                target="_blank"
-                rel="noreferrer"
-                className="group/img relative aspect-square block overflow-hidden rounded-lg bg-slate-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-500"
-              >
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img
-                  src={mediaUrl}
-                  alt={m.attachment?.name || "Hình ảnh"}
-                  className="h-full w-full object-cover transition-transform duration-200 group-hover/img:scale-105"
-                  loading="lazy"
-                />
-              </a>
-            );
-          })}
+          {messages.map((m) => (
+            <ChatImage
+              key={m.id}
+              message={m}
+              attachment={m.attachment}
+              loading="lazy"
+              linkClassName="group/img relative aspect-square block overflow-hidden rounded-lg bg-slate-200"
+              skeletonClassName="aspect-square w-full rounded-lg"
+              className="h-full w-full object-cover transition-transform duration-200 group-hover/img:scale-105"
+            />
+          ))}
         </div>
 
         {failedMessage && (
