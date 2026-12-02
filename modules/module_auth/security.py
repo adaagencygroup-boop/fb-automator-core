@@ -16,7 +16,10 @@ ALGORITHM = "HS256"
 
 
 def secret_key() -> str:
-    return os.environ.get("JWT_SECRET") or os.environ.get("SECRET_KEY") or "change-me-in-production-fb-automator"
+    key = os.environ.get("JWT_SECRET") or os.environ.get("SECRET_KEY")
+    if not key:
+        raise RuntimeError("Thiếu JWT_SECRET")
+    return key
 
 
 def hash_password(password: str) -> str:
