@@ -1,3 +1,4 @@
+import os
 import re
 import threading
 import psycopg2
@@ -21,10 +22,15 @@ class DatabaseManager:
   def _init_database(self):
     if not DATABASE_URL or DATABASE_URL.startswith("sqlite"):
       raise RuntimeError("DATABASE_URL phải là PostgreSQL production. Không dùng SQLite local.")
+    # Server giữ 60 như cũ; bản desktop đặt DB_POOL_MAX nhỏ để mỗi máy khách không chiếm
+    # quá nhiều trong giới hạn kết nối chung của Postgres.
+    pool_max = max(1, int(os.environ.get("DB_POOL_MAX", "60")))
+    # ThreadedConnectionPool báo lỗi ngay khi hết kết nối; semaphore bắt luồng chờ thay vì lỗi.
+    self._slots = threading.BoundedSemaphore(pool_max)
     try:
       self._pg_pool = pool.ThreadedConnectionPool(
         minconn=1,
-        maxconn=60,
+        maxconn=pool_max,
         dsn=DATABASE_URL,
         connect_timeout=10,
         # Máy dev ngủ/rớt mạng giữa chừng transaction → mặc định server mất ~2 tiếng mới phát hiện
@@ -49,21 +55,27 @@ class DatabaseManager:
   def session(self) -> Generator[Any, None, None]:
     if not self._is_postgres or not self._pg_pool:
       raise RuntimeError("Chưa có kết nối PostgreSQL production.")
-    conn = self._pg_pool.getconn()
-    cursor = None
+    if not self._slots.acquire(timeout=30):
+      raise RuntimeError("Hết kết nối DB: đã chờ 30 giây")
     try:
-      cursor = conn.cursor(cursor_factory=RealDictCursor)
-      yield cursor
-      conn.commit()
-    except Exception as e:
-      conn.rollback()
-      raise e
-    finally:
+      conn = self._pg_pool.getconn()
+      cursor = None
       try:
-        if cursor is not None:
-          cursor.close()
+        cursor = conn.cursor(cursor_factory=RealDictCursor)
+        yield cursor
+        conn.commit()
+      except Exception as e:
+        conn.rollback()
+        raise e
       finally:
-        self._pg_pool.putconn(conn)
+        try:
+          if cursor is not None:
+            cursor.close()
+        finally:
+          # Kết nối đã đứt (vd. Postgres khởi động lại) thì bỏ đi, không trả lại pool cho lần sau dùng lỗi.
+          self._pg_pool.putconn(conn, close=bool(conn.closed))
+    finally:
+      self._slots.release()
   def execute(self, query: str, params: tuple = ()) -> Any:
     norm_q = self._normalize_query(query)
     with self.session() as cursor:
