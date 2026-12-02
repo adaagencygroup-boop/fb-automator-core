@@ -60,7 +60,8 @@ services:
       NEXT_PUBLIC_URL: ${NEXT_PUBLIC_URL:-http://app:28129}
       NODE_OPTIONS: "--max-old-space-size=192"
     depends_on:
-      - app
+      app:
+        condition: service_healthy
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/').then(r=>{if(r.status>=500)process.exit(1)}).catch(()=>process.exit(1))"]
       interval: 15s
@@ -125,7 +126,7 @@ services:
     networks:
       - net
   redis:
-    image: redis:7-alpine
+    image: redis:8-alpine
     container_name: redis
     restart: unless-stopped
     logging: *default-logging
@@ -140,7 +141,7 @@ services:
     deploy:
       resources:
         limits:
-          cpus: '0.3'
+          cpus: '1.0'
           memory: 128M
         reservations:
           cpus: '0.05'
@@ -161,8 +162,10 @@ services:
       - ./landing:/var/app/landing:ro
       - storage:/var/app/storage:ro
     depends_on:
-      - app
-      - admin
+      app:
+        condition: service_healthy
+      admin:
+        condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "nginx -t >/dev/null 2>&1 || exit 1"]
       interval: 30s
