@@ -533,6 +533,7 @@ export default function PageScannerListPosts() {
                     });
                     if (n == null) return;
                     setSelectedIds([]);
+                    loadPages();
                     reload(page);
                   }}
                 >

@@ -71,7 +71,8 @@ export default function SavePageListModal({
       alive = false;
     };
   }, [isOpen, isFollower, pageKeysSig]); // eslint-disable-line react-hooks/exhaustive-deps
-  const isFull = (id) => pageKeys.length > 0 && (dupByCat[id] || 0) >= pageKeys.length;
+  // Khi lưu thêm (!isMove), danh mục đã chứa đủ tất cả mục đang chọn thì khóa lại; khi chuyển (isMove) vẫn cho chọn để gỡ khỏi danh mục nguồn
+  const isFull = (id) => !isMove && pageKeys.length > 0 && (dupByCat[id] || 0) >= pageKeys.length;
 
   // Mỗi lần mở: làm sạch ô nhập
   useEffect(() => {
@@ -144,7 +145,7 @@ export default function SavePageListModal({
             .filter((r) => !(targetCat && r.id === targetCat.id) && r.id !== sourceCategoryId)
             .map((r) => ({ id: r.id, name: r.name, color: pageListColor(r), count: r.ids.length, ids: r.ids }));
           const targetName = targetCat?.name || typedName;
-          if (inTarget.length >= pageKeys.length) {
+          if (!isMove && inTarget.length >= pageKeys.length) {
             toast.warning(
               `Tất cả ${pageKeys.length.toLocaleString("vi-VN")} ${noun} đã có trong danh mục "${targetName}" — chọn danh mục khác.`,
               { key: "m11-save-list" },
@@ -167,8 +168,12 @@ export default function SavePageListModal({
             const rest = pageKeys.length - inTarget.length;
             const ok = await askConfirm({
               title: `${nounTitle} đã có trong danh mục`,
-              description: `${inTarget.length.toLocaleString("vi-VN")} ${noun} đã có sẵn trong "${targetName}" sẽ được bỏ qua. Lưu ${rest.toLocaleString("vi-VN")} ${noun} còn lại?`,
-              confirmText: `Lưu ${rest.toLocaleString("vi-VN")} ${noun}`,
+              description: isMove
+                ? rest > 0
+                  ? `${inTarget.length.toLocaleString("vi-VN")} ${noun} đã có sẵn trong "${targetName}". Chuyển thêm ${rest.toLocaleString("vi-VN")} ${noun} còn lại và gỡ cả ${pageKeys.length.toLocaleString("vi-VN")} ${noun} khỏi "${sourceCategoryName || "danh mục hiện tại"}"?`
+                  : `Tất cả ${pageKeys.length.toLocaleString("vi-VN")} ${noun} đã có sẵn trong "${targetName}". Gỡ khỏi "${sourceCategoryName || "danh mục hiện tại"}" để chuyển sang "${targetName}"?`
+                : `${inTarget.length.toLocaleString("vi-VN")} ${noun} đã có sẵn trong "${targetName}" sẽ được bỏ qua. Lưu ${rest.toLocaleString("vi-VN")} ${noun} còn lại?`,
+              confirmText: isMove ? "Chuyển danh mục" : `Lưu ${rest.toLocaleString("vi-VN")} ${noun}`,
               cancelText: "Quay lại",
             });
             if (!ok) return;

@@ -795,5 +795,106 @@ class TestPageListMove(unittest.TestCase):
             self.assertEqual(res["moved"], 0)
 
 
+class TestKeywordAndCategoryCountSync(unittest.IsolatedAsyncioTestCase):
+    async def test_keywords_count_excludes_deleted_pages_and_hashtag_boundary_is_exact(self):
+        import importlib
+        import re
+        router_mod = importlib.import_module("modules.module_11_page_scanner.api.router")
+
+        sessions = [
+            {"id": 10, "owner_key": "u1", "job_type": "DISCOVERY", "source_type": "HASHTAG", "keyword": "#test", "created_at": "2026-12-01T10:00:00"},
+            {"id": 11, "owner_key": "u1", "job_type": "DISCOVERY", "source_type": "HASHTAG", "keyword": "#học", "created_at": "2026-12-01T09:00:00"},
+            {"id": 12, "owner_key": "u1", "job_type": "DISCOVERY", "source_type": "HASHTAG", "keyword": "#họctiếngđức", "created_at": "2026-12-01T08:00:00"},
+        ]
+        session_pages = [
+            {"session_id": 10, "page_key": "p1"},
+            {"session_id": 10, "page_key": "p2"},
+            {"session_id": 10, "page_key": "p3"},
+            {"session_id": 12, "page_key": "p4"},
+            {"session_id": 12, "page_key": "p5"},
+        ]
+        # p1, p2 đã bị xóa khỏi scanned_pages -> chỉ còn p3, p4, p5, p6
+        scanned_pages = [
+            {"owner_key": "u1", "page_key": "p3", "matched_hashtags": "#test"},
+            {"owner_key": "u1", "page_key": "p4", "matched_hashtags": '["#họctiếngđức"]'},
+            {"owner_key": "u1", "page_key": "p5", "matched_hashtags": "#họctiếngđức, #khác"},
+            {"owner_key": "u1", "page_key": "p6", "matched_hashtags": "#họcơ"},
+        ]
+
+        def norm_kw(s: str) -> str:
+            return re.sub(r"^#+", "", s.strip()).lower()
+
+        def page_matches_kw(sp, kw: str, norm: str, rx: str) -> bool:
+            in_sess = any(
+                ssp["page_key"] == sp["page_key"]
+                and any(
+                    s["id"] == ssp["session_id"]
+                    and s["owner_key"] == "u1"
+                    and (s["keyword"] == kw or norm_kw(s["keyword"]) == norm)
+                    for s in sessions
+                )
+                for ssp in session_pages
+            )
+            mh = (sp.get("matched_hashtags") or "").lower()
+            in_tag = bool(norm) and bool(re.search(rx, mh))
+            return in_sess or in_tag
+
+        class FakeDB:
+            def fetch_all(self_inner, sql, params=()):
+                s = " ".join(sql.split())
+                if "FROM page_scan_sessions s" in s and "GROUP BY s.keyword" in s:
+                    return [
+                        {
+                            "keyword": sess["keyword"],
+                            "source_type": sess["source_type"],
+                            "session_count": 1,
+                            "last_at": sess["created_at"],
+                        }
+                        for sess in sessions
+                    ]
+                if "UNNEST" in s and "scanned_pages sp" in s:
+                    kws, norms, rxs, owner, _owner2 = params
+                    out = []
+                    for kw, nrm, rx in zip(kws, norms, rxs):
+                        cnt = len({sp["page_key"] for sp in scanned_pages if sp["owner_key"] == owner and page_matches_kw(sp, kw, nrm, rx)})
+                        out.append({"kw": kw, "page_count": cnt})
+                    return out
+                raise AssertionError(f"Unexpected SQL in fetch_all: {s}")
+
+        with patch.object(router_mod, "db", FakeDB()), patch.object(router_mod, "_get_owner", return_value="u1"):
+            res = await router_mod.list_search_keywords()
+
+        by_kw = {r["keyword"]: r["page_count"] for r in res["items"]}
+        self.assertEqual(by_kw["#test"], 1)
+        self.assertEqual(by_kw["#học"], 0)
+        self.assertEqual(by_kw["#họctiếngđức"], 2)
+
+        cond, cond_params = router_mod._build_source_keyword_cond("sp", "u1", "#học")
+        self.assertNotIn("LIKE", cond)
+        rx_hoc = cond_params[-1]
+        self.assertIsNone(re.search(rx_hoc, '["#họctiếngđức"]'))
+        self.assertIsNone(re.search(rx_hoc, "#họcơ"))
+        self.assertIsNotNone(re.search(rx_hoc, '["#học", "#khác"]'))
+        self.assertIsNotNone(re.search(rx_hoc, "#học, #khác"))
+
+    def test_memberships_joins_scanned_pages(self):
+        import importlib
+        router_mod = importlib.import_module("modules.module_11_page_scanner.api.router")
+
+        captured = []
+
+        class FakeDB:
+            def fetch_all(self_inner, sql, params=()):
+                captured.append(" ".join(sql.split()))
+                return [{"id": 5, "name": "TEST 5", "color": "#2563EB", "page_keys": ["p3"]}]
+
+        with patch.object(router_mod, "db", FakeDB()), patch.object(router_mod, "_get_owner", return_value="u1"):
+            res = router_mod.page_list_memberships(router_mod.PageKeysInput(page_keys=["p1", "p2", "p3"]))
+
+        self.assertEqual(len(captured), 1)
+        self.assertIn("JOIN scanned_pages sp", captured[0])
+        self.assertEqual(res["items"][0]["page_keys"], ["p3"])
+
+
 if __name__ == "__main__":
     unittest.main()
