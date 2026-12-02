@@ -263,16 +263,10 @@ class LicenseMiddleware:
       return
     path = scope.get("path") or ""
     method = scope.get("method") or ""
-    is_public_page_avatar = (
-      method == "GET"
-      and path.startswith("/api/facebook/pages/")
-      and path.endswith("/avatar")
-    )
     if (
       method != "OPTIONS"
       and path.startswith("/api/")
       and path not in _PUBLIC_API
-      and not is_public_page_avatar
       and not path.startswith("/api/v1/")
     ):
       headers = {

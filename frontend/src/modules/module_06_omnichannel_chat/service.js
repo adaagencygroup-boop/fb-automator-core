@@ -33,21 +33,6 @@ export function displayMediaUrl(url) {
 }
 
 /**
- * Kiểm tra link CDN Facebook (`fbcdn.net` / `fbsbx.com`) đã hết hạn hay chưa
- * dựa vào tham số `oe=<hex_unix_timestamp>` trên URL.
- */
-export function isFbCdnUrlExpired(url) {
-  const s = String(url || "");
-  if (!s || s.startsWith("blob:") || s.startsWith("data:")) return false;
-  if (!/fbcdn\.net|fbsbx\.com/i.test(s)) return false;
-  const match = s.match(/[?&]oe=([0-9a-fA-F]+)/);
-  if (!match) return false;
-  const expiryMs = parseInt(match[1], 16) * 1000;
-  if (!Number.isFinite(expiryMs)) return false;
-  return expiryMs <= Date.now() + 60_000;
-}
-
-/**
  * Backend lưu đính kèm dưới dạng text có tiền tố, vd "[image] https://...".
  * Bóc ra thành { text, attachment } để hiển thị đúng ảnh/tệp thay vì in ra link.
  * Dùng chung cho cả tải lịch sử (getMessages) lẫn tin realtime qua WebSocket.

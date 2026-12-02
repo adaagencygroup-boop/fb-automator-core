@@ -1,9 +1,6 @@
-import os
 import time
 import math
-import requests
 from fastapi import APIRouter, Depends, HTTPException, status, Request, Query
-from fastapi.responses import RedirectResponse
 from sqlalchemy.orm import Session
 from sqlalchemy import text
 from typing import List, Optional, Dict, Union
@@ -243,47 +240,6 @@ def get_local_pages(
         )
 
     return results
-
-
-@router.get("/pages/{page_id}/avatar")
-def get_page_avatar(page_id: str, db: Session = Depends(get_db)):
-    """Lấy ảnh đại diện mới nhất của Fanpage từ Graph API, cập nhật DB và redirect."""
-    page_repo = PageRepository(db)
-    page = page_repo.get_by_page_id(page_id)
-    graph_ver = os.getenv("FACEBOOK_GRAPH_API_VERSION", "v19.0")
-    fallback_url = f"https://graph.facebook.com/{page_id}/picture?type=normal"
-
-    params = {"type": "normal", "redirect": "false"}
-    if page and page.page_access_token:
-        params["access_token"] = page.page_access_token
-
-    fresh_url = None
-    try:
-        resp = requests.get(
-            f"https://graph.facebook.com/{graph_ver}/{page_id}/picture",
-            params=params,
-            timeout=10,
-        )
-        if resp.status_code == 200:
-            data = resp.json()
-            fresh_url = (data.get("data") or {}).get("url")
-    except Exception as exc:
-        print(f"[Page Avatar] Refresh failed for page {page_id}: {exc}")
-
-    if fresh_url and page:
-        try:
-            page.avatar_url = fresh_url
-            db.commit()
-        except Exception as db_exc:
-            db.rollback()
-            print(f"[Page Avatar] DB update failed for page {page_id}: {db_exc}")
-
-    return RedirectResponse(
-        url=fresh_url or fallback_url,
-        status_code=302,
-        headers={"Cache-Control": "no-store"},
-    )
-
 
 @router.post("/sync-by-token", response_model=SyncByTokenResponse)
 def sync_by_user_token(
