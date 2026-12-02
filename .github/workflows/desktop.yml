@@ -139,7 +139,7 @@ jobs:
             --version "$VERSION" \
             --tag "$GITHUB_REF_NAME" \
             --repo "${{ github.repository }}" \
-            --notes "Desktop Release $GITHUB_REF_NAME" \
+            --notes "[BAT_BUOC] Desktop Release $GITHUB_REF_NAME" \
             --artifact-dir release-artifacts \
             --out latest.json
           echo "---- latest.json ----"
