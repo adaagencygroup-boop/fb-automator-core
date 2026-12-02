@@ -16,12 +16,15 @@ from __future__ import annotations
 
 import logging
 import re
+import threading
 import time
 import urllib.parse
 from contextlib import suppress
 from typing import Any, Dict, List, Optional, Set
 
 logger = logging.getLogger(__name__)
+_GROUP_SOURCE_DRIVER_IDLE_SECONDS = 180
+_GROUP_SOURCE_DRIVER_TIMER_LOCK = threading.Lock()
 
 GROUP_REFERENCE_RE = re.compile(
     r"^(?:(?:https?://)?(?:(?:www|m|web|touch|mbasic)\.)?(?:facebook|fb)\.com/)?"
@@ -52,12 +55,12 @@ def read_group_activity_from_about(driver, group_uid: str) -> str | None:
     about_url = f"https://www.facebook.com/groups/{urllib.parse.quote(group_uid, safe='')}/about/"
     try:
         driver.get(about_url)
-        for _ in range(7):
+        for _ in range(5):
             text = driver.execute_script("return document.body.innerText || '';") or ""
             activity = parse_group_activity(text)
             if activity:
                 return activity
-            time.sleep(0.5)
+            time.sleep(0.35)
     except Exception as exc:
         logger.debug("Cannot read group activity from %s: %s", about_url, exc)
     return None
@@ -69,10 +72,17 @@ def collect_group_search_results(driver, extract_script: str, scroll_count: int,
     stale_scrolls = 0
     for index in range(scroll_count + 1):
         previous_count = len(found)
+        items = driver.execute_script(extract_script) or []
         if index:
             driver.execute_script("window.scrollTo(0, document.body.scrollHeight);")
-            time.sleep(2)
-        for item in driver.execute_script(extract_script) or []:
+            # Wait for Facebook to append cards, but don't pay a fixed 2s when
+            # the next batch is already available.
+            for _ in range(8):
+                items = driver.execute_script(extract_script) or []
+                if any(item.get("url") and item.get("url") not in found for item in items):
+                    break
+                time.sleep(0.25)
+        for item in items:
             url = item.get("url")
             if url and url not in found:
                 found[url] = item
@@ -82,6 +92,49 @@ def collect_group_search_results(driver, extract_script: str, scroll_count: int,
         if index >= 3 and stale_scrolls >= 3:
             break
     return list(found.values())
+
+
+def _cancel_group_source_driver_expiry(driver) -> None:
+    with _GROUP_SOURCE_DRIVER_TIMER_LOCK:
+        timer = getattr(driver, "_group_source_expiry_timer", None)
+        if timer:
+            timer.cancel()
+            driver._group_source_expiry_timer = None
+
+
+def _expire_group_source_driver(driver, timer) -> None:
+    with _GROUP_SOURCE_DRIVER_TIMER_LOCK:
+        if getattr(driver, "_group_source_expiry_timer", None) is not timer:
+            return
+        driver._group_source_expiry_timer = None
+
+    lock = getattr(driver, "_group_source_profile_lock", None)
+    if lock and not lock.acquire(blocking=False):
+        _schedule_group_source_driver_expiry(driver)
+        return
+    try:
+        with suppress(Exception):
+            driver.quit()
+    finally:
+        if lock:
+            lock.release()
+
+
+def _schedule_group_source_driver_expiry(driver) -> None:
+    with _GROUP_SOURCE_DRIVER_TIMER_LOCK:
+        previous = getattr(driver, "_group_source_expiry_timer", None)
+        if previous:
+            previous.cancel()
+        timer_holder = []
+        timer = threading.Timer(
+            _GROUP_SOURCE_DRIVER_IDLE_SECONDS,
+            lambda: _expire_group_source_driver(driver, timer_holder[0]),
+        )
+        timer_holder.append(timer)
+        timer.daemon = True
+        driver._group_source_expiry_timer = timer
+        driver._group_source_profile_lock = getattr(driver, "_group_source_profile_lock", None)
+        timer.start()
 
 
 def clean_group_url(raw_url: str) -> str:
@@ -250,17 +303,17 @@ def scrape_real_groups_via_browser(
             unregister_active_driver,
         )
 
+        lock = get_profile_lock(target_uid, owner=owner_val)
+        acquired_lock = lock.acquire(timeout=8)
+        if not acquired_lock:
+            logger.warning(f"[{target_uid}] Profile đang bị khóa bởi tiến trình khác.")
+            return scraped_map
+
         active_drivers = get_active_drivers(target_uid, owner=owner_val)
         if active_drivers:
             driver = active_drivers[0]
             logger.info(f"[{target_uid}] Tận dụng trình duyệt Chrome đang mở để quét nhóm từ file.")
         else:
-            lock = get_profile_lock(target_uid, owner=owner_val)
-            acquired_lock = lock.acquire(timeout=8)
-            if not acquired_lock:
-                logger.warning(f"[{target_uid}] Profile đang bị khóa bởi tiến trình khác.")
-                return scraped_map
-
             logger.info(f"[{target_uid}] Khởi động Chrome để quét thông tin thật cho {len(groups_to_scrape)} nhóm...")
             driver = open_browser(
                 uid=target_uid,
@@ -795,6 +848,7 @@ def search_facebook_via_browser(
     max_results: int = 10,
     owner: str | None = None,
     account_uids: Optional[List[str]] = None,
+    frequency_filter: str = "all",
 ) -> List[Dict[str, Any]]:
     """
     Quét trực tiếp nhóm Facebook bằng tài khoản thật qua Chrome.
@@ -819,6 +873,13 @@ def search_facebook_via_browser(
         if not target_uid:
             continue
         try:
+            if frequency_filter and frequency_filter != "all":
+                return _search_facebook_via_single_account(
+                    clean_keyword,
+                    account,
+                    max_results,
+                    include_activity=True,
+                )
             return _search_facebook_via_single_account(clean_keyword, account, max_results)
         except GroupSearchAuthenticationRequired as exc:
             auth_failed_uids.append(target_uid)
@@ -843,6 +904,7 @@ def _search_facebook_via_single_account(
     clean_keyword: str,
     account: Dict[str, Any],
     max_results: int = 10,
+    include_activity: bool = False,
 ) -> List[Dict[str, Any]]:
     """Thực thi quét nhóm Facebook bằng 1 tài khoản cụ thể qua Chrome."""
     target_uid = str(account.get("uid") or "").strip()
@@ -854,7 +916,8 @@ def _search_facebook_via_single_account(
     proxy = account.get("proxy")
 
     driver = None
-    created_new_driver = False
+    reusable_driver = False
+    keep_driver = False
     lock = None
     acquired_lock = False
 
@@ -867,12 +930,21 @@ def _search_facebook_via_single_account(
             unregister_active_driver,
         )
 
+        lock = get_profile_lock(target_uid, owner=owner)
+        acquired_lock = lock.acquire(timeout=8)
+        if not acquired_lock:
+            logger.warning("[%s] Profile is busy with another task.", target_uid)
+            return []
+
         active_drivers = get_active_drivers(target_uid, owner=owner)
         if active_drivers:
             driver = active_drivers[0]
             try:
                 # Registry có thể còn giữ driver sau khi cửa sổ Chrome/session đã bị đóng.
                 _ = driver.current_url
+                reusable_driver = bool(getattr(driver, "_group_source_reusable", False))
+                if reusable_driver:
+                    _cancel_group_source_driver_expiry(driver)
                 logger.info(f"[{target_uid}] Tận dụng trình duyệt Chrome đang mở để cào nhóm.")
             except Exception as exc:
                 logger.warning(f"[{target_uid}] Chrome session cũ không còn hợp lệ, mở session mới: {exc}")
@@ -880,12 +952,6 @@ def _search_facebook_via_single_account(
                 driver = None
                 active_drivers = []
         if not active_drivers:
-            lock = get_profile_lock(target_uid, owner=owner)
-            acquired_lock = lock.acquire(timeout=8)
-            if not acquired_lock:
-                logger.warning(f"[{target_uid}] Profile đang bị khóa bởi tiến trình khác.")
-                return []
-
             logger.info(f"[{target_uid}] Khởi động Chrome để cào dữ liệu nhóm cho từ khóa '{clean_keyword}'...")
             driver = open_browser(
                 uid=target_uid,
@@ -896,7 +962,9 @@ def _search_facebook_via_single_account(
                 verify_egress=False,
                 allow_direct_fallback=True,
             )
-            created_new_driver = True
+            reusable_driver = True
+            driver._group_source_reusable = True
+            driver._group_source_profile_lock = lock
 
             if cookie_str:
                 load_cookies(driver, cookie_str)
@@ -905,8 +973,27 @@ def _search_facebook_via_single_account(
         search_term = urllib.parse.quote(clean_keyword)
         search_url = f"https://www.facebook.com/search/groups/?q={search_term}"
         logger.info(f"[{target_uid}] Truy cập: {search_url}")
-        driver.get(search_url)
-        time.sleep(4)
+        from selenium.common.exceptions import TimeoutException
+
+        try:
+            driver.set_page_load_timeout(25)
+        except Exception:
+            pass
+        try:
+            driver.get(search_url)
+        except TimeoutException:
+            logger.warning("[%s] Facebook search navigation timed out; checking loaded group results.", target_uid)
+        for _ in range(16):
+            current_url = (driver.current_url or "").lower()
+            if "/checkpoint/" in current_url or "/login/" in current_url:
+                break
+            result_count = driver.execute_script(
+                "return (document.querySelector('[role=main]') || document)"
+                ".querySelectorAll('a[href*=\"/groups/\"]').length;"
+            ) or 0
+            if result_count >= min(8, max_results):
+                break
+            time.sleep(0.25)
         current_url = (driver.current_url or "").lower()
         if "/checkpoint/" in current_url or "/login/" in current_url:
             raise GroupSearchAuthenticationRequired(
@@ -1105,18 +1192,14 @@ def _search_facebook_via_single_account(
             if len(parsed_groups) >= max_results:
                 break
 
-        for group in parsed_groups[:10]:
-            if group["frequency"] in {"", "—"}:
-                activity = read_group_activity_from_about(driver, group["uid"])
-                if activity:
-                    group["frequency"] = activity
+        if include_activity:
+            for group in parsed_groups:
+                if group["frequency"] in {"", "—"}:
+                    activity = read_group_activity_from_about(driver, group["uid"])
+                    if activity:
+                        group["frequency"] = activity
 
-        for group in parsed_groups:
-            if group["frequency"] in {"", "—"}:
-                activity = read_group_activity_from_about(driver, group["uid"])
-                if activity:
-                    group["frequency"] = activity
-
+        keep_driver = reusable_driver
         return parsed_groups
 
     except GroupSearchAuthenticationRequired:
@@ -1125,9 +1208,12 @@ def _search_facebook_via_single_account(
         logger.error(f"Lỗi khi cào nhóm Facebook thật qua trình duyệt: {e}")
         return []
     finally:
-        if created_new_driver and driver:
-            with suppress(Exception):
-                driver.quit()
+        if driver and reusable_driver:
+            if keep_driver:
+                _schedule_group_source_driver_expiry(driver)
+            else:
+                with suppress(Exception):
+                    driver.quit()
         if acquired_lock and lock:
             with suppress(Exception):
                 lock.release()
@@ -1172,6 +1258,7 @@ def search_facebook_groups(
         candidate_limit,
         owner,
         account_uids=account_uids,
+        frequency_filter=frequency_filter,
     )
     if browser_results:
         filtered: List[Dict[str, Any]] = []
