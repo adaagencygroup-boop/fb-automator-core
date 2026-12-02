@@ -13,8 +13,8 @@ const utcTimestamp = (value?: string | null) => value
 
 /** Preview the backend rule using exact saved dates for unchanged subscriptions. */
 export function withAccountLicense<T extends LicenseDraft>(drafts: T[], user?: User | null, now = Date.now()): T[] {
-  const signup = utcTimestamp(user?.created_at);
-  let anchor = Number.isFinite(signup) ? signup : now;
+  const anchorSource = user?.status === "pending" ? NaN : utcTimestamp(user?.approved_at || user?.created_at);
+  let anchor = Number.isFinite(anchorSource) ? anchorSource : now;
   for (const draft of drafts) {
     if (draft.key === ACCOUNT_FEATURE) continue;
     const saved = user?.features?.find((feature) => feature.key === draft.key);
