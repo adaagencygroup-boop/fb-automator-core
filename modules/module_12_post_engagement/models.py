@@ -134,6 +134,10 @@ def init_models() -> None:
 def ensure_schema() -> None:
     """Engine khởi động nhanh có thể bỏ qua bước tạo bảng — tạo ở yêu cầu đầu tiên."""
     if not _schema_ready:
+        from config.constants import RUN_SCHEMA_MIGRATIONS
+        if not RUN_SCHEMA_MIGRATIONS:
+            # Bản desktop không có quyền tạo bảng; server đã tạo sẵn lúc deploy.
+            return
         init_models()
 
 

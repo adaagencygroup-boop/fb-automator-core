@@ -57,6 +57,11 @@ def _ensure_table() -> bool:
         return True
     with _table_lock:
         if not _table_ready:
+            from config.constants import RUN_SCHEMA_MIGRATIONS
+            if not RUN_SCHEMA_MIGRATIONS:
+                # Bản desktop không có quyền tạo bảng; server đã tạo sẵn lúc deploy.
+                _table_ready = True
+                return _table_ready
             try:
                 db.execute(CREATE_TABLE_SQL)
                 _table_ready = True

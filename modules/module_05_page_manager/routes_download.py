@@ -38,6 +38,10 @@ class UpdatePageKeywordsRequest(BaseModel):
   youtube_keyword: Optional[str] = None
   youtube_url: Optional[str] = None
 def ensure_page_activity_table():
+  from config.constants import RUN_SCHEMA_MIGRATIONS
+  if not RUN_SCHEMA_MIGRATIONS:
+    # Bản desktop không có quyền tạo bảng; server đã tạo sẵn lúc deploy.
+    return
   try:
     db.execute("""
       CREATE TABLE IF NOT EXISTS page_activity_logs (
