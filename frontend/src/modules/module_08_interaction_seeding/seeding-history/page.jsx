@@ -86,6 +86,7 @@ export default function SeedingHistoryPage() {
     const params = {
       page: currentPage,
       page_size: pageSize,
+      terminal_only: true,
     };
     if (typeFilter !== "ALL") params.campaign_type = typeFilter;
     if (statusFilter !== "ALL") params.status = statusFilter;
@@ -174,6 +175,7 @@ export default function SeedingHistoryPage() {
         all_records: true,
         page: 1,
         page_size: 100000,
+        terminal_only: true,
       };
 
       const isFiltered = Boolean(

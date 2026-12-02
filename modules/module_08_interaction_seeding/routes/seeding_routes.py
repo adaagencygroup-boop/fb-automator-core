@@ -3028,6 +3028,9 @@ def list_seeding_campaigns(
     all_records: bool = Query(
         False, description="Lấy toàn bộ bản ghi theo bộ lọc không giới hạn phân trang (dành cho xuất Excel)"
     ),
+    terminal_only: bool = Query(
+        False, description="Chỉ lấy chiến dịch đã kết thúc (dành cho trang lịch sử)"
+    ),
     page: int = Query(1, ge=1),
     page_size: int = Query(10, ge=1, le=100000),
     request: Request = None,
@@ -3036,6 +3039,14 @@ def list_seeding_campaigns(
 ):
     """Lấy danh sách lịch sử chiến dịch seeding thật trong DB kèm bộ lọc phân quyền người dùng (created_by) & phân trang."""
     q = db.query(SeedingCampaign)
+
+    # Trang lịch sử chỉ liệt kê các chiến dịch đã có kết quả cuối cùng.
+    # Trong Module 8 trạng thái thành công của campaign là COMPLETED;
+    # FAILED và STOPPED là các kết quả kết thúc không thành công.
+    if terminal_only:
+        q = q.filter(SeedingCampaign.status.in_(
+            ["SUCCESS", "COMPLETED", "FAILED", "STOPPED"]
+        ))
 
     # ─── PHÂN QUYỀN HIỂN THỊ THEO CREATED_BY ───
     # Seeding của user nào thì CHỈ hiển thị cho mỗi user đó. Admin được xem tất cả.
@@ -3063,7 +3074,7 @@ def list_seeding_campaigns(
     if status and status.upper().strip() not in ("ALL", "TẤT CẢ", "TAT_CA", ""):
         clean_status = status.upper().strip()
         if clean_status in ("HOÀN THÀNH", "COMPLETED", "SUCCESS"):
-            q = q.filter(SeedingCampaign.status == "COMPLETED")
+            q = q.filter(SeedingCampaign.status.in_(["SUCCESS", "COMPLETED"]))
         elif clean_status in ("ĐANG CHẠY", "RUNNING"):
             q = q.filter(SeedingCampaign.status == "RUNNING")
         elif clean_status in ("KHÔNG HOÀN THÀNH", "FAILED", "STOPPED", "THẤT BẠI"):
@@ -3438,6 +3449,9 @@ def get_seeding_stats(
         func.coalesce(func.sum(SeedingCampaign.total_success), 0),
         func.coalesce(func.sum(SeedingCampaign.total_failed), 0),
     )
+    terminal_statuses = ["SUCCESS", "COMPLETED", "FAILED", "STOPPED"]
+    q = q.filter(SeedingCampaign.status.in_(terminal_statuses))
+    sums_q = sums_q.filter(SeedingCampaign.status.in_(terminal_statuses))
 
     if current_user:
         role = (
