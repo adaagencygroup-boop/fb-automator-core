@@ -2,6 +2,6 @@
 
 import GroupCampaignWorkspace from "../workspace";
 
-export default function GroupPostModule() {
-  return <GroupCampaignWorkspace actionType="POST" />;
+export default function GroupPostModule({ freshCampaign = false }) {
+  return <GroupCampaignWorkspace actionType="POST" freshCampaign={freshCampaign} />;
 }

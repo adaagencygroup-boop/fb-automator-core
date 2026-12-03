@@ -25,7 +25,7 @@ router = APIRouter(prefix="/source", tags=["Module 07: Group source"])
 async def parse_group_source(item: ParseFileInput, owner: str | None = Depends(scoped_owner)):
     try:
         return await asyncio.to_thread(
-            parse_group_file_content, item.content, item.filter_posted, owner, item.account_uid
+            parse_group_file_content, item.content, item.filter_posted, owner, item.account_uid, item.account_uids
         )
     except Exception as exc:
         raise HTTPException(400, f"Lỗi đọc dữ liệu nhóm: {exc}") from exc

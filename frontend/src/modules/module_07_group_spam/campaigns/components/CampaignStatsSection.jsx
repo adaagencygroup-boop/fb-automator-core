@@ -24,7 +24,7 @@ export default function CampaignStatsSection({ stats }) {
       <StatCard
         title="Tương tác đã tạo"
         value={stats.interactions}
-        description="Tổng lượt đăng bài & bình luận thành công"
+        description="Tổng lượt đăng bài và bình luận thành công"
         tone="primary"
         icon={<TrendingUp className="size-4" />}
       />

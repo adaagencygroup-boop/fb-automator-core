@@ -8,18 +8,18 @@ import { SectionCard } from "../../shared/components";
 export const COMMENT_ROUTING_MODES = [
   {
     id: "balanced_rotation",
-    title: "Luồng 1: Chia đều & Xoay vòng khung giờ",
-    description: "Xáo trộn group đầu ngày, chia đều phần dư và xoay vòng lô nhóm ở các khung giờ tiếp theo.",
+    title: "Chế độ 1: Chia đều và xoay vòng theo khung giờ",
+    description: "Xáo trộn danh sách nhóm rồi chia đều cho các tài khoản; sang khung giờ tiếp theo, các tài khoản lần lượt đổi sang phần nhóm kế tiếp.",
   },
   {
     id: "shared_dedupe",
-    title: "Luồng 2: Chạy chung & Lọc trùng toàn cục",
-    description: "Mỗi nick quét toàn bộ group theo thứ tự riêng; bỏ qua bài đang hoặc đã được nick khác bình luận.",
+    title: "Chế độ 2: Chạy toàn bộ nhóm và tránh trùng bài",
+    description: "Mỗi tài khoản duyệt toàn bộ danh sách nhóm theo thứ tự riêng; tự động bỏ qua bài viết đã có tài khoản khác bình luận.",
   },
   {
     id: "recent_first",
-    title: "Luồng 3: Săn bài viết mới đăng (Ưu tiên tốc độ phủ)",
-    description: "Chia nhau quét nhóm, bình luận đúng 1 bài mới nhất trong giới hạn phút rồi chuyển nhóm.",
+    title: "Chế độ 3: Ưu tiên bài viết mới đăng gần đây",
+    description: "Các tài khoản chia nhau quét nhóm, chỉ bình luận một bài viết mới nhất trong khoảng thời gian đã chọn rồi chuyển sang nhóm khác.",
   },
 ];
 
@@ -41,22 +41,22 @@ export default function GroupCommentRoutingSection({
   return (
     <SectionCard
       number={stepNumber}
-      title={`Chế độ điều phối ${actionLabel} (${modes.length} Luồng)`}
+      title={`Cách phân bổ nhóm để ${actionLabel} (${modes.length} chế độ)`}
       description={contentType === "post"
-        ? "Chia đều nhóm giữa các tài khoản hoặc cho mỗi tài khoản chạy toàn bộ nhóm đã chọn."
-        : "Chọn chiến lược chia nhóm, lọc trùng bài viết và ưu tiên bài mới."}
+        ? "Chọn giữa việc chia đều nhóm cho các tài khoản hoặc để mỗi tài khoản đăng hết toàn bộ nhóm đã chọn."
+        : "Chọn cách phân bổ danh sách nhóm giữa các tài khoản, tránh trùng lặp bình luận hoặc ưu tiên bài viết mới."}
       className="relative z-10"
     >
-      <div className="grid gap-3 lg:grid-cols-2" role="group" aria-label={`Chiến lược điều phối ${actionLabel}`}>
+      <div className="grid gap-3 lg:grid-cols-2" role="group" aria-label={`Cách phân bổ nhóm để ${actionLabel}`}>
         {modes.map((mode) => {
           const postMode = contentType === "post" ? {
             balanced_rotation: {
-              title: "Luồng 1: Chia đều & xoay vòng khung giờ",
-              description: "Chia đều nhóm cho các tài khoản; ở khung giờ sau, các tài khoản lần lượt nhận lô nhóm kế tiếp.",
+              title: "Chế độ 1: Chia đều và xoay vòng theo khung giờ",
+              description: "Chia đều danh sách nhóm cho các tài khoản; nếu hẹn nhiều khung giờ, các tài khoản sẽ luân phiên nhận phần nhóm tiếp theo.",
             },
             shared_dedupe: {
-              title: "Luồng 2: Mỗi tài khoản chạy toàn bộ nhóm",
-              description: "Mỗi tài khoản đăng vào toàn bộ nhóm đã chọn theo thứ tự riêng.",
+              title: "Chế độ 2: Mỗi tài khoản đăng vào toàn bộ nhóm",
+              description: "Mỗi tài khoản sẽ tự đăng bài lần lượt vào tất cả các nhóm đã chọn theo thứ tự ngẫu nhiên.",
             },
           }[mode.id] : null;
           const selected = routingMode === mode.id;
@@ -102,7 +102,7 @@ export default function GroupCommentRoutingSection({
         </div>
       )}
       {showCommentLimit && !isRecent && <label className="mt-4 block text-sm font-semibold text-slate-600 lg:w-[calc(50%_-_6px)]" htmlFor="group-comments-per-group">
-        {routingMode === "shared_dedupe" ? "Số bài bình luận tối đa mỗi nhóm / tài khoản" : "Số bài bình luận tối đa mỗi nhóm"}
+        {routingMode === "shared_dedupe" ? "Số bài viết bình luận tối đa cho mỗi nhóm trên từng tài khoản" : "Số bài viết bình luận tối đa ở mỗi nhóm"}
         <span className="relative mt-1.5 block">
           <Layers className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-slate-400" aria-hidden="true" />
           <Input

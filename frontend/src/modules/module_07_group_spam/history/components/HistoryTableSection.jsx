@@ -59,7 +59,7 @@ export default function HistoryTableSection({
         <Table className="text-sm">
           <TableHeader>
             <TableRow className="hover:bg-transparent">
-              <TableHead className="w-14 text-center">STT</TableHead>
+              <TableHead className="w-20 text-center">Số thứ tự</TableHead>
               <TableHead className="w-[145px]">Thời gian</TableHead>
               <TableHead className="w-[100px]">Loại</TableHead>
               <TableHead className="min-w-[150px] max-w-[200px]">Chiến dịch</TableHead>
@@ -153,32 +153,34 @@ export default function HistoryTableSection({
                     </span>
                   </TableCell>
                   <TableCell className="text-right whitespace-nowrap">
-                    {item.status !== "FAILED" && item.result_url ? (
-                      <button
-                        type="button"
-                        onClick={() => onOpenResult(item)}
-                        disabled={Boolean(openingRecordId)}
-                        className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-primary shadow-2xs transition-colors hover:bg-slate-50"
-                        title={
-                          item.has_permalink
-                            ? `Mở bài viết bằng Chrome profile của UID ${item.account_uid}`
-                            : `Chưa có liên kết bài viết riêng — mở nhóm bằng Chrome profile của UID ${item.account_uid}`
-                        }
-                      >
-                        {openingRecordId === item.id ? (
-                          <RotateCcw className="size-3.5 animate-spin" />
-                        ) : (
-                          <ExternalLink className="size-3.5" />
-                        )}
-                        <span>
-                          {openingRecordId === item.id
-                            ? "Đang mở"
-                            : item.has_permalink
-                              ? "Mở bài viết"
-                              : "Mở nhóm"}
-                        </span>
-                      </button>
-                    ) : null}
+                    {item.status !== "FAILED" && item.result_url ? (() => {
+                      const isComment = String(item.action_type || "").toUpperCase() === "COMMENT";
+                      const openLabel = item.has_permalink
+                        ? (isComment ? "Mở bình luận" : "Mở bài đăng")
+                        : "Mở nhóm";
+                      return (
+                        <button
+                          type="button"
+                          onClick={() => onOpenResult(item)}
+                          disabled={Boolean(openingRecordId)}
+                          className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-primary shadow-2xs transition-colors hover:bg-slate-50"
+                          title={
+                            item.has_permalink
+                              ? `${openLabel} bằng trình duyệt của tài khoản ${item.account_uid}`
+                              : `Chưa có đường dẫn ${isComment ? "bình luận" : "bài đăng"} riêng — mở trang nhóm bằng trình duyệt của tài khoản ${item.account_uid}`
+                          }
+                        >
+                          {openingRecordId === item.id ? (
+                            <RotateCcw className="size-3.5 animate-spin" />
+                          ) : (
+                            <ExternalLink className="size-3.5" />
+                          )}
+                          <span>
+                            {openingRecordId === item.id ? "Đang mở" : openLabel}
+                          </span>
+                        </button>
+                      );
+                    })() : null}
                   </TableCell>
                 </TableRow>
               ))

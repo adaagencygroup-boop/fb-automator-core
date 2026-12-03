@@ -13,7 +13,7 @@ export function PageHeader({
   description,
   button,
   action,
-  uppercase = true,
+  uppercase = false,
   className = "",
 }) {
   const finalDesc = desc ?? description;
@@ -23,12 +23,12 @@ export function PageHeader({
     <div className={`flex flex-wrap items-start justify-between gap-4 ${className}`}>
       <div className="min-w-0 flex-1">
         <h1
-          className={`font-heading text-2xl font-bold tracking-tight text-slate-800 ${uppercase ? "uppercase" : ""
+          className={`font-heading text-xl font-semibold tracking-tight text-slate-800 sm:text-2xl ${uppercase ? "uppercase" : ""
             }`}
         >
           {heading}
         </h1>
-        {finalDesc && <p className="mt-1 text-sm text-slate-400">{finalDesc}</p>}
+        {finalDesc && <p className="mt-1 max-w-4xl text-sm leading-6 text-slate-500">{finalDesc}</p>}
       </div>
       {finalAction && (
         <div className="shrink-0">
@@ -55,17 +55,17 @@ export function PageHeader({
 
 const STAT_TONES = {
   primary: {
-    title: "text-slate-400",
+    title: "text-slate-600",
     iconBox: "bg-blue-50 text-primary",
     badge: "text-primary",
   },
   emerald: {
-    title: "text-emerald-600",
+    title: "text-slate-600",
     iconBox: "bg-emerald-50 text-emerald-600",
     badge: "text-emerald-600",
   },
   rose: {
-    title: "text-rose-500",
+    title: "text-slate-600",
     iconBox: "bg-rose-50 text-rose-500",
     badge: "text-rose-500",
   },
@@ -85,34 +85,34 @@ export function StatCard({
   const finalDesc = desc ?? description;
 
   return (
-    <div className={`h-full transition-transform duration-200 hover:-translate-y-1 ${className}`}>
+    <div className={`min-w-0 h-full ${className}`}>
       <Card
-        className="group h-full border-slate-200 bg-white p-5 shadow-xs transition-all duration-200 hover:border-slate-300 hover:shadow-md hover:cursor-pointer"
+        className="h-full rounded-xl border-slate-200 bg-white p-4 shadow-xs sm:p-5"
       >
         <div className="flex items-center justify-between">
-          <p className={`text-base font-semibold uppercase tracking-wider ${palette.title}`}>
+          <p className={`text-sm font-medium ${palette.title}`}>
             {title}
           </p>
           {icon && (
             <span
-              className={`flex size-12 items-center justify-center rounded-lg transition-transform duration-200 group-hover:scale-110 ${palette.iconBox}`}
+              className={`flex size-10 shrink-0 items-center justify-center rounded-lg ${palette.iconBox}`}
             >
               {icon}
             </span>
           )}
         </div>
         <div className="mt-2 flex items-baseline gap-2">
-          <span className="text-3xl font-bold text-slate-800">{value}</span>
+          <span className="text-3xl font-semibold tracking-tight text-slate-800">{value}</span>
           {badge && <span className={`text-sm font-bold ${palette.badge}`}>{badge}</span>}
         </div>
-        {finalDesc && <p className="mt-1 text-xs text-slate-400">{finalDesc}</p>}
+        {finalDesc && <p className="mt-1 text-xs leading-5 text-slate-500">{finalDesc}</p>}
       </Card>
     </div>
   );
 }
 
 export function SearchFilterCard({
-  title = "Tìm kiếm Và bộ lọc",
+  title = "Tìm kiếm và bộ lọc",
   searchValue = "",
   onSearchChange,
   searchPlaceholder = "Tìm kiếm...",
@@ -129,7 +129,7 @@ export function SearchFilterCard({
   children,
 }) {
   return (
-    <Card className={`border-slate-200/80 bg-white p-5 shadow-xs ${className}`}>
+    <Card className={`min-w-0 rounded-xl border-slate-200 bg-white p-4 shadow-xs sm:p-5 ${className}`}>
       <form
         onSubmit={(e) => {
           e.preventDefault();
@@ -139,8 +139,8 @@ export function SearchFilterCard({
       >
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
-            <SlidersHorizontal className=" text-blue-600" size={20} />
-            <h2 className="text-base font-semibold text-slate-800 uppercase tracking-wider">{title}</h2>
+            <SlidersHorizontal className="text-primary" size={18} />
+            <h2 className="text-base font-semibold text-slate-800">{title}</h2>
           </div>
         </div>
 
@@ -161,7 +161,8 @@ export function SearchFilterCard({
               <Button
                 type="button"
                 onClick={onReset}
-                className="h-10 shrink-0 gap-1.5 bg-blue-600 px-4 text-sm font-semibold text-white shadow-xs hover:bg-blue-700"
+                variant="outline"
+                className="h-10 shrink-0 gap-1.5 border-slate-200 px-4 text-sm font-medium text-slate-700 hover:bg-slate-50"
               >
                 <RotateCcw size={16} />
                 {resetLabel}
@@ -216,10 +217,10 @@ export function SearchFilterCard({
   );
 }
 
-export function SectionCard({ number, title, description, aside, children, className = "", contentClassName = "px-4 py-4 sm:px-6 sm:py-5" }) {
+export function SectionCard({ number, title, description, aside, children, className = "", contentClassName = "p-4 sm:p-5" }) {
   return (
-    <Card className={`min-w-0 overflow-hidden border-slate-200 shadow-sm ${className}`}>
-      <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 px-4 py-4 sm:flex-nowrap sm:gap-4 sm:px-6 sm:py-5">
+    <Card className={`min-w-0 overflow-hidden rounded-xl border-slate-200 bg-white shadow-xs ${className}`}>
+      <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 p-4 sm:flex-nowrap sm:gap-4 sm:px-5">
         <div className="flex min-w-0 items-start gap-3">
           {number && (
             <span className="flex size-7 shrink-0 items-center justify-center rounded-full bg-primary text-xs font-bold text-white">
@@ -227,8 +228,8 @@ export function SectionCard({ number, title, description, aside, children, class
             </span>
           )}
           <div className="min-w-0">
-            <h3 className="font-heading text-base font-bold leading-5 text-slate-800 uppercase">{title}</h3>
-            {description && <p className="mt-0.5 text-xs leading-4 text-slate-400">{description}</p>}
+            <h3 className="font-heading text-base font-semibold leading-6 text-slate-800">{title}</h3>
+            {description && <p className="mt-0.5 text-xs leading-5 text-slate-500">{description}</p>}
           </div>
         </div>
         {aside && <div className="shrink-0">{aside}</div>}
@@ -291,12 +292,12 @@ export function normalizeAccount(account, index) {
   const name =
     account.profile_name ||
     account.name ||
-    (account.uid ? `Nick FB (${account.uid})` : `Tài khoản ${index + 1}`);
+    (account.uid ? `Tài khoản Facebook (${account.uid})` : `Tài khoản ${index + 1}`);
 
   const rawStatus = account.status ? String(account.status).toUpperCase() : null;
   const status = rawStatus === "LIVE" ? "LIVE" : rawStatus === "DIE" ? "DIE" : rawStatus || "UNKNOWN";
 
-  const subtitle = account.email || account.mail || "Chưa có email";
+  const subtitle = account.email || account.mail || "Chưa có thư điện tử";
 
   return {
     ...account,

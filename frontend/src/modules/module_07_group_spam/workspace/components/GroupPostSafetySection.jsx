@@ -1,13 +1,12 @@
 "use client";
 
 import React from "react";
-import { ShieldCheck } from "lucide-react";
 import { Input } from "@/components/ui/input";
-import { CheckLabel } from "../../shared/components";
+import { CheckLabel, SectionCard } from "../../shared/components";
 
-function NumericSetting({ label, value, onChange, min = 0, max, disabled, id, hideLabel = false }) {
+function NumericSetting({ label, value, onChange, onAfterBlur, min = 0, max, disabled, id, hideLabel = false }) {
   return (
-    <label htmlFor={id} className="block min-w-0 text-xs font-medium text-slate-600">
+    <label htmlFor={id} className="block min-w-0 text-sm font-semibold text-slate-600">
       <span className={hideLabel ? "sr-only" : "mb-1.5 block"}>{label}</span>
       <Input
         id={id}
@@ -16,7 +15,11 @@ function NumericSetting({ label, value, onChange, min = 0, max, disabled, id, hi
         max={max}
         value={value}
         onChange={(event) => onChange(event.target.value)}
-        onBlur={() => onChange(String(Math.min(max, Math.max(min, Math.trunc(Number(value) || min)))))}
+        onBlur={() => {
+          const clamped = String(Math.min(max, Math.max(min, Math.trunc(Number(value) || min))));
+          onChange(clamped);
+          onAfterBlur?.(clamped);
+        }}
         disabled={disabled}
         className="h-9 bg-white text-center text-sm font-medium"
       />
@@ -36,38 +39,37 @@ export default function GroupPostSafetySection({
   transformContent = true,
   setTransformContent,
   isLocked = false,
+  stepNumber = "10",
+  actionType = "POST",
 }) {
+  const isComment = actionType === "COMMENT";
   return (
-    <section
-      aria-label="Bảo vệ tài khoản & Chống spam đăng bài"
-      className="relative z-10 rounded-xl border border-slate-200 bg-white p-5 shadow-xs"
+    <SectionCard
+      number={stepNumber}
+      title={isComment ? "Bảo vệ tài khoản và hạn chế bình luận lặp" : "Bảo vệ tài khoản và chống spam khi đăng bài"}
+      description={isComment
+        ? "Giãn cách thời điểm bắt đầu giữa các tài khoản, tương tác tự nhiên trước khi bình luận và tự tạm dừng nếu liên tục gặp lỗi."
+        : "Tự động chia nhỏ danh sách nhóm, giãn cách thời điểm bắt đầu giữa các tài khoản, tương tác tự nhiên trước khi đăng và tự tạm dừng nếu liên tục bị chặn."}
+      className="relative z-10"
     >
-      <div className="mb-4 flex items-center gap-3">
-        <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-emerald-50 text-emerald-600">
-          <ShieldCheck className="size-4" />
-        </span>
-        <div className="min-w-0">
-          <h3 className="text-base font-semibold text-slate-800">
-            Bảo vệ tài khoản &amp; Chống spam đăng bài
-          </h3>
-          <p className="text-xs text-slate-500">
-            Chia lô group độc lập, biến đổi kỹ thuật text/hash ảnh, tương tác đệm và cầu dao tự tạm dừng.
-          </p>
-        </div>
-      </div>
-
       <div className="grid gap-3 lg:grid-cols-2">
         <fieldset className="min-w-0">
-          <legend className="mb-1.5 text-xs font-medium text-slate-600">
-            Lệch pha khởi chạy giữa các nick (giây)
+          <legend className="mb-1.5 text-sm font-semibold text-slate-600">
+            Giãn cách thời điểm bắt đầu giữa các tài khoản (giây)
           </legend>
           <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2">
             <NumericSetting
               id="group-phase-min"
-              label="Lệch pha tối thiểu (giây)"
+              label="Thời gian giãn cách tối thiểu (giây)"
               hideLabel
               value={phaseMin}
               onChange={setPhaseMin}
+              onAfterBlur={(clamped) => {
+                const curMax = Number(phaseMax);
+                if (!Number.isNaN(curMax) && Number(clamped) > curMax) {
+                  setPhaseMax(clamped);
+                }
+              }}
               min={0}
               max={3600}
               disabled={isLocked}
@@ -75,10 +77,16 @@ export default function GroupPostSafetySection({
             <span className="text-sm text-slate-400" aria-hidden="true">–</span>
             <NumericSetting
               id="group-phase-max"
-              label="Lệch pha tối đa (giây)"
+              label="Thời gian giãn cách tối đa (giây)"
               hideLabel
               value={phaseMax}
               onChange={setPhaseMax}
+              onAfterBlur={(clamped) => {
+                const curMin = Number(phaseMin);
+                if (!Number.isNaN(curMin) && Number(clamped) < curMin) {
+                  setPhaseMin(clamped);
+                }
+              }}
               min={0}
               max={3600}
               disabled={isLocked}
@@ -88,7 +96,7 @@ export default function GroupPostSafetySection({
 
         <NumericSetting
           id="group-failure-limit"
-          label="Cầu dao tạm dừng sau (lỗi chặn liên tiếp)"
+          label={isComment ? "Tự động tạm dừng sau số lỗi bình luận liên tiếp" : "Tự động tạm dừng sau số lỗi bị chặn liên tiếp"}
           value={failureLimit}
           onChange={setFailureLimit}
           min={1}
@@ -102,15 +110,19 @@ export default function GroupPostSafetySection({
           checked={Boolean(warmInteraction)}
           onCheckedChange={(checked) => setWarmInteraction?.(Boolean(checked))}
         >
-          Tương tác đệm trước khi đăng (lướt bảng tin 20–40s + thả like 1–2 bài)
+          {isComment
+            ? "Tương tác tự nhiên trước khi bình luận (lướt bảng tin từ 20 đến 40 giây và bấm thích từ 1 đến 2 bài viết)"
+            : "Tương tác tự nhiên trước khi đăng (lướt bảng tin từ 20 đến 40 giây và bấm thích từ 1 đến 2 bài viết)"}
         </CheckLabel>
         <CheckLabel
           checked={Boolean(transformContent)}
           onCheckedChange={(checked) => setTransformContent?.(Boolean(checked))}
         >
-          Biến đổi kỹ thuật nội dung &amp; hash ảnh (Spin Text, ký tự ẩn chống trùng, xóa EXIF / crop nhẹ)
+          {isComment
+            ? "Tự động làm mới nội dung và hình ảnh bình luận để hạn chế nội dung trùng lặp"
+            : "Tự động làm mới nội dung và hình ảnh (trộn câu chữ ngẫu nhiên, thêm ký tự ẩn chống trùng lặp, xóa thông tin gốc và cắt nhẹ viền ảnh)"}
         </CheckLabel>
       </div>
-    </section>
+    </SectionCard>
   );
 }

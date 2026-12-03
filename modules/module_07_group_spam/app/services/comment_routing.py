@@ -57,11 +57,23 @@ def post_timestamp(value: Any, now: datetime | None = None) -> float | None:
             return parsed.timestamp()
     except ValueError:
         pass
-    if text in {"just now", "vừa xong", "vừa đăng", "now"}:
+    if text in {"just now", "vừa xong", "vừa đăng", "mới xong", "now"}:
         return now.timestamp()
-    match = re.fullmatch(r"(\d+)\s*(seconds?|secs?|s|giây|minutes?|mins?|m|phút|hours?|hrs?|h|giờ)(?:\s*(?:ago|trước))?", text)
+    cleaned = re.sub(r"^(?:khoảng|about)\s+", "", text)
+    cleaned = re.sub(r"[\s·•,|.\-]+$", "", cleaned).strip()
+    if cleaned in {"just now", "vừa xong", "vừa đăng", "mới xong", "now"}:
+        return now.timestamp()
+    match = re.fullmatch(
+        r"(\d+)\s*(seconds?|secs?|sec|s|giây|minutes?|mins?|min|m|phút|ph|p|hours?|hrs?|hr|h|giờ|g)(?:\s*(?:ago|trước))?",
+        cleaned,
+    )
     if match:
         unit = match.group(2)
-        multiplier = 3600 if unit in {"h", "giờ"} or unit.startswith(("hour", "hr")) else 60 if unit in {"m", "phút"} or unit.startswith("min") else 1
+        if unit in {"h", "g", "giờ"} or unit.startswith(("hour", "hr")):
+            multiplier = 3600
+        elif unit in {"m", "ph", "p", "phút"} or unit.startswith("min"):
+            multiplier = 60
+        else:
+            multiplier = 1
         return now.timestamp() - int(match.group(1)) * multiplier
     return None

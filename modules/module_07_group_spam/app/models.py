@@ -18,3 +18,5 @@ def init_models() -> None:
         db.execute(SCHEMA_PATH.read_text(encoding="utf-8"))
     except Exception as exc:
         raise RuntimeError(f"Module 7 database initialization failed: {exc}") from exc
+    from .services.campaign import campaign_manager
+    campaign_manager.recover_scheduled_runs()

@@ -7,6 +7,7 @@ from modules.module_07_group_spam.app.routes.campaign_management import _is_post
 from modules.module_07_group_spam.app.services.campaign import (
     FacebookGroupPoster,
     _canonicalize_group_post_url,
+    _extract_post_id_from_url,
     _normalize_post_match_text,
 )
 
@@ -75,16 +76,28 @@ class _FakeElement:
 
 
 class _FakeDriver:
-    def __init__(self, pre_articles: list[_FakeArticle], post_articles: list[_FakeArticle]):
+    def __init__(
+        self,
+        pre_articles: list[_FakeArticle],
+        post_articles: list[_FakeArticle],
+        *,
+        hook_capture: dict | None = None,
+        chrono_articles: list[_FakeArticle] | None = None,
+    ):
         self.current_url = "https://www.facebook.com/groups/1319048119650867"
         self._pre_articles = pre_articles
         self._post_articles = post_articles
+        self._chrono_articles = chrono_articles
+        self._hook_capture = hook_capture
         self._dialog_open = False
         self._submitted = False
+        self._chrono_loaded = False
         self.share_clicked = False
 
     def get(self, url: str):
         self.current_url = url
+        if "sorting_setting=CHRONOLOGICAL" in url:
+            self._chrono_loaded = True
 
     def find_element(self, by, tag: str):
         return _FakeElement("Group feed")
@@ -99,12 +112,19 @@ class _FakeDriver:
         if "@aria-label='Đăng'" in xpath:
             return [_FakeElement("Đăng")] if self._dialog_open else []
         if "//div[@role='article']" in xpath:
+            if self._chrono_loaded and self._chrono_articles is not None:
+                return self._chrono_articles
             return self._post_articles if self._submitted else self._pre_articles
         return []
 
     def execute_script(self, script: str, *args):
         if "document.readyState" in script:
             return "complete"
+        if "window.__fbPostSubmitCapture || null" in script:
+            return self._hook_capture
+        if "window.__fbPostSubmitCapture.active = false" in script and isinstance(self._hook_capture, dict):
+            self._hook_capture["active"] = False
+            return None
         if "arguments[0].click()" in script and args:
             target = args[0]
             if isinstance(target, _FakeButton):
@@ -116,8 +136,14 @@ class _FakeDriver:
                 elif target.text == "Đăng":
                     self._dialog_open = False
                     self._submitted = True
+        if "execCommand('insertText'" in script and len(args) >= 2:
+            args[0].text = str(args[1])
+            return None
+        if "execCommand('delete'" in script and args:
+            args[0].text = ""
+            return None
         if "innerText || arguments[0].textContent" in script:
-            return ""
+            return getattr(args[0], "text", "") if args else ""
         return None
 
 
@@ -247,3 +273,107 @@ class PostPermalinkTests(unittest.TestCase):
         )
         self.assertFalse(result["share_link_copied"])
         self.assertFalse(old_share_btn.clicked)
+
+    def test_pfbid_post_ids_and_canonical_group_urls_are_supported(self):
+        pfbid = "pfbid02XyZ987AbCdEf"
+        self.assertEqual(
+            _extract_post_id_from_url(f"https://www.facebook.com/groups/1319048119650867/posts/{pfbid}/"),
+            pfbid,
+        )
+        self.assertEqual(
+            _canonicalize_group_post_url(
+                f"https://www.facebook.com/groups/1319048119650867/permalink/{pfbid}/?__cft__[0]=abc",
+                "https://facebook.com/groups/1319048119650867",
+            ),
+            f"https://www.facebook.com/groups/1319048119650867/permalink/{pfbid}/",
+        )
+        self.assertEqual(
+            _canonicalize_group_post_url(
+                f"https://www.facebook.com/?story_fbid={pfbid}&id=100",
+                "https://facebook.com/groups/1319048119650867",
+            ),
+            f"https://www.facebook.com/groups/1319048119650867/posts/{pfbid}/",
+        )
+
+    def test_extract_hooked_post_permalink_prefers_urls_then_post_ids(self):
+        driver = _FakeDriver(
+            [],
+            [],
+            hook_capture={
+                "active": True,
+                "urls": [
+                    "https://www.facebook.com/groups/1319048119650867/posts/1111111111111111/",
+                    "https://www.facebook.com/groups/1319048119650867/posts/pfbid02AbC123/?__cft__[0]=1",
+                ],
+                "postIds": ["999999999999"],
+            },
+        )
+        poster = self._make_poster(driver)
+        self.assertEqual(
+            poster._extract_hooked_post_permalink("https://facebook.com/groups/1319048119650867", {"1111111111111111"}),
+            "https://www.facebook.com/groups/1319048119650867/posts/pfbid02AbC123/",
+        )
+
+        driver._hook_capture = {"active": True, "urls": [], "postIds": ["888888888888"]}
+        self.assertEqual(
+            poster._extract_hooked_post_permalink("https://facebook.com/groups/1319048119650867", set()),
+            "https://www.facebook.com/groups/1319048119650867/posts/888888888888/",
+        )
+
+    def test_post_captures_graphql_hook_permalink_even_when_dom_has_hash_href(self):
+        optimistic_article = _FakeArticle(
+            "Tran Ngoc Anh · Vừa xong · Bài test lấy đúng permalink",
+            [_FakeLink("https://www.facebook.com/groups/1319048119650867/#", "Vừa xong")],
+        )
+        driver = _FakeDriver(
+            [],
+            [optimistic_article],
+            hook_capture={
+                "active": True,
+                "urls": ["https://www.facebook.com/groups/1319048119650867/posts/3333333333333333/"],
+                "postIds": ["3333333333333333"],
+            },
+        )
+        poster = self._make_poster(driver)
+
+        result = poster.post(
+            {"key": "group_1319048119650867", "name": "HR", "url": "https://facebook.com/groups/1319048119650867"},
+            "Bài test lấy đúng permalink",
+            [],
+        )
+        self.assertEqual(result["status"], "SUCCESS")
+        self.assertEqual(
+            result["result_url"],
+            "https://www.facebook.com/groups/1319048119650867/posts/3333333333333333/",
+        )
+        self.assertFalse(driver._hook_capture["active"])
+
+    def test_chronological_reload_recovers_permalink_and_skips_pending_approval(self):
+        chrono_article = _FakeArticle(
+            "Tran Ngoc Anh · Vừa xong · Bài mới đăng cần tìm link",
+            [_FakeLink("https://www.facebook.com/groups/1319048119650867/posts/4444444444444444/")],
+        )
+        driver = _FakeDriver([], [], chrono_articles=[chrono_article])
+        poster = self._make_poster(driver)
+
+        recovered = poster._find_permalink_after_chronological_reload(
+            "https://facebook.com/groups/1319048119650867",
+            "Bài mới đăng cần tìm link",
+            set(),
+            page_text="",
+        )
+        self.assertEqual(
+            recovered,
+            "https://www.facebook.com/groups/1319048119650867/posts/4444444444444444/",
+        )
+
+        # Must skip reload if admin approval is required
+        driver._chrono_loaded = False
+        skipped = poster._find_permalink_after_chronological_reload(
+            "https://facebook.com/groups/1319048119650867",
+            "Bài mới đăng cần tìm link",
+            set(),
+            page_text="Bài viết của bạn đang chờ quản trị viên phê duyệt",
+        )
+        self.assertIsNone(skipped)
+        self.assertFalse(driver._chrono_loaded)

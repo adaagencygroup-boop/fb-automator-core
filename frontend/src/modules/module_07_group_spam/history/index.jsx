@@ -1,11 +1,13 @@
 "use client";
 
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useCallback } from "react";
 import { Download } from "lucide-react";
 
 import { toast } from "@/lib/toast";
 import { PageHeader } from "../shared/components";
-import { getGroupHistoryRecords, openGroupHistoryRecord } from "../service";
+import { openGroupHistoryRecord } from "../service";
+import { useDebouncedSearch, useGroupHistory, useGroupHistoryCampaignOptions } from "../shared/queries";
+import QueryFeedback from "../shared/QueryFeedback";
 import HistoryStatsSection from "./components/HistoryStatsSection";
 import HistoryFilterSection from "./components/HistoryFilterSection";
 import HistoryTableSection, { taskStatusLabel } from "./components/HistoryTableSection";
@@ -20,24 +22,13 @@ export default function GroupHistoryModule() {
   const [timeRange, setTimeRange] = useState("all");
   const [startDate, setStartDate] = useState("");
   const [endDate, setEndDate] = useState("");
-  const [dateError, setDateError] = useState("");
+  const dateError = timeRange === "custom" && startDate && endDate && startDate > endDate
+    ? "Khoảng ngày không hợp lệ: Từ ngày không được lớn hơn Đến ngày."
+    : "";
 
   // Phân trang & dữ liệu
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
-  const [loading, setLoading] = useState(false);
-
-  // Dữ liệu từ backend
-  const [records, setRecords] = useState([]);
-  const [campaignsList, setCampaignsList] = useState([]);
-  const [stats, setStats] = useState({
-    total: 0,
-    success: 0,
-    failed: 0,
-    success_rate: "0%",
-    failed_rate: "0%",
-  });
-  const [totalPages, setTotalPages] = useState(1);
   const [detailItem, setDetailItem] = useState(null);
   const [openingRecordId, setOpeningRecordId] = useState(null);
 
@@ -68,74 +59,55 @@ export default function GroupHistoryModule() {
   }, [timeRange, startDate, endDate]);
 
   // Tải dữ liệu lịch sử từ Backend API
-  const loadHistory = useCallback(async () => {
-    if (timeRange === "custom" && startDate && endDate && startDate > endDate) {
-      setDateError("Khoảng ngày không hợp lệ: Từ ngày không được lớn hơn Đến ngày.");
-      toast.error("Khoảng ngày không hợp lệ: Từ ngày không được lớn hơn Đến ngày", "LỖI BỘ LỌC");
-      return;
-    }
-    setDateError("");
-
-    setLoading(true);
-    try {
-      const { from_date, to_date } = resolveDateParams();
-      const params = {
-        q: searchTerm.trim() || undefined,
-        campaign_id: campaignFilter !== "ALL" ? campaignFilter : undefined,
-        action_type: seedingType,
-        status: statusFilter,
-        from_date,
-        to_date,
-        page: currentPage,
-        page_size: pageSize,
-      };
-
-      const res = await getGroupHistoryRecords(params);
-      setRecords(res.records || []);
-      setStats(res.stats || { total: 0, success: 0, failed: 0, success_rate: "0%", failed_rate: "0%" });
-      setCampaignsList(res.campaigns || []);
-      setTotalPages(res.pagination?.total_pages || 1);
-    } catch (err) {
-      toast.error(err.message || "Không thể tải dữ liệu lịch sử", "LỖI TẢI DỮ LIỆU");
-    } finally {
-      setLoading(false);
-    }
-  }, [timeRange, startDate, endDate, resolveDateParams, searchTerm, campaignFilter, seedingType, statusFilter, currentPage, pageSize]);
-
-  useEffect(() => {
-    Promise.resolve().then(loadHistory);
-  }, [loadHistory]);
-
-  // Nhấn Lọc
-  const handleFilter = (e) => {
-    if (e) e.preventDefault();
+  const [debouncedSearch, flushSearch] = useDebouncedSearch(searchTerm);
+  const params = {
+    q: debouncedSearch || undefined,
+    campaign_id: campaignFilter !== "ALL" ? campaignFilter : undefined,
+    action_type: seedingType,
+    status: statusFilter,
+    ...resolveDateParams(),
+    page: currentPage,
+    page_size: pageSize,
+    include_campaigns: false,
+  };
+  const historyQuery = useGroupHistory(params, !dateError);
+  const campaignOptionsQuery = useGroupHistoryCampaignOptions();
+  const records = historyQuery.data?.records || [];
+  const campaignsList = campaignOptionsQuery.data?.campaigns || historyQuery.data?.campaigns || [];
+  const stats = historyQuery.data?.stats || { total: 0, success: 0, failed: 0, success_rate: "0%", failed_rate: "0%" };
+  const totalPages = historyQuery.data?.pagination?.total_pages || 1;
+  const loading = historyQuery.isLoading;
+  const updateFilter = (setter) => (value) => {
+    setter(value);
     setCurrentPage(1);
-    loadHistory();
   };
 
-  // Đặt lại bộ lọc về mặc định
+  const handleFilter = (e) => {
+    e?.preventDefault();
+    if (dateError) return;
+    flushSearch();
+    if (currentPage === 1 && debouncedSearch === searchTerm.trim()) historyQuery.refetch();
+    else setCurrentPage(1);
+  };
+
   const handleResetFilter = () => {
     setSearchTerm("");
+    flushSearch("");
     setCampaignFilter("ALL");
     setSeedingType("ALL");
     setStatusFilter("ALL");
     setTimeRange("all");
     setStartDate("");
     setEndDate("");
-    setDateError("");
     setCurrentPage(1);
-    setTimeout(() => {
-      loadHistory();
-    }, 50);
   };
 
-  // Xuất CSV
   const handleExportCSV = () => {
     if (!records.length) {
-      toast.warning("Không có dữ liệu lịch sử để xuất file!", "THÔNG BÁO");
+      toast.warning("Không có dữ liệu lịch sử để xuất tệp!", "THÔNG BÁO");
       return;
     }
-    const headers = ["STT,Thời gian,Loại,Chiến dịch,UID người dùng,UID nhóm,Nhóm,Nội dung,Trạng thái,Kết quả,Link liên quan"];
+    const headers = ["Số thứ tự,Thời gian,Loại,Chiến dịch,Mã tài khoản,Mã nhóm,Nhóm,Nội dung,Trạng thái,Kết quả,Đường dẫn liên quan"];
     const rows = records.map((item) =>
       `"${item.stt}","${item.time}","${item.action_type === "POST" ? "Đăng bài" : "Bình luận"}","${(item.campaign_name || "").replace(/"/g, '""')}","${item.account_uid}","${item.group_uid || ""}","${(item.group_name || "").replace(/"/g, '""')}","${(item.content || "").replace(/"/g, '""')}","${taskStatusLabel(item.status)}","${(item.result || "").replace(/"/g, '""')}","${item.result_url || ""}"`
     );
@@ -144,20 +116,30 @@ export default function GroupHistoryModule() {
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
-    link.download = `lich_su_spam_group_${Date.now()}.csv`;
+    link.download = `lich_su_nhom_facebook_${Date.now()}.csv`;
     link.click();
     URL.revokeObjectURL(url);
-    toast.success("Đã xuất file CSV lịch sử thành công!", "XUẤT DỮ LIỆU");
+    toast.success("Đã xuất tệp dữ liệu lịch sử thành công!", "XUẤT DỮ LIỆU");
   };
 
   const handleOpenResult = async (item) => {
     if (!item?.id || openingRecordId) return;
+    const isComment = String(item.action_type || "").toUpperCase() === "COMMENT";
+    const targetLabel = item.has_permalink
+      ? (isComment ? "bình luận" : "bài đăng")
+      : "nhóm";
     setOpeningRecordId(item.id);
     try {
       const response = await openGroupHistoryRecord(item.id);
-      toast.success(response?.message || `Đang mở bài bằng tài khoản ${item.account_uid}`, "ĐANG MỞ CHROME PROFILE");
+      toast.success(
+        response?.message || `Đang mở ${targetLabel} bằng trình duyệt của tài khoản ${item.account_uid}`,
+        "ĐANG MỞ TRÌNH DUYỆT",
+      );
     } catch (error) {
-      toast.error(error.message || "Không thể mở bài bằng Chrome profile của tài khoản", "LỖI MỞ BÀI");
+      toast.error(
+        error.message || `Không thể mở ${targetLabel} bằng trình duyệt của tài khoản`,
+        isComment ? "LỖI MỞ BÌNH LUẬN" : "LỖI MỞ BÀI ĐĂNG",
+      );
     } finally {
       setOpeningRecordId(null);
     }
@@ -166,10 +148,10 @@ export default function GroupHistoryModule() {
   return (
     <div className="space-y-3">
       <PageHeader
-        heading="Lịch sử hoạt động Spam Group"
-        desc="Tra cứu lịch sử đăng bài và bình luận trong các nhóm Facebook, theo dõi kết quả xác minh và liên kết bài viết liên quan."
+        heading="Lịch sử đăng bài và bình luận nhóm"
+        desc="Tra cứu lịch sử đăng bài và bình luận trong các nhóm Facebook, theo dõi kết quả thực hiện và mở lại bài viết đã đăng."
         button={{
-          label: "Xuất file CSV",
+          label: "Xuất dữ liệu",
           icon: <Download className="mr-1.5 size-3.5" />,
           variant: "outline",
           disabled: !records.length,
@@ -182,24 +164,26 @@ export default function GroupHistoryModule() {
 
       <HistoryFilterSection
         searchTerm={searchTerm}
-        onSearchChange={setSearchTerm}
+        onSearchChange={updateFilter(setSearchTerm)}
         campaignFilter={campaignFilter}
-        onCampaignChange={setCampaignFilter}
+        onCampaignChange={updateFilter(setCampaignFilter)}
         campaignsList={campaignsList}
         seedingType={seedingType}
-        onSeedingTypeChange={setSeedingType}
+        onSeedingTypeChange={updateFilter(setSeedingType)}
         statusFilter={statusFilter}
-        onStatusChange={setStatusFilter}
+        onStatusChange={updateFilter(setStatusFilter)}
         timeRange={timeRange}
-        onTimeRangeChange={setTimeRange}
+        onTimeRangeChange={updateFilter(setTimeRange)}
         startDate={startDate}
-        onStartDateChange={setStartDate}
+        onStartDateChange={updateFilter(setStartDate)}
         endDate={endDate}
-        onEndDateChange={setEndDate}
+        onEndDateChange={updateFilter(setEndDate)}
         dateError={dateError}
         onSubmit={handleFilter}
         onReset={handleResetFilter}
       />
+
+      <QueryFeedback query={historyQuery} label="lịch sử" />
 
       <HistoryTableSection
         records={records}
@@ -218,7 +202,12 @@ export default function GroupHistoryModule() {
         onSelectDetail={setDetailItem}
       />
 
-      <HistoryDetailDialog item={detailItem} onClose={() => setDetailItem(null)} />
+      <HistoryDetailDialog
+        item={detailItem}
+        openingRecordId={openingRecordId}
+        onOpenResult={handleOpenResult}
+        onClose={() => setDetailItem(null)}
+      />
     </div>
   );
 }

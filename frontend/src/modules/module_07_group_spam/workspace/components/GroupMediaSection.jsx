@@ -85,7 +85,7 @@ function CloudMediaPreviewItem({ item, index, onRemove, isLocked }) {
   const itemName =
     (typeof item === "string"
       ? rawPath.split(/[\\/]/).pop().split("?")[0]
-      : item.name) || `Media #${index + 1}`;
+      : item.name) || `Tệp số ${index + 1}`;
   const isRemote = /^(https?:|blob:|data:)/i.test(rawPath);
   const isVideo = /\.(mp4|mov|avi|mkv)$/i.test(itemName);
   const [previewUrl, setPreviewUrl] = useState(() => (isRemote ? rawPath : ""));
@@ -160,7 +160,7 @@ function CloudMediaPreviewItem({ item, index, onRemove, isLocked }) {
         )}
 
         <span className="absolute bottom-1 left-1 flex items-center gap-0.5 rounded bg-emerald-700/85 px-1 py-0.5 text-[8px] font-medium text-white backdrop-blur-xs">
-          <Cloud className="size-2.5" /> {isRemote ? "Cloud" : "Local"} #{index + 1}
+          <Cloud className="size-2.5" /> {isRemote ? "Máy chủ" : "Trên máy"} #{index + 1}
         </span>
       </div>
 
@@ -169,7 +169,7 @@ function CloudMediaPreviewItem({ item, index, onRemove, isLocked }) {
           {itemName}
         </p>
         <p className="text-[9px] text-emerald-600">
-          {isRemote ? "Đã lưu trữ Cloud" : "Đã lưu trên máy"}
+          {isRemote ? "Đã lưu trên máy chủ" : "Đã lưu trên máy tính"}
         </p>
       </div>
     </div>
@@ -204,11 +204,11 @@ export default function GroupMediaSection({
     const remainingSlots = Math.max(0, MAX_MEDIA_FILES - totalCount);
     const toAdd = incoming.slice(0, remainingSlots);
     if (!toAdd.length) {
-      toast.warning(`Đã đạt giới hạn tối đa ${MAX_MEDIA_FILES} tệp media`, "GIỚI HẠN MEDIA");
+      toast.warning(`Đã đạt giới hạn tối đa ${MAX_MEDIA_FILES} tệp ảnh hoặc video`, "GIỚI HẠN TỆP ĐÍNH KÈM");
       return;
     }
     if (toAdd.length < incoming.length) {
-      toast.warning(`Chỉ thêm ${toAdd.length} tệp để không vượt quá ${MAX_MEDIA_FILES} tệp media`, "GIỚI HẠN MEDIA");
+      toast.warning(`Chỉ thêm ${toAdd.length} tệp để không vượt quá ${MAX_MEDIA_FILES} tệp ảnh hoặc video`, "GIỚI HẠN TỆP ĐÍNH KÈM");
     }
 
     if (!campaignId && onCampaignIdGenerated) {
@@ -260,8 +260,8 @@ export default function GroupMediaSection({
   return (
     <SectionCard
       number={stepNumber}
-      title="Chọn ảnh/video"
-      description={`Thêm tối đa 20 tệp ảnh hoặc video, hoặc để trống để ${actionLabel} văn bản thuần.`}
+      title="Chọn ảnh hoặc video đính kèm"
+      description={`Thêm tối đa 20 ảnh hoặc video, hoặc để trống nếu chỉ muốn ${actionLabel} bằng văn bản.`}
     >
 
       <input

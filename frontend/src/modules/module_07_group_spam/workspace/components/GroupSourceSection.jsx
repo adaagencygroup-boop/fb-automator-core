@@ -328,10 +328,11 @@ export default function GroupSourceSection({
     setSelectedGroupKeys([]);
     setImportProgress(null);
     try {
-      // Chỉ kiểm tra tính hợp lệ và khử trùng lặp danh sách link nhóm (không mở Chrome cào chậm).
       const res = await parseGroupFileSource({
         content: lines.join("\n"),
         filter_posted: false,
+        account_uid: activeScrapingAccount?.uid || undefined,
+        account_uids: selectedScrapingAccounts.map((account) => account.uid).filter(Boolean),
       });
       if (!Array.isArray(res?.groups)) {
         throw new Error("Máy chủ không trả về danh sách nhóm hợp lệ.");
@@ -348,7 +349,7 @@ export default function GroupSourceSection({
         status: "valid",
         dedupCount,
         invalidCount,
-        unverifiedCount: 0,
+        unverifiedCount: res.unverified_count ?? groups.filter((group) => !group.verified).length,
         validGroupsCount: groups.length,
         alreadyPostedCount,
         groups,
@@ -356,13 +357,14 @@ export default function GroupSourceSection({
       setSelectedGroupKeys(groups.map((group) => group.key));
 
       if (groups.length) {
+        const unverifiedCount = res.unverified_count ?? groups.filter((group) => !group.verified).length;
         toast.success(
-          `Đã quét xong: ${groups.length} nhóm hợp lệ${invalidCount ? `, ${invalidCount} không hợp lệ` : ""}${dedupCount ? `, ${dedupCount} trùng lặp` : ""}.`,
+          `Đã kiểm tra ${groups.length} nhóm: lấy được thông tin ${groups.length - unverifiedCount} nhóm${unverifiedCount ? `, chưa lấy được thông tin ${unverifiedCount} nhóm` : ""}${invalidCount ? `, ${invalidCount} đường dẫn không hợp lệ` : ""}${dedupCount ? `, ${dedupCount} đường dẫn trùng` : ""}.`,
           "QUÉT NHÓM THÀNH CÔNG"
         );
       } else {
         toast.info(
-          `Không có nhóm hợp lệ (${invalidCount} link không hợp lệ).`,
+          `Không có nhóm hợp lệ (${invalidCount} đường dẫn không hợp lệ).`,
           "KẾT QUẢ QUÉT NHÓM"
         );
       }
@@ -390,7 +392,7 @@ export default function GroupSourceSection({
       }
       await processGroupLinks(content, file.name, file.size);
     } catch (error) {
-      toast.error(`Không thể đọc file nhóm: ${error.message}`, "LỖI ĐỌC FILE");
+      toast.error(`Không thể đọc tệp nhóm: ${error.message}`, "LỖI ĐỌC TỆP");
     }
   };
 
@@ -405,24 +407,24 @@ export default function GroupSourceSection({
     if (file) processGroupFile(file);
   };
 
-  // Tải file mẫu trực tiếp từ Backend endpoint /api/groups/source/template
+  // Tải tệp mẫu trực tiếp từ Backend endpoint /api/groups/source/template
   const handleDownloadTemplate = async () => {
     try {
       await downloadGroupTemplate();
-      toast.success("Đang tải file mẫu link nhóm (.txt) từ hệ thống...", "TẢI FILE MẪU");
+      toast.success("Đang tải tệp mẫu đường dẫn nhóm từ hệ thống...", "TẢI TỆP MẪU");
     } catch (err) {
-      toast.error(`Không thể tải file mẫu: ${err.message}`, "LỖI TẢI FILE");
+      toast.error(`Không thể tải tệp mẫu: ${err.message}`, "LỖI TẢI TỆP");
     }
   };
 
-  // Xóa file nhóm hiện tại
+  // Xóa tệp nhóm hiện tại
   const handleRemoveGroupFile = () => {
     setGroupFile(null);
     setSelectedGroupKeys([]);
     if (groupFileInputRef.current) {
       groupFileInputRef.current.value = "";
     }
-    toast.info("Đã xóa file danh sách nhóm", "THÔNG BÁO");
+    toast.info("Đã xóa tệp danh sách nhóm", "THÔNG BÁO");
   };
 
   const renderGroupFilters = (className, includeMaxResults = false) => {
@@ -461,9 +463,9 @@ export default function GroupSourceSection({
             onChange={setCurrentMember}
             options={[
               { value: "all", label: "Mọi quy mô" },
-              { value: "10k", label: "Trên 10K thành viên" },
-              { value: "50k", label: "Trên 50K thành viên" },
-              { value: "100k", label: "Trên 100K thành viên" },
+              { value: "10k", label: "Trên 10.000 thành viên" },
+              { value: "50k", label: "Trên 50.000 thành viên" },
+              { value: "100k", label: "Trên 100.000 thành viên" },
             ]}
             size="sm"
             buttonClassName="h-7 border-slate-200 bg-white px-2 py-0 text-[11px]"
@@ -475,9 +477,9 @@ export default function GroupSourceSection({
             onChange={setCurrentFrequency}
             options={[
               { value: "all", label: "Mọi tần suất" },
-              { value: "5", label: "5+ bài/ngày" },
-              { value: "10", label: "10+ bài/ngày" },
-              { value: "20", label: "20+ bài/ngày" },
+              { value: "5", label: "Từ 5 bài mỗi ngày" },
+              { value: "10", label: "Từ 10 bài mỗi ngày" },
+              { value: "20", label: "Từ 20 bài mỗi ngày" },
             ]}
             size="sm"
             buttonClassName="h-7 border-slate-200 bg-white px-2 py-0 text-[11px]"
@@ -489,8 +491,8 @@ export default function GroupSourceSection({
             onChange={setCurrentGroupType}
             options={[
               { value: "all", label: "Mọi loại nhóm" },
-              { value: "public", label: "Công khai" },
-              { value: "private", label: "Kiểm duyệt" },
+              { value: "public", label: "Nhóm công khai" },
+              { value: "private", label: "Nhóm riêng tư (kiểm duyệt)" },
             ]}
             size="sm"
             buttonClassName="h-7 border-slate-200 bg-white px-2 py-0 text-[11px]"
@@ -531,8 +533,8 @@ export default function GroupSourceSection({
   return (
     <SectionCard
       number={stepNumber}
-      title="Nguồn nhóm"
-      description="Tìm nhóm trên Facebook hoặc nhập danh sách có sẵn."
+      title="Chọn nguồn nhóm Facebook"
+      description="Tìm nhóm trực tiếp trên Facebook theo từ khóa, tải lên từ tệp danh sách hoặc dán sẵn đường dẫn nhóm."
       className="relative z-20 !overflow-visible"
       aside={
         <span className="shrink-0 whitespace-nowrap rounded-full bg-blue-50 px-2.5 py-1 text-xs font-semibold text-primary">
@@ -567,7 +569,7 @@ export default function GroupSourceSection({
               : "text-slate-500 hover:text-slate-800"
               }`}
           >
-            <FileUp size={16} /> Nhập từ file
+            <FileUp size={16} /> Nhập từ tệp
           </button>
           <button
             type="button"
@@ -579,7 +581,7 @@ export default function GroupSourceSection({
               : "text-slate-500 hover:text-slate-800"
               }`}
           >
-            <ClipboardPaste size={16} /> Dán link
+            <ClipboardPaste size={16} /> Dán đường dẫn
           </button>
         </div>
 
@@ -587,7 +589,7 @@ export default function GroupSourceSection({
           <div className="mt-3">
             <textarea
               id="module7-group-links"
-              aria-label="Danh sách link nhóm, mỗi link một dòng"
+              aria-label="Danh sách đường dẫn nhóm, mỗi đường dẫn một dòng"
               value={pastedLinks}
               onChange={(event) => setPastedLinks(event.target.value)}
               placeholder={"https://www.facebook.com/groups/123456789\nhttps://www.facebook.com/groups/ten-nhom"}
@@ -610,9 +612,9 @@ export default function GroupSourceSection({
               ) : (
                 <span />
               )}
-              <Button type="button" size="sm" disabled={isFileProcessing || !pastedLinks.trim()} onClick={() => processGroupLinks(pastedLinks, "Danh sách link đã dán", pastedLinks.length)}>
+              <Button type="button" size="sm" disabled={isFileProcessing || !pastedLinks.trim()} onClick={() => processGroupLinks(pastedLinks, "Danh sách đường dẫn đã dán", pastedLinks.length)}>
                 {isFileProcessing ? <Loader2 className="mr-1.5 size-3.5 animate-spin" /> : <Search className="mr-1.5 size-3.5" />}
-                Quét nhóm
+                Kiểm tra danh sách
               </Button>
             </div>
           </div>
@@ -659,7 +661,7 @@ export default function GroupSourceSection({
                         </span>
                       </div>
                       <p className="mt-0.5 text-[10px] text-slate-400">
-                        Đã bỏ {groupFile.dedupCount ?? 0} trùng lặp và {groupFile.invalidCount ?? 0} link lỗi
+                        Đã bỏ {groupFile.dedupCount ?? 0} trùng lặp và {groupFile.invalidCount ?? 0} đường dẫn lỗi
                       </p>
                       {(groupFile.unverifiedCount ?? 0) > 0 && (
                         <p className="mt-0.5 text-[10px] text-amber-600">
@@ -676,7 +678,7 @@ export default function GroupSourceSection({
                       onClick={() => groupFileInputRef.current?.click()}
                       className="h-7 px-2.5 text-[11px]"
                     >
-                      <RotateCw className="mr-1 size-3" /> Đổi file
+                      <RotateCw className="mr-1 size-3" /> Đổi tệp
                     </Button>
                     <Button
                       type="button"
@@ -696,8 +698,8 @@ export default function GroupSourceSection({
                       <FileUp size={16} />
                     </span>
                     <div>
-                      <p className="text-base font-medium text-slate-700">Kéo thả file danh sách nhóm vào đây</p>
-                      <p className="mt-0.5 text-xs text-slate-400">Hỗ trợ .txt, .csv và .xlsx</p>
+                      <p className="text-base font-medium text-slate-700">Kéo thả tệp danh sách nhóm vào đây</p>
+                      <p className="mt-0.5 text-xs text-slate-400">Hỗ trợ tệp văn bản, bảng tính ngăn cách bằng dấu phẩy và bảng tính Excel</p>
                     </div>
                   </div>
                   <div className="flex shrink-0 items-center gap-4">
@@ -706,7 +708,7 @@ export default function GroupSourceSection({
                       onClick={handleDownloadTemplate}
                       className="inline-flex items-center gap-1 text-sm text-slate-500 hover:text-primary"
                     >
-                      <Download size={16} /> File mẫu
+                      <Download size={16} /> Tệp mẫu
                     </button>
                     <Button
                       type="button"
@@ -714,7 +716,7 @@ export default function GroupSourceSection({
                       onClick={() => groupFileInputRef.current?.click()}
                       className="h-8 px-4 text-sm "
                     >
-                      Chọn File
+                      Chọn tệp
                     </Button>
                   </div>
                 </div>
@@ -806,23 +808,26 @@ export default function GroupSourceSection({
                           }
                         />
                       </TableHead>
-                      <TableHead className="w-14 px-2">STT</TableHead>
-                      <TableHead className="px-3">Nhóm hợp lệ</TableHead>
-                      <TableHead className="w-32 px-3">Trạng thái</TableHead>
+                      <TableHead className="w-16 px-2">#</TableHead>
+                      <TableHead className="px-3">Nhóm Facebook</TableHead>
+                      <TableHead className="w-28 px-3">Loại</TableHead>
+                      <TableHead className="w-32 px-3">Hoạt động</TableHead>
+                      <TableHead className="w-28 px-3">Thành viên</TableHead>
+                      <TableHead className="w-36 px-3">Trạng thái</TableHead>
                       <TableHead className="w-14 px-2 text-center" />
                     </TableRow>
                   </TableHeader>
                   <TableBody>
                     {isFileProcessing ? (
                       <TableRow>
-                        <TableCell colSpan={5} className="py-10 text-center text-slate-500">
+                        <TableCell colSpan={8} className="py-10 text-center text-slate-500">
                           <Loader2 className="mx-auto mb-2 animate-spin text-primary" size={20} />
-                          <p className="text-sm">Đang kiểm tra danh sách link nhóm hợp lệ...</p>
+                          <p className="text-sm">Đang kiểm tra đường dẫn và lấy tên, loại nhóm, hoạt động, số thành viên...</p>
                         </TableCell>
                       </TableRow>
                     ) : filteredGroups.length === 0 ? (
                       <TableRow>
-                        <TableCell colSpan={5} className="py-10 text-center">
+                        <TableCell colSpan={8} className="py-10 text-center">
                           <div className="mx-auto mb-2 flex size-8 items-center justify-center rounded-full bg-slate-100 text-slate-400">
                             <AlertCircle className="size-4" />
                           </div>
@@ -833,6 +838,9 @@ export default function GroupSourceSection({
                       filteredGroups.map((group, idx) => {
                         const isSelected = selectedGroupKeys.includes(group.key);
                         const groupUrl = group.url || "";
+                        const privacy = String(group.privacy || "unknown").trim().toLowerCase();
+                        const isPublic = ["public", "công khai"].includes(privacy);
+                        const isPrivate = ["private", "closed", "rieng tu", "riêng tư"].includes(privacy);
                         return (
                           <TableRow
                             key={group.key}
@@ -870,9 +878,19 @@ export default function GroupSourceSection({
                               </div>
                             </TableCell>
                             <TableCell className="px-3 py-2.5">
-                              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-700">
-                                <Check className="size-3.5" /> Hợp lệ
+                              <span className={`inline-flex items-center gap-1 text-sm ${isPublic ? "text-emerald-600" : isPrivate ? "text-amber-600" : "text-slate-500"}`}>
+                                {isPublic ? <Globe size={15} /> : isPrivate ? <Lock size={15} /> : <AlertCircle size={15} />}
+                                {isPublic ? "Công khai" : isPrivate ? "Riêng tư" : "Chưa rõ"}
                               </span>
+                            </TableCell>
+                            <TableCell className="whitespace-nowrap px-3 py-2.5 text-slate-500">{group.frequency || "—"}</TableCell>
+                            <TableCell className="whitespace-nowrap px-3 py-2.5 font-medium text-slate-600">{group.members || "—"}</TableCell>
+                            <TableCell className="px-3 py-2.5">
+                              {group.verified ? (
+                                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-700"><Check className="size-3.5" /> Đã lấy thông tin</span>
+                              ) : (
+                                <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2.5 py-0.5 text-xs font-semibold text-amber-700"><AlertCircle className="size-3.5" /> Chưa xác minh</span>
+                              )}
                             </TableCell>
                             <TableCell className="px-2 py-2.5 text-center">
                               <button

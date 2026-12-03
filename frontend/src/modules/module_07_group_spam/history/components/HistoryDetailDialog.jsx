@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import { ExternalLink, FileText } from "lucide-react";
+import { ExternalLink, FileText, RotateCcw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -11,7 +11,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 
-export default function HistoryDetailDialog({ item, onClose }) {
+export default function HistoryDetailDialog({ item, openingRecordId = null, onOpenResult, onClose }) {
   return (
     <Dialog open={Boolean(item)} onOpenChange={(open) => !open && onClose()}>
       <DialogContent className="max-w-md p-6">
@@ -50,19 +50,34 @@ export default function HistoryDetailDialog({ item, onClose }) {
               </div>
             </div>
 
-            {item.result_url && (
-              <div className="pt-1">
-                <a
-                  href={item.result_url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1.5 font-semibold text-primary hover:underline"
-                >
-                  <span>Mở liên kết trên Facebook</span>
-                  <ExternalLink className="size-3" />
-                </a>
-              </div>
-            )}
+            {item.result_url && (() => {
+              const isComment = String(item.action_type || "").toUpperCase() === "COMMENT";
+              const openLabel = item.has_permalink
+                ? (isComment ? "Mở bình luận" : "Mở bài đăng")
+                : "Mở nhóm";
+              return (
+                <div className="pt-1">
+                  <button
+                    type="button"
+                    onClick={() => onOpenResult?.(item)}
+                    disabled={Boolean(openingRecordId) || item.status === "FAILED"}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-primary shadow-2xs transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+                    title={
+                      item.has_permalink
+                        ? `${openLabel} bằng trình duyệt của tài khoản ${item.account_uid}`
+                        : `Chưa có đường dẫn ${isComment ? "bình luận" : "bài đăng"} riêng — mở trang nhóm bằng trình duyệt của tài khoản ${item.account_uid}`
+                    }
+                  >
+                    {openingRecordId === item.id ? (
+                      <RotateCcw className="size-3.5 animate-spin" />
+                    ) : (
+                      <ExternalLink className="size-3.5" />
+                    )}
+                    <span>{openingRecordId === item.id ? "Đang mở" : openLabel}</span>
+                  </button>
+                </div>
+              );
+            })()}
           </div>
         )}
 

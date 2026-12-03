@@ -56,7 +56,7 @@ class GeneratePostsInput(ConnectionTestInput):
 
 
 class GenerateCommentsInput(GeneratePostsInput):
-    count: int = Field(ge=1, le=10)
+    pass
 
 
 class ModelListInput(BaseModel):
@@ -79,6 +79,7 @@ class ParseFileInput(BaseModel):
     content: str
     filter_posted: bool = False
     account_uid: str | None = None
+    account_uids: list[str] = Field(default_factory=list)
 
 
 class SearchGroupInput(BaseModel):
@@ -192,7 +193,26 @@ class CampaignInput(BaseModel):
 
             mode, minutes = comment_routing_settings(self.settings)
             count = comment_target_count(self.settings)
-            self.settings = {**self.settings, "comment_routing_mode": mode, "recent_post_minutes": minutes, "comments_per_group": count}
+            phase_min = self.settings.get("comment_phase_min", 0)
+            phase_max = self.settings.get("comment_phase_max", phase_min)
+            failure_limit = self.settings.get("comment_failure_limit", 3)
+            try:
+                phase_min, phase_max, failure_limit = int(phase_min), int(phase_max), int(failure_limit)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("Cấu hình bảo vệ bình luận phải là số nguyên") from exc
+            if not 0 <= phase_min <= phase_max <= 3600 or not 1 <= failure_limit <= 20:
+                raise ValueError("Cấu hình giãn cách hoặc ngưỡng lỗi bình luận nằm ngoài giới hạn")
+            self.settings = {
+                **self.settings,
+                "comment_routing_mode": mode,
+                "recent_post_minutes": minutes,
+                "comments_per_group": count,
+                "comment_phase_min": phase_min,
+                "comment_phase_max": phase_max,
+                "comment_failure_limit": failure_limit,
+                "comment_warm_interaction": bool(self.settings.get("comment_warm_interaction", False)),
+                "comment_transform_content": bool(self.settings.get("comment_transform_content", False)),
+            }
         else:
             mode = str(self.settings.get("post_routing_mode") or "balanced_rotation")
             if mode not in {"balanced_rotation", "shared_dedupe"}:

@@ -33,8 +33,44 @@ AccountItem = AccountDTO | dict[str, Any]
 
 
 _SPINTAX_RE = re.compile(r"\{([^{}]+)\}")
+EXECUTING_STATES = {"QUEUED", "RUNNING", "PAUSED", "STOPPING"}
+MAX_CONCURRENT_GROUP_CAMPAIGNS = 3
+
+
+def _parse_schedule_datetime(value: Any) -> datetime:
+    """Parse an ISO schedule string into a timezone-aware datetime."""
+    raw = str(value or "").strip()
+    if not raw:
+        raise ValueError("Thời gian hẹn không hợp lệ")
+    normalized = f"{raw[:-1]}+00:00" if raw.endswith("Z") else raw
+    try:
+        parsed = datetime.fromisoformat(normalized)
+    except ValueError as exc:
+        raise ValueError("Thời gian hẹn không hợp lệ") from exc
+    if parsed.tzinfo is None:
+        local_tz = datetime.now().astimezone().tzinfo or timezone.utc
+        parsed = parsed.replace(tzinfo=local_tz)
+    return parsed
+
+
+def _extract_schedule_times(settings: dict[str, Any] | None, *, today_only: bool = False) -> list[datetime]:
+    """Validate and sort configured schedule_times from campaign settings."""
+    data = settings or {}
+    raw_schedule_times = data.get("schedule_times")
+    if raw_schedule_times is None:
+        raw_schedule_times = [data["schedule_at"]] if data.get("schedule_at") else []
+    if not isinstance(raw_schedule_times, list) or len(raw_schedule_times) > 12:
+        raise ValueError("Danh sách khung giờ chạy không hợp lệ")
+    parsed = sorted(_parse_schedule_datetime(value) for value in raw_schedule_times)
+    if len({dt.astimezone(timezone.utc) for dt in parsed}) != len(parsed):
+        raise ValueError("Các khung giờ chạy không được trùng nhau")
+    if today_only:
+        for dt in parsed:
+            if dt.date() != datetime.now(dt.tzinfo).date():
+                raise ValueError("Chỉ hỗ trợ hẹn giờ chạy trong ngày hôm nay")
+    return parsed
 _INVISIBLE_CHARS = ("\u200b", "\u200c")
-_IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp"}
+_IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".jfif", ".png", ".webp"}
 
 
 def spin_text(text: str) -> str:
@@ -121,30 +157,70 @@ def plan_group_rotations(uids: list[str], groups: list[GroupItem], slot_count: i
     ]
 
 
+_CONTAINER_HTML_TAGS = {"p", "div", "h1", "h2", "h3", "blockquote", "li"}
+
+
 class _TextExtractor(HTMLParser):
-    """
-    Helper class to extract text from HTML, preserving line breaks between block-level elements.
-    """
-    block_tags = BLOCK_TAGS
+    """Extract plain text from HTML while preserving line breaks and paragraph spacing."""
 
     def __init__(self):
         super().__init__()
         self.parts: list[str] = []
+        self._open_blocks: list[dict[str, Any]] = []
 
     def handle_starttag(self, tag: str, attrs):
-        if tag.lower() in self.block_tags and self.parts and not self.parts[-1].endswith("\n"):
+        tag_name = tag.lower()
+        if tag_name in _CONTAINER_HTML_TAGS:
+            if self._open_blocks:
+                self._open_blocks[-1]["has_child_block"] = True
+            if self.parts and not self.parts[-1].endswith("\n"):
+                self.parts.append("\n")
+            self._open_blocks.append({"tag": tag_name, "has_child_block": False, "pending_br": 0})
+        elif tag_name == "br":
+            if self._open_blocks:
+                self._open_blocks[-1]["pending_br"] += 1
+            else:
+                self.parts.append("\n")
+        elif tag_name == "hr":
+            if self.parts and not self.parts[-1].endswith("\n"):
+                self.parts.append("\n")
             self.parts.append("\n")
 
     def handle_data(self, data: str):
+        if self._open_blocks and data:
+            block = self._open_blocks[-1]
+            if block["pending_br"]:
+                self.parts.append("\n" * block["pending_br"])
+                block["pending_br"] = 0
         self.parts.append(data)
 
+    def handle_endtag(self, tag: str):
+        tag_name = tag.lower()
+        if tag_name not in _CONTAINER_HTML_TAGS or not self._open_blocks:
+            return
+        match_idx = None
+        for idx in range(len(self._open_blocks) - 1, -1, -1):
+            if self._open_blocks[idx]["tag"] == tag_name:
+                match_idx = idx
+                break
+        if match_idx is None:
+            return
+        while len(self._open_blocks) > match_idx:
+            block = self._open_blocks.pop()
+            if not block["has_child_block"]:
+                if block["pending_br"] > 1:
+                    self.parts.append("\n" * (block["pending_br"] - 1))
+                self.parts.append("\n")
+
     def text(self) -> str:
-        return "".join(self.parts).replace("\xa0", " ").strip()
+        raw = "".join(self.parts).replace("\r\n", "\n").replace("\r", "\n").replace("\xa0", " ")
+        return raw.strip()
 
 
 def html_to_facebook_text(value: str) -> str:
     parser = _TextExtractor()
     parser.feed(value or "")
+    parser.close()
     return "\n".join(line.rstrip() for line in parser.text().splitlines()).strip()
 
 def _extract_group_field(group: GroupItem, *arg: str) -> str:
@@ -194,12 +270,15 @@ def _normalize_post_match_text(value: str) -> str:
     return " ".join(text.split()).casefold()
 
 
+_FB_POST_TOKEN_RE = r"(?:\d+|pfbid[0-9a-zA-Z]+)"
+
+
 def _extract_post_id_from_url(href: str) -> str | None:
-    """Extract numeric post ID from common Facebook group post URL shapes."""
+    """Extract numeric or pfbid post ID from common Facebook group post URL shapes."""
     value = str(href or "")
     for pattern in (
-        r"/(?:posts|permalink)/(\d+)",
-        r"[?&](?:story_fbid|multi_permalinks)=(\d+)",
+        rf"/(?:posts|permalink)/({_FB_POST_TOKEN_RE})",
+        rf"[?&](?:story_fbid|multi_permalinks)=({_FB_POST_TOKEN_RE})",
         r"set=gm\.(\d+)",
     ):
         match = re.search(pattern, value, flags=re.IGNORECASE)
@@ -208,18 +287,34 @@ def _extract_post_id_from_url(href: str) -> str | None:
     return None
 
 
+def _canonical_group_base(group_url: str) -> str:
+    base = str(group_url or "").split("?", 1)[0].rstrip("/")
+    if not base:
+        return ""
+    return re.sub(
+        r"^https?://(?:(?:www|m|web)\.)?facebook\.com/",
+        "https://www.facebook.com/",
+        base,
+        flags=re.IGNORECASE,
+    )
+
+
 def _canonicalize_group_post_url(href: str, group_url: str) -> str | None:
     """Normalize a Facebook post permalink href into a canonical clean URL."""
     value = str(href or "").strip()
     if not value:
         return None
-    group_base = str(group_url or "").split("?", 1)[0].rstrip("/")
-    match = re.search(r"/groups/([^/?#]+)/(posts|permalink)/(\d+)", value, flags=re.IGNORECASE)
+    group_base = _canonical_group_base(group_url)
+    match = re.search(
+        rf"/groups/([^/?#]+)/(posts|permalink)/({_FB_POST_TOKEN_RE})",
+        value,
+        flags=re.IGNORECASE,
+    )
     if match:
         return f"https://www.facebook.com/groups/{match.group(1)}/{match.group(2).lower()}/{match.group(3)}/"
     for pattern in (
-        r"[?&]multi_permalinks=(\d+)",
-        r"[?&]story_fbid=(\d+)",
+        rf"[?&]multi_permalinks=({_FB_POST_TOKEN_RE})",
+        rf"[?&]story_fbid=({_FB_POST_TOKEN_RE})",
         r"set=gm\.(\d+)",
     ):
         id_match = re.search(pattern, value, flags=re.IGNORECASE)
@@ -348,6 +443,7 @@ class CampaignJob:
     pending_approval: int = 0
     started_at: str | None = None
     finished_at: str | None = None
+    next_run_at: str | None = None
     logs: list[dict[str, str]] = field(default_factory=list)
     results: list[dict[str, Any]] = field(default_factory=list)
     commented_posts: dict[str, set[str]] = field(default_factory=dict, repr=False)
@@ -355,7 +451,11 @@ class CampaignJob:
     campaign_id: str | None = None
     run_number: int = 1
     cancel: threading.Event = field(default_factory=threading.Event, repr=False)
+    resume_event: threading.Event = field(default_factory=threading.Event, repr=False)
     lock: threading.RLock = field(default_factory=threading.RLock, repr=False)
+
+    def __post_init__(self):
+        self.resume_event.set()
 
     def log(self, level: LogLevel | str, message: str) -> None:
         try:
@@ -374,13 +474,21 @@ class CampaignJob:
     def public(self) -> dict[str, Any]:
         with self.lock:
             percent = round(self.completed_steps * 100 / self.total_steps) if self.total_steps else 0
+            try:
+                parsed_times = _extract_schedule_times(self.payload.get("settings"))
+                schedule_times = [dt.isoformat(timespec="seconds") for dt in parsed_times] or None
+            except ValueError:
+                schedule_times = None
             return {
                 "campaign_id": self.campaign_id,
+                "campaign_name": str(self.payload.get("name") or self.payload.get("campaign_name") or "").strip(),
                 "run_number": self.run_number,
                 "action_type": str(self.payload.get("action_type") or "POST").upper(),
                 "job_id": self.id,
                 "status": self.status,
                 "message": self.message,
+                "schedule_times": schedule_times,
+                "next_run_at": self.next_run_at,
                 "total": self.total,
                 "completed": self.completed,
                 "total_steps": self.total_steps,
@@ -762,10 +870,16 @@ class FacebookGroupPoster:
             raise RuntimeError("Tài khoản bị đăng xuất hoặc checkpoint")
 
         liked = 0
+        clicked_buttons: set[str] = set()
         end_time = time.monotonic() + duration
         like_xpath = (
-            "//div[@role='button' and (@aria-label='Thích' or @aria-label='Like')"
-            " and not(@aria-pressed='true')]"
+            "//div[@role='button' and ("
+            "starts-with(@aria-label,'Bày tỏ cảm xúc Thích') or "
+            "contains(@aria-label,'Thích về bài viết') or "
+            "@aria-label='Thích' or @aria-label='Like'"
+            ") and not(contains(@aria-label,'Gỡ')) "
+            "and not(contains(@aria-label,'Remove')) "
+            "and not(@aria-pressed='true')]"
         )
         while time.monotonic() < end_time:
             self._raise_if_cancelled()
@@ -776,14 +890,19 @@ class FacebookGroupPoster:
                 pass
             if liked < target_likes:
                 try:
-                    for btn in driver.find_elements(By.XPATH, like_xpath)[:6]:
-                        if btn.is_displayed():
-                            driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", btn)
-                            if self.cancel.wait(random.uniform(0.4, 1.0)):
-                                self._raise_if_cancelled()
-                            driver.execute_script("arguments[0].click();", btn)
-                            liked += 1
-                            break
+                    for idx, btn in enumerate(driver.find_elements(By.XPATH, like_xpath)[:8]):
+                        if not btn.is_displayed():
+                            continue
+                        btn_key = str(getattr(btn, "id", "") or f"{btn.get_attribute('aria-label') or ''}|{idx}")
+                        if btn_key in clicked_buttons:
+                            continue
+                        driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", btn)
+                        if self.cancel.wait(random.uniform(0.4, 1.0)):
+                            self._raise_if_cancelled()
+                        driver.execute_script("arguments[0].click();", btn)
+                        clicked_buttons.add(btn_key)
+                        liked += 1
+                        break
                 except InterruptedError:
                     raise
                 except Exception:
@@ -796,6 +915,105 @@ class FacebookGroupPoster:
 
         self.log("SUCCESS", f"[{uid}] Hoàn tất tương tác đệm ({duration}s, đã thả like {liked}/{target_likes} bài)")
         return {"duration": duration, "liked": liked, "target_likes": target_likes}
+
+    @staticmethod
+    def _matches_composer_text(actual: str, expected: str) -> bool:
+        actual_norm = str(actual or "").replace("\r\n", "\n").replace("\r", "\n").replace("\xa0", " ").strip()
+        expected_norm = str(expected or "").replace("\r\n", "\n").replace("\r", "\n").replace("\xa0", " ").strip()
+        norm_lines = lambda value: [" ".join(line.split()) for line in value.split("\n") if line.strip()]
+        expected_lines = norm_lines(expected_norm)
+        if norm_lines(actual_norm) != expected_lines:
+            return False
+        if len(expected_lines) > 1 and "\n" not in actual_norm:
+            return False
+        return True
+
+    def _insert_composer_text(self, textbox, content: str) -> bool:
+        from selenium.webdriver.common.keys import Keys
+
+        driver = self.driver
+        normalized = str(content or "").replace("\r\n", "\n").replace("\r", "\n")
+
+        def read_textbox_text() -> str:
+            return str(
+                driver.execute_script(
+                    "return arguments[0].innerText || arguments[0].textContent || '';",
+                    textbox,
+                )
+                or ""
+            )
+
+        def clear_textbox() -> None:
+            try:
+                textbox.click()
+            except Exception:
+                pass
+            self._raise_if_cancelled()
+            driver.execute_script(
+                """
+                arguments[0].focus();
+                const selection = window.getSelection();
+                const range = document.createRange();
+                range.selectNodeContents(arguments[0]);
+                selection.removeAllRanges();
+                selection.addRange(range);
+                document.execCommand('delete', false, null);
+                range.selectNodeContents(arguments[0]);
+                range.collapse(true);
+                selection.removeAllRanges();
+                selection.addRange(range);
+                """,
+                textbox,
+            )
+
+        def insert_chunk(chunk: str) -> None:
+            if not chunk:
+                return
+            driver.execute_script(
+                """
+                arguments[0].focus();
+                document.execCommand('insertText', false, arguments[1]);
+                """,
+                textbox,
+                chunk,
+            )
+
+        if self._matches_composer_text(read_textbox_text(), normalized):
+            return True
+
+        if "\n" not in normalized:
+            clear_textbox()
+            insert_chunk(normalized)
+            return self._matches_composer_text(read_textbox_text(), normalized)
+
+        lines = normalized.split("\n")
+        for key_combo in ((Keys.SHIFT, Keys.ENTER), (Keys.ENTER,)):
+            clear_textbox()
+            for idx, line in enumerate(lines):
+                self._raise_if_cancelled()
+                insert_chunk(line)
+                if idx < len(lines) - 1:
+                    textbox.send_keys(*key_combo)
+            if self._matches_composer_text(read_textbox_text(), normalized):
+                return True
+
+        clear_textbox()
+        driver.execute_script(
+            """
+            arguments[0].focus();
+            const dt = new DataTransfer();
+            dt.setData('text/plain', arguments[1]);
+            const evt = new ClipboardEvent('paste', {
+              bubbles: true,
+              cancelable: true,
+              clipboardData: dt,
+            });
+            arguments[0].dispatchEvent(evt);
+            """,
+            textbox,
+            normalized,
+        )
+        return self._matches_composer_text(read_textbox_text(), normalized)
 
     def post(self, group: GroupItem, content: str, media: list[str]) -> dict[str, Any]:
         from selenium.webdriver.common.by import By
@@ -862,33 +1080,9 @@ class FacebookGroupPoster:
                                 if self._is_visible(element)), None)
                 if textbox is None:
                     return False
-                current_text = driver.execute_script(
-                    "return arguments[0].innerText || arguments[0].textContent || '';",
-                    textbox,
-                )
-                normalize = lambda value: " ".join(str(value or "").split())
-                if normalize(current_text) == normalize(content):
-                    return True
-                textbox.click()
-                self._raise_if_cancelled()
-                driver.execute_script(
-                    """
-                    arguments[0].focus();
-                    const selection = window.getSelection();
-                    const range = document.createRange();
-                    range.selectNodeContents(arguments[0]);
-                    selection.removeAllRanges();
-                    selection.addRange(range);
-                    document.execCommand('delete', false, null);
-                    range.selectNodeContents(arguments[0]);
-                    range.collapse(true);
-                    selection.removeAllRanges();
-                    selection.addRange(range);
-                    document.execCommand('insertText', false, arguments[1]);
-                    """,
-                    textbox, content,
-                )
-                return True
+                return self._insert_composer_text(textbox, content)
+            except InterruptedError:
+                raise
             except Exception:
                 return False
 
@@ -928,6 +1122,8 @@ class FacebookGroupPoster:
             "normalize-space(.)='Next' or normalize-space(.)='Tiếp' or normalize-space(.)='Tiếp theo') and "
             "not(@aria-disabled='true')]"
         )
+
+        self._install_post_submit_hook()
 
         def click_submit():
             try:
@@ -986,7 +1182,7 @@ class FacebookGroupPoster:
         self._wait_until(dialog_is_closed, 35, "Facebook chưa đóng popup sau khi gửi bài")
         handle_video_processing_toast()
 
-        content_marker = _normalize_post_match_text(content)[:48]
+        content_marker = _normalize_post_match_text(content)[:48].strip()
         uid = str(self.account.get("uid") or "").strip()
         profile_name = _normalize_post_match_text(self.account.get("profile_name") or "")
 
@@ -1007,20 +1203,35 @@ class FacebookGroupPoster:
                 pass
             return False
 
+        def is_comment_node(element) -> bool:
+            try:
+                aria = str(element.get_attribute("aria-label") or "").lower()
+                return "bình luận" in aria or "comment" in aria
+            except Exception:
+                return False
+
         matched_article = None
         post_permalink = None
+        capture_layer = None
         find_started = time.monotonic()
+        story_xpath = (
+            "//div[@role='feed']//div[@role='article'] | "
+            "//div[@role='feed']//div[@aria-posinset] | "
+            "//div[@role='article']"
+        )
 
         def find_published_post():
-            nonlocal matched_article
+            nonlocal matched_article, capture_layer
+            hooked_url = self._extract_hooked_post_permalink(url, existing_post_ids)
+            if hooked_url:
+                capture_layer = "GraphQL"
+                return (matched_article, hooked_url)
+
             fallback_article = None
             try:
-                articles = driver.find_elements(
-                    By.XPATH,
-                    "//div[@role='feed']//div[@role='article'] | //div[@role='article']",
-                )
+                articles = driver.find_elements(By.XPATH, story_xpath)
                 for article in articles:
-                    if not self._is_displayed(article):
+                    if not self._is_displayed(article) or is_comment_node(article):
                         continue
                     article_ids: set[str] = set()
                     try:
@@ -1047,6 +1258,7 @@ class FacebookGroupPoster:
                             continue
                     permalink = self._extract_article_permalink(article, url, existing_post_ids)
                     if permalink:
+                        capture_layer = "DOM"
                         return (article, permalink)
                     if fallback_article is None or is_own_author:
                         fallback_article = article
@@ -1070,22 +1282,52 @@ class FacebookGroupPoster:
             blocked = ("tạm thời bị chặn", "temporarily blocked", "giới hạn tần suất", "try again later")
             if any(message in page_text for message in blocked):
                 raise RuntimeError("Facebook đang giới hạn thao tác đăng bài của tài khoản")
+        except InterruptedError:
+            raise
+        except RuntimeError:
+            raise
         except Exception:
-            pass
+            page_text = ""
 
         copied_link = None
         if post_permalink:
             result_url = post_permalink
-        elif matched_article is not None:
-            copied_link = self._extract_post_share_link(
-                content,
-                None,
-                article=matched_article,
-                existing_post_ids=existing_post_ids,
-            )
-            result_url = copied_link or url
         else:
-            result_url = url
+            if matched_article is not None:
+                copied_link = self._extract_post_share_link(
+                    content,
+                    None,
+                    article=matched_article,
+                    existing_post_ids=existing_post_ids,
+                )
+            if copied_link:
+                capture_layer = "Share"
+                result_url = _canonicalize_group_post_url(copied_link, url) or copied_link
+            else:
+                reloaded_url = self._find_permalink_after_chronological_reload(
+                    url,
+                    content,
+                    existing_post_ids,
+                    page_text=locals().get("page_text", ""),
+                )
+                if reloaded_url:
+                    capture_layer = "Chronological"
+                    result_url = reloaded_url
+                else:
+                    result_url = url
+
+        try:
+            driver.execute_script(
+                "if (window.__fbPostSubmitCapture) window.__fbPostSubmitCapture.active = false;"
+            )
+        except Exception:
+            pass
+
+        if capture_layer and result_url != url:
+            self.log("INFO", f"[{self.account['uid']}] Đã lấy link bài đăng ({capture_layer}): {result_url}")
+        else:
+            self.log("WARNING", f"[{self.account['uid']}] Chưa trích xuất được permalink bài đăng, lưu tạm link nhóm: {url}")
+
         return {
             "status": "SUCCESS",
             "message": "Đăng bài thành công",
@@ -1093,6 +1335,149 @@ class FacebookGroupPoster:
             "result_url": result_url,
             "share_link_copied": bool(copied_link),
         }
+
+    def _install_post_submit_hook(self) -> None:
+        """Install an idempotent XHR/fetch hook to capture Facebook's post-creation GraphQL permalink."""
+        try:
+            self.driver.execute_script(
+                """
+                const cap = window.__fbPostSubmitCapture = {
+                  active: true,
+                  urls: [],
+                  postIds: [],
+                  pendingApproval: false,
+                };
+                const COMPOSER_REQ_RE = /Composer|StoryCreate|GroupPost|story_create|composer_story_create/i;
+                const COMPOSER_RES_RE = /story_create|composer_story_create|group_composer|pending_post_status|is_pending_post/i;
+                const URL_RE = /(?:https?:\\/\\/(?:www\\.|m\\.|web\\.)?facebook\\.com)?\\/groups\\/[^/"'?\\s\\\\]+\\/(?:posts|permalink)\\/(?:\\d+|pfbid[0-9a-zA-Z]+)/gi;
+                const PERMALINK_FIELD_RE = /"(?:permalink_url|url)"\\s*:\\s*"([^"]+)"/gi;
+                const POST_ID_RE = /"(?:post_id|legacy_story_hideable_id)"\\s*:\\s*"?(\\d{8,})"?/g;
+
+                const bodyLooksComposer = (body) => {
+                  try {
+                    if (!body) return false;
+                    if (typeof body === 'string') return COMPOSER_REQ_RE.test(body);
+                    if (typeof URLSearchParams !== 'undefined' && body instanceof URLSearchParams) {
+                      return COMPOSER_REQ_RE.test(body.get('fb_api_req_friendly_name') || body.toString());
+                    }
+                    if (typeof FormData !== 'undefined' && body instanceof FormData) {
+                      return COMPOSER_REQ_RE.test(String(body.get('fb_api_req_friendly_name') || ''));
+                    }
+                  } catch (e) {}
+                  return false;
+                };
+
+                const collectMatches = (rawText, reqLooksComposer) => {
+                  const state = window.__fbPostSubmitCapture;
+                  if (!state || !state.active || !rawText) return;
+                  const text = String(rawText);
+                  if (!reqLooksComposer && !COMPOSER_RES_RE.test(text)) return;
+                  if (/"is_pending_post"\\s*:\\s*true/i.test(text) || /"pending_post_status"\\s*:\\s*"PENDING"/i.test(text)) {
+                    state.pendingApproval = true;
+                  }
+                  const unescaped = text.replace(/\\\\\\//g, '/');
+                  let match;
+                  URL_RE.lastIndex = 0;
+                  while ((match = URL_RE.exec(unescaped)) !== null) {
+                    const candidate = match[0].startsWith('http') ? match[0] : ('https://www.facebook.com' + match[0]);
+                    if (!state.urls.includes(candidate)) state.urls.push(candidate);
+                  }
+                  PERMALINK_FIELD_RE.lastIndex = 0;
+                  while ((match = PERMALINK_FIELD_RE.exec(unescaped)) !== null) {
+                    const candidate = match[1];
+                    if (/\\/(?:posts|permalink)\\/|story_fbid=/i.test(candidate) && !state.urls.includes(candidate)) {
+                      state.urls.push(candidate);
+                    }
+                  }
+                  POST_ID_RE.lastIndex = 0;
+                  while ((match = POST_ID_RE.exec(unescaped)) !== null) {
+                    if (!state.postIds.includes(match[1])) state.postIds.push(match[1]);
+                  }
+                };
+
+                if (!window.__fbPostSubmitHooked) {
+                  window.__fbPostSubmitHooked = true;
+                  const origOpen = XMLHttpRequest.prototype.open;
+                  const origSend = XMLHttpRequest.prototype.send;
+                  XMLHttpRequest.prototype.open = function(method, url) {
+                    this.__fbReqUrl = String(url || '');
+                    return origOpen.apply(this, arguments);
+                  };
+                  XMLHttpRequest.prototype.send = function(body) {
+                    const reqUrl = String(this.__fbReqUrl || '');
+                    if (reqUrl.includes('/api/graphql')) {
+                      const reqLooksComposer = bodyLooksComposer(body);
+                      this.addEventListener('load', function() {
+                        try {
+                          if (!this.responseType || this.responseType === 'text') {
+                            collectMatches(this.responseText, reqLooksComposer);
+                          }
+                        } catch (e) {}
+                      });
+                    }
+                    return origSend.apply(this, arguments);
+                  };
+
+                  if (typeof window.fetch === 'function') {
+                    const origFetch = window.fetch.bind(window);
+                    window.fetch = function(input, init) {
+                      const reqUrl = typeof input === 'string' ? input : String((input && input.url) || '');
+                      const isGraphql = reqUrl.includes('/api/graphql');
+                      const reqLooksComposer = isGraphql && bodyLooksComposer(init && init.body);
+                      const promise = origFetch(input, init);
+                      if (isGraphql) {
+                        promise.then((response) => {
+                          try {
+                            if (response && typeof response.clone === 'function') {
+                              response.clone().text().then((txt) => collectMatches(txt, reqLooksComposer)).catch(() => {});
+                            }
+                          } catch (e) {}
+                        }).catch(() => {});
+                      }
+                      return promise;
+                    };
+                  }
+                }
+                """
+            )
+        except Exception:
+            pass
+
+    def _extract_hooked_post_permalink(self, group_url: str, existing_post_ids: set[str]) -> str | None:
+        """Read captured post-creation GraphQL URL/ID and normalize it for the target group."""
+        try:
+            capture = self.driver.execute_script("return window.__fbPostSubmitCapture || null;")
+        except Exception:
+            return None
+        if not isinstance(capture, dict):
+            return None
+
+        group_slug_match = re.search(r"/groups/([^/?#]+)", str(group_url or ""), flags=re.IGNORECASE)
+        target_slug = group_slug_match.group(1).casefold() if group_slug_match else ""
+        fallback_match = None
+
+        for raw_url in capture.get("urls") or []:
+            canonical = _canonicalize_group_post_url(str(raw_url or ""), group_url)
+            if not canonical:
+                continue
+            post_id = _extract_post_id_from_url(canonical)
+            if post_id and post_id in existing_post_ids:
+                continue
+            if target_slug and f"/groups/{target_slug}/" in canonical.casefold():
+                return canonical
+            if fallback_match is None:
+                fallback_match = canonical
+
+        if fallback_match:
+            return fallback_match
+
+        group_base = _canonical_group_base(group_url)
+        if group_base:
+            for raw_id in capture.get("postIds") or []:
+                pid = str(raw_id or "").strip()
+                if pid and pid not in existing_post_ids:
+                    return f"{group_base}/posts/{pid}/"
+        return None
 
     def _collect_feed_post_ids(self) -> set[str]:
         """Collect existing feed post IDs before opening the post composer."""
@@ -1102,7 +1487,7 @@ class FacebookGroupPoster:
         try:
             articles = self.driver.find_elements(
                 By.XPATH,
-                "//div[@role='feed']//div[@role='article'] | //div[@role='article']",
+                "//div[@role='feed']//div[@role='article'] | //div[@role='feed']//div[@aria-posinset] | //div[@role='article']",
             )
             for article in articles:
                 for link in article.find_elements(By.XPATH, ".//a[@href]"):
@@ -1114,8 +1499,18 @@ class FacebookGroupPoster:
         return ids
 
     def _extract_article_permalink(self, article, group_url: str, existing_post_ids: set[str]) -> str | None:
-        """Extract a new canonical permalink strictly from links inside the verified article."""
+        """Extract a new canonical permalink strictly from links or markup inside the verified article."""
+        from selenium.webdriver.common.action_chains import ActionChains
         from selenium.webdriver.common.by import By
+
+        def normalize_candidate(href: str) -> str | None:
+            canonical = _canonicalize_group_post_url(href or "", group_url)
+            if not canonical:
+                return None
+            post_id = _extract_post_id_from_url(canonical)
+            if post_id and post_id in existing_post_ids:
+                return None
+            return canonical
 
         def scan_links() -> str | None:
             try:
@@ -1127,13 +1522,30 @@ class FacebookGroupPoster:
                     href = link.get_attribute("href")
                 except Exception:
                     continue
-                canonical = _canonicalize_group_post_url(href or "", group_url)
-                if not canonical:
-                    continue
-                post_id = _extract_post_id_from_url(canonical)
-                if post_id and post_id in existing_post_ids:
-                    continue
-                return canonical
+                canonical = normalize_candidate(href or "")
+                if canonical:
+                    return canonical
+            return None
+
+        def scan_article_markup() -> str | None:
+            try:
+                html = self.driver.execute_script(
+                    "return arguments[0] && arguments[0].innerHTML ? arguments[0].innerHTML : '';",
+                    article,
+                )
+            except Exception:
+                return None
+            if not isinstance(html, str) or not html:
+                return None
+            unescaped = html.replace("\\/", "/")
+            for match in re.finditer(
+                rf"(?:https?://(?:(?:www|m|web)\.)?facebook\.com)?/groups/[^/\"'?\s]+/(?:posts|permalink)/{_FB_POST_TOKEN_RE}",
+                unescaped,
+                flags=re.IGNORECASE,
+            ):
+                canonical = normalize_candidate(match.group(0))
+                if canonical:
+                    return canonical
             return None
 
         found = scan_links()
@@ -1146,27 +1558,39 @@ class FacebookGroupPoster:
             for anchor in anchors:
                 href = str(anchor.get_attribute("href") or "")
                 aria_label = str(anchor.get_attribute("aria-label") or "")
+                text_norm = _normalize_post_match_text(getattr(anchor, "text", "") or "")
                 if "/user/" in href or "profile.php" in href:
                     continue
-                if href.endswith("#") or aria_label:
+                is_time_text = any(
+                    tok in text_norm
+                    for tok in ("vua xong", "just now", "giay", "phut", "gio", "1m", "2m", "now")
+                )
+                if href.endswith("#") or aria_label or is_time_text:
                     timestamp_anchors.append(anchor)
             if timestamp_anchors:
+                for anchor in timestamp_anchors[:2]:
+                    try:
+                        ActionChains(self.driver).move_to_element(anchor).perform()
+                    except Exception:
+                        break
                 self.driver.execute_script(
                     """
                     for (const el of arguments[0]) {
+                      el.dispatchEvent(new PointerEvent('pointerover', { bubbles: true }));
+                      el.dispatchEvent(new PointerEvent('pointerenter', { bubbles: false }));
                       el.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
                       el.dispatchEvent(new FocusEvent('focus', { bubbles: true }));
                     }
                     """,
                     timestamp_anchors[:4],
                 )
-                if self.cancel.wait(0.2):
+                if self.cancel.wait(0.35):
                     self._raise_if_cancelled()
         except InterruptedError:
             raise
         except Exception:
             pass
-        return scan_links()
+        return scan_links() or scan_article_markup()
 
     def _extract_post_share_link(
         self,
@@ -1180,9 +1604,9 @@ class FacebookGroupPoster:
         from selenium.webdriver.common.by import By
 
         driver = self.driver
-        content_marker = _normalize_post_match_text(content)[:48]
+        content_marker = _normalize_post_match_text(content)[:48].strip()
         excluded_ids = set(existing_post_ids or ())
-        article_xpath = "//div[@role='feed']//div[@role='article'] | //div[@role='article']"
+        article_xpath = "//div[@role='feed']//div[@role='article'] | //div[@role='feed']//div[@aria-posinset] | //div[@role='article']"
 
         def find_post_article():
             if not content_marker:
@@ -1233,6 +1657,14 @@ class FacebookGroupPoster:
             driver.execute_script(
                 """
                 window.__fbCopiedPostLink = null;
+                if (typeof Clipboard !== 'undefined' && Clipboard.prototype && Clipboard.prototype.writeText && !window.__fbPostProtoCopyHooked) {
+                  const protoWriteText = Clipboard.prototype.writeText;
+                  Clipboard.prototype.writeText = async function(text) {
+                    window.__fbCopiedPostLink = String(text || '');
+                    try { return await protoWriteText.call(this, text); } catch (e) { return; }
+                  };
+                  window.__fbPostProtoCopyHooked = true;
+                }
                 if (navigator.clipboard && navigator.clipboard.writeText && !window.__fbPostCopyHooked) {
                   const originalWriteText = navigator.clipboard.writeText.bind(navigator.clipboard);
                   navigator.clipboard.writeText = async function(text) {
@@ -1261,7 +1693,8 @@ class FacebookGroupPoster:
 
             copy_labels = ("Sao ch\u00e9p li\u00ean k\u1ebft", "Copy link")
             copy_label_predicate = " or ".join(
-                f"normalize-space(.)='{label}'" for label in copy_labels
+                f"normalize-space(.)='{label}' or contains(@aria-label,'{label}')"
+                for label in copy_labels
             )
             copy_action_xpath = (
                 ".//*[@role='button' or @role='menuitem' or self::button or self::a]"
@@ -1324,6 +1757,112 @@ class FacebookGroupPoster:
         except Exception as exc:
             self.log("WARNING", f"[{self.account['uid']}] Không lấy được link đã sao chép của bài đăng: {exc}")
         return None
+
+    def _find_permalink_after_chronological_reload(
+        self,
+        group_url: str,
+        content: str,
+        existing_post_ids: set[str],
+        *,
+        page_text: str = "",
+    ) -> str | None:
+        """Fallback: reload group sorted chronologically and extract permalink from the published card."""
+        from selenium.webdriver.common.by import By
+
+        pending_markers = ("chờ quản trị viên", "pending approval", "waiting for admin", "chờ phê duyệt")
+        lowered_page = str(page_text or "").lower()
+        try:
+            capture = self.driver.execute_script("return window.__fbPostSubmitCapture || null;")
+        except Exception:
+            capture = None
+        if any(marker in lowered_page for marker in pending_markers) or (
+            isinstance(capture, dict) and capture.get("pendingApproval")
+        ):
+            return None
+
+        driver = self.driver
+        content_marker = _normalize_post_match_text(content)[:48].strip()
+        uid = str(self.account.get("uid") or "").strip()
+        profile_name = _normalize_post_match_text(self.account.get("profile_name") or "")
+        separator = "&" if "?" in group_url else "?"
+        chrono_url = f"{group_url}{separator}sorting_setting=CHRONOLOGICAL"
+
+        try:
+            driver.get(chrono_url)
+            self._wait_until(
+                lambda: driver.execute_script("return document.readyState") == "complete",
+                15,
+                "Tải lại nhóm theo bài mới nhất quá lâu",
+            )
+        except InterruptedError:
+            raise
+        except Exception:
+            return None
+
+        story_xpath = (
+            "//div[@role='feed']//div[@role='article'] | "
+            "//div[@role='feed']//div[@aria-posinset] | "
+            "//div[@role='article']"
+        )
+
+        def is_own_author(article) -> bool:
+            try:
+                for anchor in article.find_elements(By.XPATH, ".//a[@href]"):
+                    href = str(anchor.get_attribute("href") or "")
+                    if uid and (
+                        f"/user/{uid}/" in href
+                        or href.rstrip("/").endswith(f"/user/{uid}")
+                        or f"profile.php?id={uid}" in href
+                    ):
+                        return True
+                    if profile_name and ("/user/" in href or "profile.php" in href):
+                        if profile_name in _normalize_post_match_text(anchor.text or ""):
+                            return True
+            except Exception:
+                pass
+            return False
+
+        def scan_chrono_feed() -> str | None:
+            try:
+                articles = driver.find_elements(By.XPATH, story_xpath)
+                for article in articles[:8]:
+                    if not self._is_displayed(article):
+                        continue
+                    try:
+                        aria = str(article.get_attribute("aria-label") or "").lower()
+                    except Exception:
+                        aria = ""
+                    if "bình luận" in aria or "comment" in aria:
+                        continue
+                    article_ids = {
+                        pid
+                        for link in article.find_elements(By.XPATH, ".//a[@href]")
+                        if (pid := _extract_post_id_from_url(link.get_attribute("href") or ""))
+                    }
+                    if article_ids & existing_post_ids:
+                        continue
+                    normalized_text = _normalize_post_match_text(article.text or "")
+                    if content_marker:
+                        if content_marker not in normalized_text:
+                            continue
+                    else:
+                        has_new_id = bool(article_ids - existing_post_ids)
+                        is_recent = any(tok in normalized_text for tok in ("vua xong", "just now", "1 phut", "1m"))
+                        if not (is_own_author(article) and (has_new_id or is_recent)):
+                            continue
+                    permalink = self._extract_article_permalink(article, group_url, existing_post_ids)
+                    if permalink:
+                        return permalink
+            except Exception:
+                return None
+            return None
+
+        try:
+            return self._wait_until(scan_chrono_feed, 8, "Chưa thấy bài mới trên trang sắp xếp theo thời gian")
+        except InterruptedError:
+            raise
+        except RuntimeError:
+            return None
 
 
     def comment(
@@ -1427,15 +1966,45 @@ class FacebookGroupPoster:
                     return f"{url}#message-{hashlib.sha256(normalized.encode('utf-8')).hexdigest()}"
             return ""
 
+        def reveal_header_links(candidate):
+            try:
+                anchors = driver.execute_script(
+                    """
+                    const root = arguments[0];
+                    const nodes = [...root.querySelectorAll('a[role="link"]')]
+                      .filter(node => !node.closest('[role="article"]') || node.closest('[role="article"]') === root)
+                      .slice(0, 2);
+                    for (const el of nodes) {
+                      el.dispatchEvent(new PointerEvent('pointerover', { bubbles: true }));
+                      el.dispatchEvent(new PointerEvent('pointerenter', { bubbles: false }));
+                      el.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+                      el.dispatchEvent(new FocusEvent('focus', { bubbles: true }));
+                    }
+                    return nodes;
+                    """,
+                    candidate,
+                ) or []
+                if anchors:
+                    try:
+                        from selenium.webdriver.common.action_chains import ActionChains
+
+                        for anchor in anchors[:2]:
+                            ActionChains(driver).move_to_element(anchor).perform()
+                    except Exception:
+                        pass
+                self.cancel.wait(0.15)
+            except Exception:
+                pass
+
         def candidate_timestamp(candidate, key):
             if key in observed_times:
                 return observed_times[key]
             values = driver.execute_script(
                 """
                 const root = arguments[0];
-                const nodes = root.querySelectorAll('time,abbr,[data-utime],a[href*="/posts/"],a[href*="/permalink/"],a[href*="story_fbid="]');
+                const nodes = root.querySelectorAll('time,abbr,[data-utime],a[href*="/posts/"],a[href*="/permalink/"],a[href*="story_fbid="],a[role="link"]');
                 return [...nodes].filter(node => !node.closest('[role="article"]') || node.closest('[role="article"]') === root)
-                    .slice(0, 20).flatMap(node => [
+                    .slice(0, 25).flatMap(node => [
                         {value:node.getAttribute('data-utime'), explicit:true},
                         {value:node.getAttribute('datetime'), explicit:true},
                         {value:node.getAttribute('title'), explicit:false},
@@ -1448,9 +2017,9 @@ class FacebookGroupPoster:
             parsed = []
             for item in values:
                 value = str(item.get("value") or "").strip()
-                if not item.get("explicit") and not re.fullmatch(
-                    r"just now|vừa xong|vừa đăng|now|\d+\s*(?:seconds?|secs?|s|giây|minutes?|mins?|m|phút|hours?|hrs?|h|giờ)(?:\s*(?:ago|trước))?", value, re.I,
-                ):
+                if not value:
+                    continue
+                if not item.get("explicit") and re.fullmatch(r"\d+(?:\.\d+)?", value):
                     continue
                 stamp = post_timestamp(value, now)
                 if stamp is not None:
@@ -1469,6 +2038,9 @@ class FacebookGroupPoster:
                 if any(marker in text for marker in ("turned off commenting", "comments are turned off", "đã tắt bình luận", "bình luận đã bị tắt")):
                     return False
                 key = post_key(candidate)
+                if not key and recent_post_minutes is not None:
+                    reveal_header_links(candidate)
+                    key = post_key(candidate)
                 if not key or key in excluded_post_keys:
                     return False
                 if recent_post_minutes is not None:
@@ -2225,16 +2797,16 @@ class CampaignManager:
         self.daily_group_batches: dict[tuple[Any, ...], list[list[GroupItem]]] = {}
 
     def _daily_rotations(self, owner, uids, groups, schedule_times):
-        """Keep one balanced partition per owner/account/group set and local day."""
+        """Keep one balanced partition per owner/account/group set for today."""
         plans = []
         slots_per_day: dict[str, int] = {}
         canonical_groups = tuple(sorted(_group_url(group) for group in groups))
         today = datetime.now().date().isoformat()
         with self.lock:
-            # Only retain current/future scheduled days; a new process starts a new cache.
-            self.daily_group_batches = {key: value for key, value in self.daily_group_batches.items() if key[1] >= today}
-            for target in schedule_times:
-                day = (target.date().isoformat() if target is not None else today)
+            # Only retain today's partition cache; a new day or process starts fresh.
+            self.daily_group_batches = {key: value for key, value in self.daily_group_batches.items() if key[1] == today}
+            for _target in schedule_times:
+                day = today
                 cache_key = (owner, day, tuple(uids), canonical_groups)
                 batches = self.daily_group_batches.get(cache_key)
                 if batches is None:
@@ -2249,20 +2821,37 @@ class CampaignManager:
         return plans
 
     def start(self, payload: dict[str, Any], owner: str | None) -> dict[str, Any]:
+        if isinstance(payload.get("settings"), dict) and "schedule_date" in payload["settings"]:
+            cleaned_settings = dict(payload["settings"])
+            cleaned_settings.pop("schedule_date", None)
+            payload = {**payload, "settings": cleaned_settings}
         if str(payload.get("action_type") or "POST").upper() == "COMMENT":
             settings = dict(payload.get("settings") or {})
             mode, minutes = comment_routing_settings(settings)
             count = comment_target_count(settings)
             payload = {**payload, "settings": {**settings, "comment_routing_mode": mode, "recent_post_minutes": minutes, "comments_per_group": count}}
+        parsed_schedule = _extract_schedule_times(payload.get("settings"), today_only=True)
+        now_utc = datetime.now(timezone.utc)
+        is_future_scheduled = bool(
+            parsed_schedule and parsed_schedule[0].astimezone(timezone.utc) > now_utc
+        )
         with self.lock:
             terminal_ids = [job_id for job_id, item in self.jobs.items() if item.status in TERMINAL_STATES]
             for stale_id in terminal_ids[:-100]:
                 self.jobs.pop(stale_id, None)
-            active_id = self.active_by_owner.get(owner)
-            active = self.jobs.get(active_id) if active_id else None
-            if active and active.status not in TERMINAL_STATES:
-                raise RuntimeError("Đang có một chiến dịch nhóm chạy cho tài khoản này")
-            job = CampaignJob(id=str(uuid.uuid4()), owner=owner, payload=payload)
+            executing_count = sum(
+                1 for item in self.jobs.values()
+                if item.owner == owner and item.status in EXECUTING_STATES
+            )
+            if not is_future_scheduled and executing_count >= MAX_CONCURRENT_GROUP_CAMPAIGNS:
+                raise RuntimeError(f"Mỗi tài khoản chỉ được chạy tối đa {MAX_CONCURRENT_GROUP_CAMPAIGNS} chiến dịch nhóm đồng thời")
+            job = CampaignJob(
+                id=str(uuid.uuid4()),
+                owner=owner,
+                payload=payload,
+                status="SCHEDULED" if is_future_scheduled else "QUEUED",
+                next_run_at=parsed_schedule[0].isoformat(timespec="seconds") if is_future_scheduled else None,
+            )
             self.jobs[job.id] = job
             self.active_by_owner[owner] = job.id
         job.log(
@@ -2272,6 +2861,8 @@ class CampaignManager:
         )
         try:
             self._initialize_persistence(job)
+            if is_future_scheduled:
+                self._sync_run(job)
         except Exception:
             with self.lock:
                 self.jobs.pop(job.id, None)
@@ -2289,8 +2880,39 @@ class CampaignManager:
 
     def current(self, owner: str | None) -> dict[str, Any] | None:
         with self.lock:
-            job_id = self.active_by_owner.get(owner)
-        return self.get(job_id, owner) if job_id else None
+            preferred_id = self.active_by_owner.get(owner)
+            preferred = self.jobs.get(preferred_id) if preferred_id else None
+            if preferred and preferred.owner == owner and preferred.status in EXECUTING_STATES:
+                return preferred.public()
+            for item in self.jobs.values():
+                if item.owner == owner and item.status in EXECUTING_STATES:
+                    return item.public()
+            if preferred and preferred.owner == owner:
+                return preferred.public()
+            for item in self.jobs.values():
+                if item.owner == owner and item.status == "SCHEDULED":
+                    return item.public()
+        return None
+
+    def active(self, owner: str | None) -> list[dict[str, Any]]:
+        with self.lock:
+            items = [
+                item for item in self.jobs.values()
+                if item.owner == owner and (item.status in EXECUTING_STATES or item.status == "SCHEDULED")
+            ]
+        items.sort(key=lambda item: item.started_at or "")
+        return [item.public() for item in items]
+
+    def list_scheduled(self, owner: str | None) -> list[dict[str, Any]]:
+        with self.lock:
+            scheduled = [
+                job
+                for job in self.jobs.values()
+                if job.owner == owner and job.status == "SCHEDULED"
+            ]
+        items = [job.public() for job in scheduled]
+        items.sort(key=lambda item: item.get("next_run_at") or "")
+        return items
 
     def stop(self, job_id: str, owner: str | None) -> dict[str, Any] | None:
         with self.lock:
@@ -2298,12 +2920,134 @@ class CampaignManager:
         if not job or job.owner != owner:
             return None
         if job.status not in TERMINAL_STATES:
+            was_scheduled = job.status == "SCHEDULED"
             job.cancel.set()
+            job.resume_event.set()
             with job.lock:
                 job.status = "STOPPING"
+                job.next_run_at = None
             self._sync_run(job)
-            job.log("WARNING", "Đang dừng chiến dịch sau thao tác hiện tại")
+            job.log(
+                "WARNING",
+                "Đang hủy lịch hẹn chiến dịch" if was_scheduled else "Đang dừng chiến dịch sau thao tác hiện tại",
+            )
         return job.public()
+
+    def pause(self, job_id: str, owner: str | None) -> dict[str, Any] | None:
+        with self.lock:
+            job = self.jobs.get(job_id)
+        if not job or job.owner != owner:
+            return None
+        with job.lock:
+            if job.status != "RUNNING":
+                return job.public()
+            job.status = "PAUSED"
+            job.resume_event.clear()
+        job.log("WARNING", "Chiến dịch đã tạm dừng sau thao tác hiện tại")
+        self._sync_run(job)
+        return job.public()
+
+    def resume(self, job_id: str, owner: str | None) -> dict[str, Any] | None:
+        with self.lock:
+            job = self.jobs.get(job_id)
+        if not job or job.owner != owner:
+            return None
+        with job.lock:
+            if job.status != "PAUSED":
+                return job.public()
+            job.status = "RUNNING"
+            job.resume_event.set()
+        job.log("INFO", "Chiến dịch tiếp tục chạy")
+        self._sync_run(job)
+        return job.public()
+
+    def recover_scheduled_runs(self) -> int:
+        """Restore future scheduled runs persisted in PostgreSQL after restart."""
+        loader = getattr(self.persistence, "load_pending_scheduled_runs", None)
+        if not callable(loader):
+            return 0
+        pending = loader() or []
+        now_utc = datetime.now(timezone.utc)
+        recovered = 0
+        for row in pending:
+            run_id = str(row.get("run_id") or "").strip()
+            if not run_id:
+                continue
+            with self.lock:
+                if run_id in self.jobs:
+                    continue
+            config = dict(row.get("config_json") or {})
+            settings = dict(config.get("settings") or {})
+            settings.pop("schedule_date", None)
+            try:
+                parsed_times = _extract_schedule_times(settings)
+            except ValueError:
+                continue
+            remaining = [
+                dt
+                for dt in parsed_times
+                if dt.astimezone(timezone.utc) > now_utc and dt.date() == datetime.now(dt.tzinfo).date()
+            ]
+            if not remaining:
+                try:
+                    finisher = getattr(self.persistence, "mark_run_finished", None)
+                    finished_iso = now_utc.isoformat(timespec="seconds")
+                    if callable(finisher):
+                        finisher(run_id, status="FAILED", finished_at=finished_iso)
+                    else:
+                        self.persistence.update_run(
+                            run_id,
+                            status="FAILED",
+                            finished_at=finished_iso,
+                        )
+                except Exception:
+                    logger.warning("Cannot finalize expired Module 7 run %s", run_id, exc_info=True)
+                continue
+            settings["schedule_times"] = [dt.isoformat(timespec="seconds") for dt in remaining]
+            settings.pop("schedule_at", None)
+            config["settings"] = settings
+            owner = row.get("owner_key") or None
+            started_raw = row.get("started_at")
+            started_iso = started_raw.isoformat() if hasattr(started_raw, "isoformat") else started_raw
+            job = CampaignJob(
+                id=run_id,
+                owner=owner,
+                payload=config,
+                status="SCHEDULED",
+                campaign_id=row.get("campaign_id"),
+                run_number=int(row.get("run_number") or 1),
+                started_at=started_iso,
+                next_run_at=remaining[0].isoformat(timespec="seconds"),
+            )
+            register = getattr(self.persistence, "register_recovered_run", None)
+            if callable(register):
+                register(
+                    run_id=job.id,
+                    campaign_id=job.campaign_id,
+                    run_number=job.run_number,
+                    owner=owner,
+                    campaign_name=str(row.get("campaign_name") or config.get("name") or "").strip(),
+                    action_type=str(row.get("action_type") or config.get("action_type") or "POST").upper(),
+                    config=config,
+                    started_at=started_iso,
+                )
+            with self.lock:
+                if run_id in self.jobs:
+                    continue
+                self.jobs[run_id] = job
+                self.active_by_owner.setdefault(owner, job.id)
+            job.log(
+                "INFO",
+                f"Đã khôi phục lịch hẹn sau khi khởi động lại ({len(remaining)} khung giờ sắp tới)",
+            )
+            threading.Thread(
+                target=self._run,
+                args=(job,),
+                name=f"group-campaign-recover-{job.id[:8]}",
+                daemon=True,
+            ).start()
+            recovered += 1
+        return recovered
 
     @staticmethod
     def _load_accounts(uids: list[str], owner: str | None) -> dict[str, dict[str, Any]]:
@@ -2324,6 +3068,25 @@ class CampaignManager:
     @staticmethod
     def _wait(cancel: threading.Event, seconds: float) -> bool:
         return cancel.wait(max(0, seconds))
+
+    @staticmethod
+    def _wait_for_resume(job: CampaignJob) -> bool:
+        while not job.resume_event.wait(0.25):
+            if job.cancel.is_set():
+                return False
+        return not job.cancel.is_set()
+
+    @classmethod
+    def _wait_job(cls, job: CampaignJob, seconds: float) -> bool:
+        remaining = max(0.0, seconds)
+        while remaining > 0:
+            if not cls._wait_for_resume(job):
+                return True
+            started = time.monotonic()
+            if job.cancel.wait(min(remaining, 0.25)):
+                return True
+            remaining -= time.monotonic() - started
+        return not cls._wait_for_resume(job)
 
     def _initialize_persistence(self, job: CampaignJob) -> None:
 
@@ -2374,14 +3137,7 @@ class CampaignManager:
             if not accounts or not groups or (not posts and not payload.get("media")):
                 raise ValueError("Chiến dịch cần tài khoản, nhóm và nội dung hoặc ảnh/video")
 
-            raw_schedule_times = settings.get("schedule_times")
-            if raw_schedule_times is None:
-                raw_schedule_times = [settings["schedule_at"]] if settings.get("schedule_at") else []
-            if not isinstance(raw_schedule_times, list) or len(raw_schedule_times) > 12:
-                raise ValueError("Danh sách khung giờ chạy không hợp lệ")
-            schedule_times = sorted(datetime.fromisoformat(value) for value in raw_schedule_times)
-            if len(set(schedule_times)) != len(schedule_times):
-                raise ValueError("Các khung giờ chạy không được trùng nhau")
+            schedule_times = _extract_schedule_times(settings)
             if not schedule_times:
                 schedule_times = [None]
 
@@ -2420,22 +3176,26 @@ class CampaignManager:
             requested_threads = min(MAX_THREADS, max(MIN_THREADS, int(settings.get("threads") or DEFAULT_THREADS)))
 
             phase_delays: dict[str, int] = {}
-            if action_type == "POST" and len(uids) > 1 and "post_phase_min" in settings and "post_phase_max" in settings:
-                phase_min = max(0, min(3600, int(settings.get("post_phase_min") or 0)))
-                phase_max = max(phase_min, min(3600, int(settings.get("post_phase_max") or phase_min)))
+            phase_min_key = "comment_phase_min" if action_type == "COMMENT" else "post_phase_min"
+            phase_max_key = "comment_phase_max" if action_type == "COMMENT" else "post_phase_max"
+            if len(uids) > 1 and phase_min_key in settings and phase_max_key in settings:
+                phase_min = max(0, min(3600, int(settings.get(phase_min_key) or 0)))
+                phase_max = max(phase_min, min(3600, int(settings.get(phase_max_key) or phase_min)))
                 elapsed = 0
                 for uid in uids:
                     phase_delays[uid] = elapsed
                     elapsed += random.randint(phase_min, phase_max)
 
-            def run_account(uid: str, items: list[dict[str, Any]]) -> None:
-                if job.cancel.is_set():
+            def run_account(uid: str, items: list[dict[str, Any]], slot_started_at: float) -> None:
+                if not self._wait_for_resume(job):
                     return
                 phase_delay = phase_delays.get(uid, 0)
                 if phase_delay:
-                    job.log("INFO", f"[{uid}] Khởi chạy sau {phase_delay} giây theo cấu hình lệch pha")
-                    if self._wait(job.cancel, phase_delay):
-                        return
+                    remaining_phase = max(0.0, (slot_started_at + phase_delay) - time.monotonic())
+                    if remaining_phase >= 0.5:
+                        job.log("INFO", f"[{uid}] Khởi chạy sau {int(round(remaining_phase))} giây theo cấu hình lệch pha")
+                        if self._wait_job(job, remaining_phase):
+                            return
                 job.log("INFO", f"[{uid}] Bắt đầu xử lý {len(items)} nhóm")
                 try:
                     self._run_account(job, accounts[uid], items)
@@ -2448,22 +3208,47 @@ class CampaignManager:
                         job.log("SUCCESS", f"[{uid}] Đã xử lý xong")
 
             for slot_number, target in enumerate(schedule_times, start=1):
-                if job.cancel.is_set():
+                if not self._wait_for_resume(job):
                     raise InterruptedError()
                 if target is not None:
                     seconds = (target - datetime.now(target.tzinfo)).total_seconds()
                     if seconds > 0:
-                        job.status = "SCHEDULED"
+                        with job.lock:
+                            job.status = "SCHEDULED"
+                            job.next_run_at = target.isoformat(timespec="seconds")
                         self._sync_run(job)
                         job.log("INFO", f"Khung giờ {slot_number}/{len(schedule_times)}: chờ đến {target.strftime('%d/%m/%Y %H:%M')}")
                         while seconds > 0:
-                            if self._wait(job.cancel, min(seconds, 60)):
+                            if self._wait_job(job, min(seconds, 60)):
                                 raise InterruptedError()
                             seconds = (target - datetime.now(target.tzinfo)).total_seconds()
 
-                job.status = "RUNNING"
-                if not job.started_at:
-                    job.started_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+                notified_wait = False
+                while True:
+                    if not self._wait_for_resume(job):
+                        raise InterruptedError()
+                    with self.lock:
+                        has_executing = any(
+                            other.id != job.id and other.owner == job.owner and other.status in EXECUTING_STATES
+                            for other in self.jobs.values()
+                        )
+                        if not has_executing:
+                            if job.status != "PAUSED":
+                                job.status = "RUNNING"
+                                job.next_run_at = None
+                                if not job.started_at:
+                                    job.started_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+                                self.active_by_owner[job.owner] = job.id
+                            break
+                    if not notified_wait:
+                        job.log(
+                            "INFO",
+                            "Đã đến giờ hẹn nhưng đang có chiến dịch khác chạy, sẽ tự động chạy ngay sau khi chiến dịch hiện tại xong.",
+                        )
+                        self._sync_run(job)
+                        notified_wait = True
+                    if self._wait_job(job, 2):
+                        raise InterruptedError()
                 self._sync_run(job)
                 per_account = {uid: items for uid, items in slot_plans[slot_number - 1].items() if items}
                 worker_count = min(requested_threads, len(per_account))
@@ -2485,21 +3270,39 @@ class CampaignManager:
                         "recent_first": "chia nhóm để phủ nhanh, tối đa một bài mới hợp lệ mỗi nhóm",
                     })[routing_mode]),
                 )
+                slot_started_at = time.monotonic()
                 with ThreadPoolExecutor(
                     max_workers=worker_count,
                     thread_name_prefix=f"group-chrome-{job.id[:8]}",
                 ) as executor:
                     futures = [
-                        executor.submit(run_account, uid, items)
+                        executor.submit(run_account, uid, items, slot_started_at)
                         for uid, items in per_account.items()
                     ]
                     for future in as_completed(futures):
                         future.result()
 
             if job.cancel.is_set():
-                job.status = "FAILED"
+                job.status = "STOPPED"
                 job.message = "Chiến dịch đã dừng theo yêu cầu"
                 job.log("WARNING", "Chiến dịch đã dừng theo yêu cầu")
+            elif (
+                action_type == "COMMENT"
+                and routing_mode == "recent_first"
+                and job.failed == 0
+                and job.pending_actions == 0
+                and job.skipped > 0
+            ):
+                job.status = "COMPLETED"
+                job.message = (
+                    f"Đã bình luận thành công {job.success}/{job.total} lượt "
+                    f"(bỏ qua {job.skipped} nhóm không có bài mới hợp lệ)"
+                )
+                job.log(
+                    "SUCCESS",
+                    f"Chiến dịch đã hoàn thành: {job.success}/{job.total} lượt bình luận thành công, "
+                    f"bỏ qua {job.skipped} nhóm không có bài mới hợp lệ.",
+                )
             elif (job.failed or job.skipped) and job.success:
                 job.status = "FAILED"
                 job.message = f"Thất bại một phần: {job.success} thành công, {job.pending_actions} chờ duyệt, {job.failed} thất bại"
@@ -2517,7 +3320,7 @@ class CampaignManager:
                 job.message = f"Đã {action_label} thành công {job.success}/{job.total} lượt"
                 job.log("SUCCESS", f"Chiến dịch đã hoàn thành thành công! Tổng cộng {job.success}/{job.total} lượt {action_label}.")
         except InterruptedError:
-            job.status = "FAILED"
+            job.status = "STOPPED"
             job.message = "Chiến dịch đã dừng theo yêu cầu"
         except Exception as exc:
             job.status = "FAILED"
@@ -2541,30 +3344,32 @@ class CampaignManager:
         uid = account["uid"]
         join_results: list[dict[str, Any] | None] = [None] * len(groups)
         completed_actions: dict[int, int] = {}
-        post_failure_streak = 0
-        post_failure_limit = max(1, min(20, int(settings.get("post_failure_limit") or 3)))
-        post_circuit_open = False
+        safety_failure_streak = 0
+        failure_key = "comment_failure_limit" if action_type == "COMMENT" else "post_failure_limit"
+        failure_limit = max(1, min(20, int(settings.get(failure_key) or 3)))
+        safety_circuit_open = False
 
         try:
             poster_session = self.poster_factory(account, job.cancel, job.log)
             if isinstance(poster_session, FacebookGroupPoster):
                 poster_session.headless = bool(settings.get("headless", False))
             with owner_scope(job.owner), poster_session as poster:
-                if action_type == "POST" and settings.get("post_warm_interaction") and hasattr(poster, "warmup_feed"):
+                warmup_enabled = settings.get("comment_warm_interaction") if action_type == "COMMENT" else settings.get("post_warm_interaction")
+                if warmup_enabled and hasattr(poster, "warmup_feed"):
                     try:
                         poster.warmup_feed()
                     except InterruptedError:
                         raise
                     except Exception as warmup_exc:
-                        job.log("WARNING", f"[{uid}] Tương tác đệm không hoàn tất ({warmup_exc}), tiếp tục đăng bài")
+                        job.log("WARNING", f"[{uid}] Tương tác đệm không hoàn tất ({warmup_exc}), tiếp tục {action_label}")
                 for index, group in enumerate(groups):
-                    if job.cancel.is_set():
+                    if not self._wait_for_resume(job):
                         raise InterruptedError()
                     group_name = _extract_group_field(group, "name") or _group_key(group)
                     group_url = _group_url(group)
                     url_display = f" ({group_url})" if group_url else ""
-                    if action_type == "POST" and post_circuit_open:
-                        message = f"Bỏ qua nhóm do cầu dao đã tạm dừng sau {post_failure_streak} lỗi liên tiếp"
+                    if safety_circuit_open:
+                        message = f"Bỏ qua nhóm do đã tạm dừng sau {safety_failure_streak} lỗi {action_label} liên tiếp"
                         job.log("WARNING", f"[{uid}] {message}")
                         self._record_join_step(job, uid, group_name, {"status": "SKIPPED", "message": message}, group_url)
                         self._record_result(job, account, group, {"status": "SKIPPED", "message": message, "join_status": "SKIPPED"})
@@ -2599,7 +3404,7 @@ class CampaignManager:
                     # COMMENT only reaches this point after confirmed membership.
                     no_more_posts = False
                     for action_index in range(actions_per_group):
-                        if job.cancel.is_set():
+                        if not self._wait_for_resume(job):
                             raise InterruptedError()
                         choices = [i for i in range(len(posts)) if i not in used]
                         if posts and not choices:
@@ -2623,32 +3428,53 @@ class CampaignManager:
                             elif not content and not local_media:
                                 raise RuntimeError("Không còn ảnh/video khả dụng cho lượt đăng hoặc bình luận")
                             elif action_type == "COMMENT":
+                                comment_content = content
+                                comment_media = list(local_media)
+                                temp_media_paths: list[str] = []
+                                if settings.get("comment_transform_content"):
+                                    if comment_content:
+                                        comment_content = add_invisible_anti_duplicate_chars(spin_text(comment_content))
+                                    transformed_media: list[str] = []
+                                    for media_path in comment_media:
+                                        new_path, is_temp = transform_media_hash(media_path)
+                                        transformed_media.append(new_path)
+                                        if is_temp:
+                                            temp_media_paths.append(new_path)
+                                    comment_media = transformed_media
                                 with job.lock:
                                     excluded = set(job.claimed_posts)
                                     excluded.update(job.commented_posts.get(_group_key(group), set()))
                                 job.log("INFO", f"[{uid}] Bình luận {action_index + 1}/{actions_per_group} trong {group_name}{url_display}")
                                 parameters = inspect.signature(poster.comment).parameters
                                 supports_claims = "claim_post" in parameters or any(parameter.kind == inspect.Parameter.VAR_KEYWORD for parameter in parameters.values())
-                                if supports_claims:
-                                    result = poster.comment(
-                                        group, content, local_media,
-                                        auto_like=bool(settings.get("auto_like")), excluded_post_keys=excluded,
-                                        claim_post=lambda key: self._claim_post(job, key),
-                                        release_post=lambda key: self._release_post(job, key),
-                                        recent_post_minutes=recent_minutes if routing_mode == "recent_first" else None,
-                                        require_stable_post_key=routing_mode in {"shared_dedupe", "recent_first"},
-                                    )
-                                else:
-                                    # Compatibility with older poster adapters: serialize selection
-                                    # and submission because they cannot reserve before Enter.
-                                    if routing_mode == "recent_first":
-                                        raise RuntimeError("Trình duyệt bình luận chưa hỗ trợ lọc tuổi bài viết")
-                                    with job.lock:
-                                        excluded.update(job.claimed_posts)
-                                        result = poster.comment(group, content, local_media,
-                                                                auto_like=bool(settings.get("auto_like")), excluded_post_keys=excluded)
-                                        if result.get("post_key") and result.get("status") in {"SUCCESS", "PENDING_APPROVAL"}:
-                                            job.claimed_posts.add(_canonical_post_key(result["post_key"]))
+                                try:
+                                    if supports_claims:
+                                        result = poster.comment(
+                                            group, comment_content, comment_media,
+                                            auto_like=bool(settings.get("auto_like")), excluded_post_keys=excluded,
+                                            claim_post=lambda key: self._claim_post(job, key),
+                                            release_post=lambda key: self._release_post(job, key),
+                                            recent_post_minutes=recent_minutes if routing_mode == "recent_first" else None,
+                                            require_stable_post_key=routing_mode in {"shared_dedupe", "recent_first"},
+                                        )
+                                    else:
+                                        # Compatibility with older poster adapters: serialize selection
+                                        # and submission because they cannot reserve before Enter.
+                                        if routing_mode == "recent_first":
+                                            raise RuntimeError("Trình duyệt bình luận chưa hỗ trợ lọc tuổi bài viết")
+                                        with job.lock:
+                                            excluded.update(job.claimed_posts)
+                                            result = poster.comment(group, comment_content, comment_media,
+                                                                    auto_like=bool(settings.get("auto_like")), excluded_post_keys=excluded)
+                                            if result.get("post_key") and result.get("status") in {"SUCCESS", "PENDING_APPROVAL"}:
+                                                job.claimed_posts.add(_canonical_post_key(result["post_key"]))
+                                finally:
+                                    for temp_path in temp_media_paths:
+                                        try:
+                                            os.remove(temp_path)
+                                        except OSError:
+                                            pass
+                                content = re.sub(r"[\u200b\u200c]", "", comment_content)
                                 key = result.get("post_key")
                                 if key and result.get("status") in {"SUCCESS", "PENDING_APPROVAL"}:
                                     with job.lock:
@@ -2703,14 +3529,13 @@ class CampaignManager:
                             self._record_result(job, account, group, result)
                             if action_type == "COMMENT":
                                 no_more_posts = True
-                        if action_type == "POST":
-                            if result.get("status") == "SUCCESS":
-                                post_failure_streak = 0
-                            elif result.get("status") == "FAILED":
-                                post_failure_streak += 1
-                                if post_failure_streak >= post_failure_limit:
-                                    post_circuit_open = True
-                                    job.log("WARNING", f"[{uid}] Cầu dao tạm dừng đăng bài sau {post_failure_streak} lỗi liên tiếp")
+                        if result.get("status") in {"SUCCESS", "PENDING_APPROVAL"}:
+                            safety_failure_streak = 0
+                        elif result.get("status") == "FAILED":
+                            safety_failure_streak += 1
+                            if safety_failure_streak >= failure_limit:
+                                safety_circuit_open = True
+                                job.log("WARNING", f"[{uid}] Tạm dừng {action_label} sau {safety_failure_streak} lỗi liên tiếp")
                         completed_actions[index] = completed_actions.get(index, 0) + 1
                         if action_type == "COMMENT" and no_more_posts:
                             for _ in range(actions_per_group - completed_actions[index]):
@@ -2721,10 +3546,10 @@ class CampaignManager:
                                 })
                             completed_actions[index] = actions_per_group
                             break
-                        if (index < len(groups) - 1 or action_index < actions_per_group - 1) and not no_more_posts and not job.cancel.is_set():
+                        if (index < len(groups) - 1 or action_index < actions_per_group - 1) and not no_more_posts and not safety_circuit_open and not job.cancel.is_set():
                             delay = random.randint(delay_min, delay_max)
                             job.log("INFO", f"[{uid}] Nghỉ {delay} giây trước lượt tiếp theo")
-                            if self._wait(job.cancel, delay):
+                            if self._wait_job(job, delay):
                                 raise InterruptedError()
         except InterruptedError:
             raise
@@ -2880,7 +3705,7 @@ class CampaignManager:
 
     def _persist_final_results(self, job: CampaignJob) -> None:
         """Finalize the PostgreSQL run summary and keep campaign media on the local machine."""
-        if job.status != "COMPLETED":
+        if job.status not in TERMINAL_STATES:
             job.status = "FAILED"
 
         try:

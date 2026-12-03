@@ -51,7 +51,9 @@ export function generateGroupPosts(data, signal) {
   return api.post("/api/groups/ai/generate-posts", data, { timeout: 240000, signal });
 }
 
-export const generateGroupComments = (data) => api.post("/api/groups/ai/generate-comments", data);
+export function generateGroupComments(data, signal) {
+  return api.post("/api/groups/ai/generate-comments", data, { timeout: 240000, signal });
+}
 
 export async function runGroupCampaign(data) {
   return api.post("/api/groups/campaign", data);
@@ -65,8 +67,24 @@ export function getCurrentGroupCampaign() {
   return api.get("/api/groups/campaign/current");
 }
 
+export function getActiveGroupCampaigns() {
+  return api.get("/api/groups/campaign/active");
+}
+
+export function getScheduledGroupCampaigns() {
+  return api.get("/api/groups/campaign/scheduled");
+}
+
 export function stopGroupCampaign(jobId) {
   return api.post(`/api/groups/campaign/${jobId}/stop`);
+}
+
+export function pauseGroupCampaign(jobId) {
+  return api.post(`/api/groups/campaign/${jobId}/pause`);
+}
+
+export function resumeGroupCampaign(jobId) {
+  return api.post(`/api/groups/campaign/${jobId}/resume`);
 }
 
 export function parseGroupFileSource(data) {
@@ -80,7 +98,7 @@ export function uploadGroupSourceFile(formData) {
 }
 
 export function searchGroupSource(data) {
-  return api.post("/api/groups/source/search", data, { timeout: 180000 });
+  return api.post("/api/groups/source/search", data, { timeout: 360000 });
 }
 
 export function getGroupPostingHistory() {
@@ -124,24 +142,32 @@ export function getGroupMediaList(campaignId = null) {
   return api.get(url);
 }
 
-export function getGroupCampaigns(params) {
-  return api.get("/api/groups/campaigns", { params });
+export function getGroupCampaigns(params, signal) {
+  return api.get("/api/groups/campaigns", { params, signal, cache: false });
 }
 
-export function getGroupCampaignDetails(campaignId) {
-  return api.get(`/api/groups/campaigns/${encodeURIComponent(campaignId)}/details`);
+export function saveGroupCampaignDraft(data) {
+  return api.post("/api/groups/campaigns/draft", data);
+}
+
+export function getGroupCampaignDetails(campaignId, signal) {
+  return api.get(`/api/groups/campaigns/${encodeURIComponent(campaignId)}/details`, { signal, cache: false });
 }
 
 export function getGroupCampaignRerunConfig(campaignId) {
-  return api.get(`/api/groups/campaigns/${encodeURIComponent(campaignId)}/rerun`);
+  return api.get(`/api/groups/campaigns/${encodeURIComponent(campaignId)}/rerun`, { cache: false });
 }
 
 export function deleteGroupCampaign(campaignId) {
   return api.delete(`/api/groups/campaigns/${encodeURIComponent(campaignId)}`);
 }
 
-export function getGroupHistoryRecords(params) {
-  return api.get("/api/groups/history", { params });
+export function getGroupHistoryRecords(params, signal) {
+  return api.get("/api/groups/history", { params, signal, cache: false });
+}
+
+export function getGroupHistoryCampaignOptions(signal) {
+  return api.get("/api/groups/history/campaigns", { signal, cache: false });
 }
 
 export function openGroupHistoryRecord(logId) {
