@@ -1,9 +1,12 @@
 "use client";
 
 import React, { useState, useEffect, useRef, useMemo, useCallback } from "react";
+import { PlusCircle } from "lucide-react";
+import { useRouter } from "next/navigation";
 
 import { toast } from "@/lib/toast";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Button } from "@/components/ui/button";
 import { useUnsavedChanges } from "@/components/UnsavedChangesContext";
 import { getAccounts } from "@/modules/module_02_account_manager/service";
 import {
@@ -73,10 +76,11 @@ import {
   writeGroupPostDraftMedia,
 } from "./draftStorage";
 
-export default function GroupCampaignWorkspace({ actionType = "POST" }) {
+export default function GroupCampaignWorkspace({ actionType = "POST", freshCampaign = false }) {
+  const router = useRouter();
   const invalidateGroupResults = useInvalidateGroupResults();
   const isComment = actionType === "COMMENT";
-  const draftScope = isComment ? "comment" : "post";
+  const draftScope = `${isComment ? "comment" : "post"}${freshCampaign ? "-new" : ""}`;
   const actionLabel = isComment ? "bình luận" : "đăng bài";
   const contentLabel = isComment ? "bình luận" : "bài viết";
   const editorRef = useRef(null);
@@ -173,73 +177,13 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
   const rerunUidsRef = useRef(null);
   const lastUnsavedStateRef = useRef({ dirty: null, scope: null });
 
-  // The completion dialog keeps its own result snapshot. The campaign form itself
-  // must be clean as soon as a run reaches a terminal state.
-  const resetCompletedRun = useCallback(async () => {
-    sessionStorage.removeItem("fb_rerun_campaign");
-    rerunUidsRef.current = null;
-    draftBaselineRef.current = null;
-    draftUserEditedRef.current = false;
-    setCampaignId(null);
-    setJobId(null);
-    setCampaignName("");
-    setCampaignDescription("");
-    setCampaignLocked(false);
-    setIsRerun(false);
-    setSelectedAccountKeys([]);
-    setIsAccountLocked(false);
-    setSettingsAction("");
-    setSettingsFeedback(null);
-    setIsSettingsLocked(false);
-    setConfirmedApi("");
-    setThreads("1");
-    setRestMinutes("10");
-    setMaxPosts("10");
-    setGroupSource("search");
-    setGroupFile(null);
-    setCustomGroups([]);
-    setGroupSearch("");
-    setGroupFilter("");
-    setSelectedGroupKeys([]);
-    setIsGroupSourceLocked(false);
-    setMediaFiles([]);
-    setSavedMedia([]);
-    setMinMedia("1");
-    setMaxMedia("4");
-    setIsMediaLocked(false);
-    setPrompt("");
-    setAiCount("1");
-    setPosts(isComment ? [""] : [INITIAL_POST]);
-    setActivePost(0);
-    setHasGeneratedContent(false);
-    setIsContentLocked(false);
-    setDelayMin("30");
-    setDelayMax("60");
-    setDelayUnit("seconds");
-    setScheduleEnabled(false);
-    setScheduleTimes([suggestTodayScheduleTime()]);
-    setCommentsPerGroup("1");
-    setCommentRoutingMode("balanced_rotation");
-    setRecentPostMinutes("30");
-    setPostPhaseMin("180");
-    setPostPhaseMax("480");
-    setPostFailureLimit("3");
-    setPostWarmInteraction(true);
-    setPostTransformContent(true);
-    setIsPostingSettingsLocked(false);
-    setRunState("idle");
-    setFormResetVersion((version) => version + 1);
-    await clearGroupPostDraft(draftScope);
-  }, [draftScope, isComment]);
-
-  // Cấu hình chạy lại được ưu tiên; nếu không có thì khôi phục bản nháp khi quay lại tab.
   useEffect(() => {
     let cancelled = false;
     let rerunCleanupTimer = null;
 
     const restoreDraft = async () => {
       try {
-        const stored = sessionStorage.getItem("fb_rerun_campaign");
+        const stored = freshCampaign ? null : sessionStorage.getItem("fb_rerun_campaign");
         if (stored) {
           const data = JSON.parse(stored);
           if (String(data?.action_type || "").toUpperCase() === actionType) {
@@ -299,6 +243,11 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
               if (cfg.settings.post_failure_limit !== undefined) setPostFailureLimit(String(cfg.settings.post_failure_limit));
               if (cfg.settings.post_warm_interaction !== undefined) setPostWarmInteraction(Boolean(cfg.settings.post_warm_interaction));
               if (cfg.settings.post_transform_content !== undefined) setPostTransformContent(Boolean(cfg.settings.post_transform_content));
+              if (cfg.settings.comment_phase_min !== undefined) setPostPhaseMin(String(cfg.settings.comment_phase_min));
+              if (cfg.settings.comment_phase_max !== undefined) setPostPhaseMax(String(cfg.settings.comment_phase_max));
+              if (cfg.settings.comment_failure_limit !== undefined) setPostFailureLimit(String(cfg.settings.comment_failure_limit));
+              if (cfg.settings.comment_warm_interaction !== undefined) setPostWarmInteraction(Boolean(cfg.settings.comment_warm_interaction));
+              if (cfg.settings.comment_transform_content !== undefined) setPostTransformContent(Boolean(cfg.settings.comment_transform_content));
             }
             // Theo SRS: "Hẹn giờ cũ đã qua phải chọn lại"
             setScheduleEnabled(false);
@@ -361,6 +310,11 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
           if (draft.postFailureLimit !== undefined) setPostFailureLimit(String(draft.postFailureLimit));
           if (draft.postWarmInteraction !== undefined) setPostWarmInteraction(Boolean(draft.postWarmInteraction));
           if (draft.postTransformContent !== undefined) setPostTransformContent(Boolean(draft.postTransformContent));
+          if (draft.commentPhaseMin !== undefined) setPostPhaseMin(String(draft.commentPhaseMin));
+          if (draft.commentPhaseMax !== undefined) setPostPhaseMax(String(draft.commentPhaseMax));
+          if (draft.commentFailureLimit !== undefined) setPostFailureLimit(String(draft.commentFailureLimit));
+          if (draft.commentWarmInteraction !== undefined) setPostWarmInteraction(Boolean(draft.commentWarmInteraction));
+          if (draft.commentTransformContent !== undefined) setPostTransformContent(Boolean(draft.commentTransformContent));
           if (draft.isPostingSettingsLocked !== undefined) setIsPostingSettingsLocked(draft.isPostingSettingsLocked);
           setMediaFiles(await readGroupPostDraftMedia(draftScope));
         }
@@ -376,7 +330,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
       cancelled = true;
       if (rerunCleanupTimer) clearTimeout(rerunCleanupTimer);
     };
-  }, [actionLabel, actionType, draftScope, isComment, selectApi]);
+  }, [actionLabel, actionType, draftScope, freshCampaign, isComment, selectApi]);
 
   useEffect(() => {
     if (!draftReady || settingsLoading || accountsLoading || apiSource.loading || isRerun) return;
@@ -424,6 +378,11 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
       postFailureLimit,
       postWarmInteraction,
       postTransformContent,
+      commentPhaseMin: postPhaseMin,
+      commentPhaseMax: postPhaseMax,
+      commentFailureLimit: postFailureLimit,
+      commentWarmInteraction: postWarmInteraction,
+      commentTransformContent: postTransformContent,
       isPostingSettingsLocked,
     };
     const draftSnapshot = JSON.stringify(draft);
@@ -546,6 +505,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
   useEffect(() => {
     let cancelled = false;
     void loadScheduledJobs();
+    if (freshCampaign) return () => { cancelled = true; };
     getCurrentGroupCampaign()
       .then((job) => {
         if (cancelled) return;
@@ -568,7 +528,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
       })
       .catch(() => { });
     return () => { cancelled = true; };
-  }, [actionType, invalidateGroupResults, loadScheduledJobs]);
+  }, [actionType, freshCampaign, invalidateGroupResults, loadScheduledJobs]);
 
   useEffect(() => {
     if (scheduledJobs.length === 0 && runState !== "pending") return undefined;
@@ -604,7 +564,6 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
               message: `${title}: ${detail}`,
               duration: 8000,
             });
-            void resetCompletedRun();
           } else if (job.status === "STOPPED") {
             toast.info(job.message || "Chiến dịch đã dừng theo yêu cầu", "ĐÃ DỪNG CHIẾN DỊCH");
           } else {
@@ -626,7 +585,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
       cancelled = true;
       if (timer) window.clearTimeout(timer);
     };
-  }, [jobId, resetCompletedRun, invalidateGroupResults]);
+  }, [jobId, invalidateGroupResults]);
 
   const currentGroupPool = useMemo(() => {
     if (groupSource === "file" || groupSource === "paste") {
@@ -869,13 +828,13 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
       document.getElementById("step-8-comment-routing")?.scrollIntoView({ behavior: "smooth", block: "start" });
       return;
     }
-    if (!isComment && (
+    if (
       !Number.isInteger(Number(postPhaseMin)) || Number(postPhaseMin) < 0 || Number(postPhaseMin) > 3600 ||
       !Number.isInteger(Number(postPhaseMax)) || Number(postPhaseMax) < Number(postPhaseMin) || Number(postPhaseMax) > 3600 ||
       !Number.isInteger(Number(postFailureLimit)) || Number(postFailureLimit) < 1 || Number(postFailureLimit) > 20
-    )) {
+    ) {
       toast.warning("Bước 10: vui lòng kiểm tra lại thời gian giãn cách giữa các tài khoản và số lỗi bị chặn liên tiếp.", "CẤU HÌNH CHƯA HỢP LỆ");
-      document.getElementById("step-10-post-safety")?.scrollIntoView({ behavior: "smooth", block: "start" });
+      document.getElementById(isComment ? "step-10-comment-safety" : "step-10-post-safety")?.scrollIntoView({ behavior: "smooth", block: "start" });
       return;
     }
 
@@ -1000,11 +959,19 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
             recent_post_minutes: commentRoutingMode === "recent_first" ? Number(recentPostMinutes) : 30,
           } : { post_routing_mode: commentRoutingMode }),
           auto_like: isComment,
-          post_phase_min: !isComment ? Number(postPhaseMin) : undefined,
-          post_phase_max: !isComment ? Number(postPhaseMax) : undefined,
-          post_failure_limit: !isComment ? Number(postFailureLimit) : undefined,
-          post_warm_interaction: !isComment ? Boolean(postWarmInteraction) : undefined,
-          post_transform_content: !isComment ? Boolean(postTransformContent) : undefined,
+          ...(isComment ? {
+            comment_phase_min: Number(postPhaseMin),
+            comment_phase_max: Number(postPhaseMax),
+            comment_failure_limit: Number(postFailureLimit),
+            comment_warm_interaction: Boolean(postWarmInteraction),
+            comment_transform_content: Boolean(postTransformContent),
+          } : {
+            post_phase_min: Number(postPhaseMin),
+            post_phase_max: Number(postPhaseMax),
+            post_failure_limit: Number(postFailureLimit),
+            post_warm_interaction: Boolean(postWarmInteraction),
+            post_transform_content: Boolean(postTransformContent),
+          }),
           schedule_times: scheduleAt,
         },
       });
@@ -1084,17 +1051,11 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
     }
   };
 
-  const handleCreateAnother = () => {
-    setJobId(null);
-    setCampaignId(null);
-    setCampaignProgress(null);
-    setRunState("idle");
+  const handleCreateAnother = async () => {
+    const path = isComment ? "/groups/comment/new" : "/groups/post/new";
+    await clearGroupPostDraft(`${isComment ? "comment" : "post"}-new`);
     window.localStorage.removeItem("fb-group-campaign-active");
-    void loadScheduledJobs();
-    toast.info(
-      "Lịch hẹn trước vẫn tiếp tục chờ chạy trong nền. Bạn có thể cấu hình và chạy chiến dịch mới ngay bây giờ.",
-      "TẠO CHIẾN DỊCH MỚI"
-    );
+    router.push(path);
   };
 
   const canStart = runState === "idle";
@@ -1147,9 +1108,22 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
     >
       {/* Header */}
       <PageHeader
-        heading={isComment ? "Bình luận vào nhóm Facebook" : "Đăng bài vào nhóm Facebook"}
+        heading={freshCampaign
+          ? (isComment ? "Tạo chiến dịch bình luận mới" : "Tạo chiến dịch đăng bài mới")
+          : (isComment ? "Bình luận vào nhóm Facebook" : "Đăng bài vào nhóm Facebook")}
+        action={freshCampaign ? (
+          <Button type="button" variant="outline" onClick={() => router.push("/groups/campaigns")}>
+            Chiến dịch đã lưu
+          </Button>
+        ) : runState === "idle" ? (
+          <Button type="button" variant="outline" onClick={handleCreateAnother}>
+            <PlusCircle className="mr-2 size-4" /> Thêm chiến dịch
+          </Button>
+        ) : null}
         desc={
-          isComment
+          freshCampaign
+            ? "Cấu hình một chiến dịch riêng. Các chiến dịch đã chạy vẫn được lưu trong lịch sử."
+            : isComment
             ? "Tự động bình luận vào các bài viết trong nhóm Facebook theo từ khóa tìm kiếm, tệp danh sách hoặc đường dẫn có sẵn."
             : "Tự động tìm kiếm nhóm và đăng bài viết lên các nhóm Facebook theo từ khóa, tệp danh sách hoặc đường dẫn có sẵn."
         }
@@ -1336,8 +1310,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
         />
       </div>
 
-      {!isComment && (
-        <div id="step-10-post-safety" className="scroll-mt-6">
+      <div id={isComment ? "step-10-comment-safety" : "step-10-post-safety"} className="scroll-mt-6">
           <GroupPostSafetySection
             stepNumber="10"
             phaseMin={postPhaseMin}
@@ -1351,14 +1324,14 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
             transformContent={postTransformContent}
             setTransformContent={setPostTransformContent}
             isLocked={isCampaignActive}
+            actionType={actionType}
           />
-        </div>
-      )}
+      </div>
 
       {/* Tiến trình thực thi */}
-      <div id={isComment ? "step-10-progress" : "step-11-progress"} className="scroll-mt-6">
+      <div id="step-11-progress" className="scroll-mt-6">
         <GroupProgressSection
-          stepNumber={isComment ? "10" : "11"}
+          stepNumber="11"
           runState={runState}
           campaignProgress={campaignProgress}
           onClearLogs={() => setCampaignProgress((current) => current ? { ...current, logs: [] } : current)}

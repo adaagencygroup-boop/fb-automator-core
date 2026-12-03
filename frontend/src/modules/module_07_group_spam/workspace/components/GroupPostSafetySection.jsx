@@ -40,12 +40,16 @@ export default function GroupPostSafetySection({
   setTransformContent,
   isLocked = false,
   stepNumber = "10",
+  actionType = "POST",
 }) {
+  const isComment = actionType === "COMMENT";
   return (
     <SectionCard
       number={stepNumber}
-      title="Bảo vệ tài khoản và chống spam khi đăng bài"
-      description="Tự động chia nhỏ danh sách nhóm, giãn cách thời điểm bắt đầu giữa các tài khoản, tương tác tự nhiên trước khi đăng và tự tạm dừng nếu liên tục bị chặn."
+      title={isComment ? "Bảo vệ tài khoản và hạn chế bình luận lặp" : "Bảo vệ tài khoản và chống spam khi đăng bài"}
+      description={isComment
+        ? "Giãn cách thời điểm bắt đầu giữa các tài khoản, tương tác tự nhiên trước khi bình luận và tự tạm dừng nếu liên tục gặp lỗi."
+        : "Tự động chia nhỏ danh sách nhóm, giãn cách thời điểm bắt đầu giữa các tài khoản, tương tác tự nhiên trước khi đăng và tự tạm dừng nếu liên tục bị chặn."}
       className="relative z-10"
     >
       <div className="grid gap-3 lg:grid-cols-2">
@@ -92,7 +96,7 @@ export default function GroupPostSafetySection({
 
         <NumericSetting
           id="group-failure-limit"
-          label="Tự động tạm dừng sau số lỗi bị chặn liên tiếp"
+          label={isComment ? "Tự động tạm dừng sau số lỗi bình luận liên tiếp" : "Tự động tạm dừng sau số lỗi bị chặn liên tiếp"}
           value={failureLimit}
           onChange={setFailureLimit}
           min={1}
@@ -106,13 +110,17 @@ export default function GroupPostSafetySection({
           checked={Boolean(warmInteraction)}
           onCheckedChange={(checked) => setWarmInteraction?.(Boolean(checked))}
         >
-          Tương tác tự nhiên trước khi đăng (lướt bảng tin từ 20 đến 40 giây và bấm thích từ 1 đến 2 bài viết)
+          {isComment
+            ? "Tương tác tự nhiên trước khi bình luận (lướt bảng tin từ 20 đến 40 giây và bấm thích từ 1 đến 2 bài viết)"
+            : "Tương tác tự nhiên trước khi đăng (lướt bảng tin từ 20 đến 40 giây và bấm thích từ 1 đến 2 bài viết)"}
         </CheckLabel>
         <CheckLabel
           checked={Boolean(transformContent)}
           onCheckedChange={(checked) => setTransformContent?.(Boolean(checked))}
         >
-          Tự động làm mới nội dung và hình ảnh (trộn câu chữ ngẫu nhiên, thêm ký tự ẩn chống trùng lặp, xóa thông tin gốc và cắt nhẹ viền ảnh)
+          {isComment
+            ? "Tự động làm mới nội dung và hình ảnh bình luận để hạn chế nội dung trùng lặp"
+            : "Tự động làm mới nội dung và hình ảnh (trộn câu chữ ngẫu nhiên, thêm ký tự ẩn chống trùng lặp, xóa thông tin gốc và cắt nhẹ viền ảnh)"}
         </CheckLabel>
       </div>
     </SectionCard>

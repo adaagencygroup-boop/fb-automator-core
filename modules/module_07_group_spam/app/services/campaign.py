@@ -3114,9 +3114,11 @@ class CampaignManager:
             requested_threads = min(MAX_THREADS, max(MIN_THREADS, int(settings.get("threads") or DEFAULT_THREADS)))
 
             phase_delays: dict[str, int] = {}
-            if action_type == "POST" and len(uids) > 1 and "post_phase_min" in settings and "post_phase_max" in settings:
-                phase_min = max(0, min(3600, int(settings.get("post_phase_min") or 0)))
-                phase_max = max(phase_min, min(3600, int(settings.get("post_phase_max") or phase_min)))
+            phase_min_key = "comment_phase_min" if action_type == "COMMENT" else "post_phase_min"
+            phase_max_key = "comment_phase_max" if action_type == "COMMENT" else "post_phase_max"
+            if len(uids) > 1 and phase_min_key in settings and phase_max_key in settings:
+                phase_min = max(0, min(3600, int(settings.get(phase_min_key) or 0)))
+                phase_max = max(phase_min, min(3600, int(settings.get(phase_max_key) or phase_min)))
                 elapsed = 0
                 for uid in uids:
                     phase_delays[uid] = elapsed
@@ -3279,30 +3281,32 @@ class CampaignManager:
         uid = account["uid"]
         join_results: list[dict[str, Any] | None] = [None] * len(groups)
         completed_actions: dict[int, int] = {}
-        post_failure_streak = 0
-        post_failure_limit = max(1, min(20, int(settings.get("post_failure_limit") or 3)))
-        post_circuit_open = False
+        safety_failure_streak = 0
+        failure_key = "comment_failure_limit" if action_type == "COMMENT" else "post_failure_limit"
+        failure_limit = max(1, min(20, int(settings.get(failure_key) or 3)))
+        safety_circuit_open = False
 
         try:
             poster_session = self.poster_factory(account, job.cancel, job.log)
             if isinstance(poster_session, FacebookGroupPoster):
                 poster_session.headless = bool(settings.get("headless", False))
             with owner_scope(job.owner), poster_session as poster:
-                if action_type == "POST" and settings.get("post_warm_interaction") and hasattr(poster, "warmup_feed"):
+                warmup_enabled = settings.get("comment_warm_interaction") if action_type == "COMMENT" else settings.get("post_warm_interaction")
+                if warmup_enabled and hasattr(poster, "warmup_feed"):
                     try:
                         poster.warmup_feed()
                     except InterruptedError:
                         raise
                     except Exception as warmup_exc:
-                        job.log("WARNING", f"[{uid}] Tương tác đệm không hoàn tất ({warmup_exc}), tiếp tục đăng bài")
+                        job.log("WARNING", f"[{uid}] Tương tác đệm không hoàn tất ({warmup_exc}), tiếp tục {action_label}")
                 for index, group in enumerate(groups):
                     if job.cancel.is_set():
                         raise InterruptedError()
                     group_name = _extract_group_field(group, "name") or _group_key(group)
                     group_url = _group_url(group)
                     url_display = f" ({group_url})" if group_url else ""
-                    if action_type == "POST" and post_circuit_open:
-                        message = f"Bỏ qua nhóm do cầu dao đã tạm dừng sau {post_failure_streak} lỗi liên tiếp"
+                    if safety_circuit_open:
+                        message = f"Bỏ qua nhóm do đã tạm dừng sau {safety_failure_streak} lỗi {action_label} liên tiếp"
                         job.log("WARNING", f"[{uid}] {message}")
                         self._record_join_step(job, uid, group_name, {"status": "SKIPPED", "message": message}, group_url)
                         self._record_result(job, account, group, {"status": "SKIPPED", "message": message, "join_status": "SKIPPED"})
@@ -3361,32 +3365,53 @@ class CampaignManager:
                             elif not content and not local_media:
                                 raise RuntimeError("Không còn ảnh/video khả dụng cho lượt đăng hoặc bình luận")
                             elif action_type == "COMMENT":
+                                comment_content = content
+                                comment_media = list(local_media)
+                                temp_media_paths: list[str] = []
+                                if settings.get("comment_transform_content"):
+                                    if comment_content:
+                                        comment_content = add_invisible_anti_duplicate_chars(spin_text(comment_content))
+                                    transformed_media: list[str] = []
+                                    for media_path in comment_media:
+                                        new_path, is_temp = transform_media_hash(media_path)
+                                        transformed_media.append(new_path)
+                                        if is_temp:
+                                            temp_media_paths.append(new_path)
+                                    comment_media = transformed_media
                                 with job.lock:
                                     excluded = set(job.claimed_posts)
                                     excluded.update(job.commented_posts.get(_group_key(group), set()))
                                 job.log("INFO", f"[{uid}] Bình luận {action_index + 1}/{actions_per_group} trong {group_name}{url_display}")
                                 parameters = inspect.signature(poster.comment).parameters
                                 supports_claims = "claim_post" in parameters or any(parameter.kind == inspect.Parameter.VAR_KEYWORD for parameter in parameters.values())
-                                if supports_claims:
-                                    result = poster.comment(
-                                        group, content, local_media,
-                                        auto_like=bool(settings.get("auto_like")), excluded_post_keys=excluded,
-                                        claim_post=lambda key: self._claim_post(job, key),
-                                        release_post=lambda key: self._release_post(job, key),
-                                        recent_post_minutes=recent_minutes if routing_mode == "recent_first" else None,
-                                        require_stable_post_key=routing_mode in {"shared_dedupe", "recent_first"},
-                                    )
-                                else:
-                                    # Compatibility with older poster adapters: serialize selection
-                                    # and submission because they cannot reserve before Enter.
-                                    if routing_mode == "recent_first":
-                                        raise RuntimeError("Trình duyệt bình luận chưa hỗ trợ lọc tuổi bài viết")
-                                    with job.lock:
-                                        excluded.update(job.claimed_posts)
-                                        result = poster.comment(group, content, local_media,
-                                                                auto_like=bool(settings.get("auto_like")), excluded_post_keys=excluded)
-                                        if result.get("post_key") and result.get("status") in {"SUCCESS", "PENDING_APPROVAL"}:
-                                            job.claimed_posts.add(_canonical_post_key(result["post_key"]))
+                                try:
+                                    if supports_claims:
+                                        result = poster.comment(
+                                            group, comment_content, comment_media,
+                                            auto_like=bool(settings.get("auto_like")), excluded_post_keys=excluded,
+                                            claim_post=lambda key: self._claim_post(job, key),
+                                            release_post=lambda key: self._release_post(job, key),
+                                            recent_post_minutes=recent_minutes if routing_mode == "recent_first" else None,
+                                            require_stable_post_key=routing_mode in {"shared_dedupe", "recent_first"},
+                                        )
+                                    else:
+                                        # Compatibility with older poster adapters: serialize selection
+                                        # and submission because they cannot reserve before Enter.
+                                        if routing_mode == "recent_first":
+                                            raise RuntimeError("Trình duyệt bình luận chưa hỗ trợ lọc tuổi bài viết")
+                                        with job.lock:
+                                            excluded.update(job.claimed_posts)
+                                            result = poster.comment(group, comment_content, comment_media,
+                                                                    auto_like=bool(settings.get("auto_like")), excluded_post_keys=excluded)
+                                            if result.get("post_key") and result.get("status") in {"SUCCESS", "PENDING_APPROVAL"}:
+                                                job.claimed_posts.add(_canonical_post_key(result["post_key"]))
+                                finally:
+                                    for temp_path in temp_media_paths:
+                                        try:
+                                            os.remove(temp_path)
+                                        except OSError:
+                                            pass
+                                content = re.sub(r"[\u200b\u200c]", "", comment_content)
                                 key = result.get("post_key")
                                 if key and result.get("status") in {"SUCCESS", "PENDING_APPROVAL"}:
                                     with job.lock:
@@ -3441,14 +3466,13 @@ class CampaignManager:
                             self._record_result(job, account, group, result)
                             if action_type == "COMMENT":
                                 no_more_posts = True
-                        if action_type == "POST":
-                            if result.get("status") == "SUCCESS":
-                                post_failure_streak = 0
-                            elif result.get("status") == "FAILED":
-                                post_failure_streak += 1
-                                if post_failure_streak >= post_failure_limit:
-                                    post_circuit_open = True
-                                    job.log("WARNING", f"[{uid}] Cầu dao tạm dừng đăng bài sau {post_failure_streak} lỗi liên tiếp")
+                        if result.get("status") in {"SUCCESS", "PENDING_APPROVAL"}:
+                            safety_failure_streak = 0
+                        elif result.get("status") == "FAILED":
+                            safety_failure_streak += 1
+                            if safety_failure_streak >= failure_limit:
+                                safety_circuit_open = True
+                                job.log("WARNING", f"[{uid}] Tạm dừng {action_label} sau {safety_failure_streak} lỗi liên tiếp")
                         completed_actions[index] = completed_actions.get(index, 0) + 1
                         if action_type == "COMMENT" and no_more_posts:
                             for _ in range(actions_per_group - completed_actions[index]):
@@ -3459,7 +3483,7 @@ class CampaignManager:
                                 })
                             completed_actions[index] = actions_per_group
                             break
-                        if (index < len(groups) - 1 or action_index < actions_per_group - 1) and not no_more_posts and not post_circuit_open and not job.cancel.is_set():
+                        if (index < len(groups) - 1 or action_index < actions_per_group - 1) and not no_more_posts and not safety_circuit_open and not job.cancel.is_set():
                             delay = random.randint(delay_min, delay_max)
                             job.log("INFO", f"[{uid}] Nghỉ {delay} giây trước lượt tiếp theo")
                             if self._wait(job.cancel, delay):
