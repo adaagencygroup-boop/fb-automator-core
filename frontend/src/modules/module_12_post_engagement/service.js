@@ -29,17 +29,22 @@ export const listPosts = ({ search = "", source = "all", sort = "newest", keys =
     params: { search, source, sort, limit, offset, ...(keys ? { keys: keys.join(",") } : {}) },
   });
 export const lookupPosts = (keys) => api.get(`${BASE}/posts/lookup`, { params: { keys: (keys || []).join(",") } });
-export const listEngagements = (postKey, { tab = "like", search = "", tier = null, limit = 20, offset = 0 } = {}) =>
+// hasPhone: chỉ lấy bình luận có số điện thoại trong nội dung (tab Bình luận)
+export const listEngagements = (postKey, { tab = "like", search = "", tier = null, limit = 20, offset = 0, hasPhone = false } = {}) =>
   api.get(`${BASE}/posts/${encodeURIComponent(postKey)}/engagements`, {
-    params: { tab, search, limit, offset, ...(tier ? { tier } : {}) },
+    params: { tab, search, limit, offset, ...(tier ? { tier } : {}), ...(hasPhone ? { has_phone: true } : {}) },
   });
 // allPosts: xuất mọi bài trong kho khớp bộ lọc postSearch / postSource (Engine tự lấy, không giới hạn số bài đã tải)
 export const exportEngagements = ({ postKeys = [], scope = "all", tab = "like", search = "", tier = null, allPosts = false,
-  postSearch = "", postSource = "all" }) =>
+  postSearch = "", postSource = "all", hasPhone = false }) =>
   api.post(`${BASE}/export`, {
     post_keys: postKeys, scope, tab, search, tier, all_posts: allPosts, post_search: postSearch, post_source: postSource,
+    has_phone: hasPhone,
   });
 export const deletePosts = (postKeys) => api.post(`${BASE}/posts/delete`, { post_keys: postKeys });
+
+// ---------------------------------------------------------------- Lịch sử phiên quét
+export const getScanHistory = async () => (await api.get(`${BASE}/history`, { fresh: true }))?.sessions || [];
 
 // ---------------------------------------------------------------- Chạy tiếp phiên bị gián đoạn
 export const getResumableSession = async () => (await api.get(`${BASE}/sessions/resumable`))?.session || null;

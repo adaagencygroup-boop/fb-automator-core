@@ -316,6 +316,14 @@ export const NAV_ITEMS = [
         moduleId: "engage",
         icon: icon("icon_nav_seeding_profile", 16, 13),
       },
+      {
+        id: "engage.history",
+        label: "Lịch sử",
+        title: "Lịch sử quét tương tác bài viết",
+        description: "Nhật ký các phiên quét tài khoản tương tác bài viết.",
+        moduleId: "engage",
+        icon: HISTORY_ICON,
+      },
     ],
   },
   {

@@ -505,9 +505,14 @@ def known_comment_ids(owner: Optional[str], post_key: str) -> set[str]:
 
 TABS = ("like", "comment")  # không có tab Share: Facebook chỉ cho xem tổng số lượt chia sẻ
 
+# Bình luận có số điện thoại — quy tắc đơn giản: có một dãy 10 hoặc 11 chữ số (11 để nhận cả dạng 84xxxxxxxxx),
+# cho phép viết cách bằng dấu cách, chấm hoặc gạch: "0912 345 678", "098.765.4321", "+84 912-345-678", "0123456789".
+# Dãy dài hơn 11 chữ số (mã đơn, số tài khoản…) không tính.
+PHONE_REGEX = r"(^|[^0-9])[0-9]([ .-]?[0-9]){9,10}([^0-9]|$)"
+
 
 def list_engagements(owner: Optional[str], post_key: str, *, tab: str = "like", search: str = "", tier: Optional[int] = None,
-                     limit: int = 20, offset: int = 0, export: bool = False) -> dict[str, Any]:
+                     limit: int = 20, offset: int = 0, export: bool = False, has_phone: bool = False) -> dict[str, Any]:
     """Bảng chi tiết 1 bài theo tab. Tab Bình luận: mỗi bình luận 1 dòng (kèm nội dung), mức tiềm năng là của người viết
     trên toàn bài — không phụ thuộc tab đang mở."""
     owner = _owner(owner)
@@ -523,6 +528,9 @@ def list_engagements(owner: Optional[str], post_key: str, *, tab: str = "like", 
         if tier in TIERS:
             cond.append("u.tier = ?")
             params.append(int(tier))
+        if has_phone:  # chỉ bình luận có số điện thoại trong nội dung
+            cond.append("COALESCE(c.text, '') ~ ?")
+            params.append(PHONE_REGEX)
         where = " AND ".join(cond)
         base = (f"FROM pe_comments c LEFT JOIN pe_users u ON u.owner_username = c.owner_username "
                 f"AND u.post_key = c.post_key AND u.uid = c.uid WHERE {where}")
@@ -584,7 +592,7 @@ def list_engagements(owner: Optional[str], post_key: str, *, tab: str = "like", 
 
 
 def export_engagements(owner: Optional[str], post_keys: list[str], *, scope: str = "all", tab: str = "like",
-                       search: str = "", tier: Optional[int] = None) -> list[dict[str, Any]]:
+                       search: str = "", tier: Optional[int] = None, has_phone: bool = False) -> list[dict[str, Any]]:
     """Dữ liệu xuất file. scope=tab: đúng tab đang xem; scope=all: Like + Bình luận của các bài."""
     owner = _owner(owner)
     posts = get_posts(owner, post_keys)
@@ -593,7 +601,8 @@ def export_engagements(owner: Optional[str], post_keys: list[str], *, scope: str
     for key in post_keys:
         post = posts.get(key) or {}
         for t in tabs:
-            data = list_engagements(owner, key, tab=t, search=search, tier=tier, export=True)
+            data = list_engagements(owner, key, tab=t, search=search, tier=tier, export=True,
+                                    has_phone=has_phone and t == "comment")
             for r in data["rows"]:
                 out.append({**r, "action": t, "post_key": key, "post_url": post.get("post_url") or "",
                             "post_title": (post.get("content") or "")[:120]})
@@ -727,3 +736,95 @@ def latest_resumable(owner: Optional[str]) -> Optional[dict[str, Any]]:
         "items": [{"label": (p.get("title") or p.get("post_url") or p.get("post_key") or "")[:80],
                    "likes_left": p["like_quota"], "comments_left": p["comment_quota"]} for p in remaining[:6]],
     }
+
+
+# ---------------------------------------------------------------------------
+# Lịch sử phiên quét (màn Lịch sử — cùng định dạng dữ liệu với Lịch sử của Module 10)
+# ---------------------------------------------------------------------------
+
+
+def _loads(raw: Any, default: Any) -> Any:
+    try:
+        value = json.loads(raw) if isinstance(raw, str) else raw
+    except Exception:
+        return default
+    return value if value is not None else default
+
+
+def list_sessions(owner: Optional[str], *, limit: int = 300) -> list[dict[str, Any]]:
+    """Các phiên Quét tương tác bài viết của user, mới nhất trước."""
+    owner = _owner(owner)
+    if not owner:
+        return []
+    mark_interrupted_sessions(owner)
+    rows = db.fetch_all(
+        "SELECT session_id, kind, title, status, config, logs, resume_state, total_likes, total_comments, started_at, finished_at "
+        "FROM pe_sessions WHERE owner_username = ? AND kind = 'SCAN' ORDER BY started_at DESC LIMIT ?",
+        (owner, max(1, min(1000, int(limit)))),
+    )
+    out: list[dict[str, Any]] = []
+    for r in rows:
+        status = str(r.get("status") or "").upper()
+        state = _loads(r.get("resume_state"), {}) or {}
+        req = state.get("request") or {}
+        progress = state.get("progress") or {}
+        posts = [p for p in (req.get("posts") or []) if isinstance(p, dict)]
+        uids = [str(u) for u in (req.get("uids") or [])]
+        done = sum(1 for p in posts if (progress.get(str(p.get("post_key"))) or {}).get("done"))
+        likes = sum(int((progress.get(str(p.get("post_key"))) or {}).get("likes") or 0) for p in posts)
+        comments = sum(int((progress.get(str(p.get("post_key"))) or {}).get("comments") or 0) for p in posts)
+        # Phiên đã kết thúc: lấy tổng đã chốt; phiên đang chạy / gián đoạn: lấy theo tiến độ đã lưu
+        likes = max(likes, int(r.get("total_likes") or 0))
+        comments = max(comments, int(r.get("total_comments") or 0))
+        labels = [(p.get("title") or p.get("post_url") or p.get("post_key") or "").strip() for p in posts]
+        target = labels[0] if labels else (r.get("title") or "")
+        started, finished = r.get("started_at"), r.get("finished_at")
+        duration = "—"
+        if hasattr(started, "year") and hasattr(finished, "year"):
+            sec = max(0, int((finished - started).total_seconds()))
+            duration = f"{sec // 60}m {sec % 60}s" if sec >= 60 else f"{sec}s"
+        remaining = resume_remaining(state) if status in RESUMABLE_STATUSES else []
+        samples = []
+        for p in posts:
+            row = progress.get(str(p.get("post_key"))) or {}
+            samples.append({
+                "name": (p.get("title") or p.get("post_url") or p.get("post_key") or "")[:160],
+                "members": f"{int(row.get('likes') or 0)} Like · {int(row.get('comments') or 0)} bình luận"
+                           + ("" if row.get("done") else " · chưa quét xong"),
+                "url": p.get("post_url") or "",
+            })
+        cfg = _loads(r.get("config"), {}) or {}
+        out.append({
+            "id": r.get("session_id"),
+            "type": "POST_ENGAGEMENT",
+            "title": r.get("title") or "",
+            "target": target,
+            "targetType": "posts",
+            "postCount": len(posts),
+            "account": {
+                "name": f"{len(uids)} tài khoản" if len(uids) != 1 else "1 tài khoản",
+                "uid": ", ".join(uids[:3]) + ("…" if len(uids) > 3 else ""),
+                "avatarText": "FB",
+                "avatarBg": "bg-blue-600",
+            },
+            "progress": {
+                "collected": likes + comments,
+                "likes": likes,
+                "comments": comments,
+                "done": done,
+                "target": len(posts),
+                "unit": "bài viết",
+                "percentage": round(100 * done / len(posts)) if posts else (100 if status == "SUCCESS" else 0),
+            },
+            "startTime": fmt_dt(started, "%d/%m/%Y %H:%M"),
+            "endTime": fmt_dt(finished, "%d/%m/%Y %H:%M") or "—",
+            "duration": duration,
+            "status": status,
+            "config": {"accounts": cfg.get("accounts", len(uids)), "posts": cfg.get("posts", len(posts)),
+                       "delay": cfg.get("delay", "")},
+            "logs": _loads(r.get("logs"), []) or [],
+            "sampleResults": samples,
+            "resumable": bool(remaining),
+            "remainingItems": len(remaining),
+        })
+    return out
