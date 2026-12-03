@@ -33,6 +33,37 @@ AccountItem = AccountDTO | dict[str, Any]
 
 
 _SPINTAX_RE = re.compile(r"\{([^{}]+)\}")
+EXECUTING_STATES = {"QUEUED", "RUNNING", "STOPPING"}
+
+
+def _parse_schedule_datetime(value: Any) -> datetime:
+    """Parse an ISO schedule string into a timezone-aware datetime."""
+    raw = str(value or "").strip()
+    if not raw:
+        raise ValueError("Thời gian hẹn không hợp lệ")
+    normalized = f"{raw[:-1]}+00:00" if raw.endswith("Z") else raw
+    try:
+        parsed = datetime.fromisoformat(normalized)
+    except ValueError as exc:
+        raise ValueError("Thời gian hẹn không hợp lệ") from exc
+    if parsed.tzinfo is None:
+        local_tz = datetime.now().astimezone().tzinfo or timezone.utc
+        parsed = parsed.replace(tzinfo=local_tz)
+    return parsed
+
+
+def _extract_schedule_times(settings: dict[str, Any] | None) -> list[datetime]:
+    """Validate and sort configured schedule_times from campaign settings."""
+    data = settings or {}
+    raw_schedule_times = data.get("schedule_times")
+    if raw_schedule_times is None:
+        raw_schedule_times = [data["schedule_at"]] if data.get("schedule_at") else []
+    if not isinstance(raw_schedule_times, list) or len(raw_schedule_times) > 12:
+        raise ValueError("Danh sách khung giờ chạy không hợp lệ")
+    parsed = sorted(_parse_schedule_datetime(value) for value in raw_schedule_times)
+    if len({dt.astimezone(timezone.utc) for dt in parsed}) != len(parsed):
+        raise ValueError("Các khung giờ chạy không được trùng nhau")
+    return parsed
 _INVISIBLE_CHARS = ("\u200b", "\u200c")
 _IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp"}
 
@@ -407,6 +438,7 @@ class CampaignJob:
     pending_approval: int = 0
     started_at: str | None = None
     finished_at: str | None = None
+    next_run_at: str | None = None
     logs: list[dict[str, str]] = field(default_factory=list)
     results: list[dict[str, Any]] = field(default_factory=list)
     commented_posts: dict[str, set[str]] = field(default_factory=dict, repr=False)
@@ -433,6 +465,11 @@ class CampaignJob:
     def public(self) -> dict[str, Any]:
         with self.lock:
             percent = round(self.completed_steps * 100 / self.total_steps) if self.total_steps else 0
+            try:
+                parsed_times = _extract_schedule_times(self.payload.get("settings"))
+                schedule_times = [dt.isoformat(timespec="seconds") for dt in parsed_times] or None
+            except ValueError:
+                schedule_times = None
             return {
                 "campaign_id": self.campaign_id,
                 "campaign_name": str(self.payload.get("name") or self.payload.get("campaign_name") or "").strip(),
@@ -441,6 +478,8 @@ class CampaignJob:
                 "job_id": self.id,
                 "status": self.status,
                 "message": self.message,
+                "schedule_times": schedule_times,
+                "next_run_at": self.next_run_at,
                 "total": self.total,
                 "completed": self.completed,
                 "total_steps": self.total_steps,
@@ -2778,15 +2817,28 @@ class CampaignManager:
             mode, minutes = comment_routing_settings(settings)
             count = comment_target_count(settings)
             payload = {**payload, "settings": {**settings, "comment_routing_mode": mode, "recent_post_minutes": minutes, "comments_per_group": count}}
+        parsed_schedule = _extract_schedule_times(payload.get("settings"))
+        now_utc = datetime.now(timezone.utc)
+        is_future_scheduled = bool(
+            parsed_schedule and parsed_schedule[0].astimezone(timezone.utc) > now_utc
+        )
         with self.lock:
             terminal_ids = [job_id for job_id, item in self.jobs.items() if item.status in TERMINAL_STATES]
             for stale_id in terminal_ids[:-100]:
                 self.jobs.pop(stale_id, None)
-            active_id = self.active_by_owner.get(owner)
-            active = self.jobs.get(active_id) if active_id else None
-            if active and active.status not in TERMINAL_STATES:
+            has_executing = any(
+                item.owner == owner and item.status in EXECUTING_STATES
+                for item in self.jobs.values()
+            )
+            if has_executing and not is_future_scheduled:
                 raise RuntimeError("Đang có một chiến dịch nhóm chạy cho tài khoản này")
-            job = CampaignJob(id=str(uuid.uuid4()), owner=owner, payload=payload)
+            job = CampaignJob(
+                id=str(uuid.uuid4()),
+                owner=owner,
+                payload=payload,
+                status="SCHEDULED" if is_future_scheduled else "QUEUED",
+                next_run_at=parsed_schedule[0].isoformat(timespec="seconds") if is_future_scheduled else None,
+            )
             self.jobs[job.id] = job
             self.active_by_owner[owner] = job.id
         job.log(
@@ -2796,6 +2848,8 @@ class CampaignManager:
         )
         try:
             self._initialize_persistence(job)
+            if is_future_scheduled:
+                self._sync_run(job)
         except Exception:
             with self.lock:
                 self.jobs.pop(job.id, None)
@@ -2813,8 +2867,30 @@ class CampaignManager:
 
     def current(self, owner: str | None) -> dict[str, Any] | None:
         with self.lock:
-            job_id = self.active_by_owner.get(owner)
-        return self.get(job_id, owner) if job_id else None
+            preferred_id = self.active_by_owner.get(owner)
+            preferred = self.jobs.get(preferred_id) if preferred_id else None
+            if preferred and preferred.owner == owner and preferred.status in EXECUTING_STATES:
+                return preferred.public()
+            for item in self.jobs.values():
+                if item.owner == owner and item.status in EXECUTING_STATES:
+                    return item.public()
+            if preferred and preferred.owner == owner:
+                return preferred.public()
+            for item in self.jobs.values():
+                if item.owner == owner and item.status == "SCHEDULED":
+                    return item.public()
+        return None
+
+    def list_scheduled(self, owner: str | None) -> list[dict[str, Any]]:
+        with self.lock:
+            scheduled = [
+                job
+                for job in self.jobs.values()
+                if job.owner == owner and job.status == "SCHEDULED"
+            ]
+        items = [job.public() for job in scheduled]
+        items.sort(key=lambda item: item.get("next_run_at") or "")
+        return items
 
     def stop(self, job_id: str, owner: str | None) -> dict[str, Any] | None:
         with self.lock:
@@ -2822,12 +2898,100 @@ class CampaignManager:
         if not job or job.owner != owner:
             return None
         if job.status not in TERMINAL_STATES:
+            was_scheduled = job.status == "SCHEDULED"
             job.cancel.set()
             with job.lock:
                 job.status = "STOPPING"
+                job.next_run_at = None
             self._sync_run(job)
-            job.log("WARNING", "Đang dừng chiến dịch sau thao tác hiện tại")
+            job.log(
+                "WARNING",
+                "Đang hủy lịch hẹn chiến dịch" if was_scheduled else "Đang dừng chiến dịch sau thao tác hiện tại",
+            )
         return job.public()
+
+    def recover_scheduled_runs(self) -> int:
+        """Restore future scheduled runs persisted in PostgreSQL after restart."""
+        loader = getattr(self.persistence, "load_pending_scheduled_runs", None)
+        if not callable(loader):
+            return 0
+        pending = loader() or []
+        now_utc = datetime.now(timezone.utc)
+        recovered = 0
+        for row in pending:
+            run_id = str(row.get("run_id") or "").strip()
+            if not run_id:
+                continue
+            with self.lock:
+                if run_id in self.jobs:
+                    continue
+            config = dict(row.get("config_json") or {})
+            settings = dict(config.get("settings") or {})
+            try:
+                parsed_times = _extract_schedule_times(settings)
+            except ValueError:
+                continue
+            remaining = [dt for dt in parsed_times if dt.astimezone(timezone.utc) > now_utc]
+            if not remaining:
+                try:
+                    finisher = getattr(self.persistence, "mark_run_finished", None)
+                    finished_iso = now_utc.isoformat(timespec="seconds")
+                    if callable(finisher):
+                        finisher(run_id, status="FAILED", finished_at=finished_iso)
+                    else:
+                        self.persistence.update_run(
+                            run_id,
+                            status="FAILED",
+                            finished_at=finished_iso,
+                        )
+                except Exception:
+                    logger.warning("Cannot finalize expired Module 7 run %s", run_id, exc_info=True)
+                continue
+            settings["schedule_times"] = [dt.isoformat(timespec="seconds") for dt in remaining]
+            settings.pop("schedule_at", None)
+            config["settings"] = settings
+            owner = row.get("owner_key") or None
+            started_raw = row.get("started_at")
+            started_iso = started_raw.isoformat() if hasattr(started_raw, "isoformat") else started_raw
+            job = CampaignJob(
+                id=run_id,
+                owner=owner,
+                payload=config,
+                status="SCHEDULED",
+                campaign_id=row.get("campaign_id"),
+                run_number=int(row.get("run_number") or 1),
+                started_at=started_iso,
+                next_run_at=remaining[0].isoformat(timespec="seconds"),
+            )
+            register = getattr(self.persistence, "register_recovered_run", None)
+            if callable(register):
+                register(
+                    run_id=job.id,
+                    campaign_id=job.campaign_id,
+                    run_number=job.run_number,
+                    owner=owner,
+                    campaign_name=str(row.get("campaign_name") or config.get("name") or "").strip(),
+                    action_type=str(row.get("action_type") or config.get("action_type") or "POST").upper(),
+                    config=config,
+                    started_at=started_iso,
+                )
+            with self.lock:
+                if run_id in self.jobs:
+                    continue
+                self.jobs[run_id] = job
+                self.active_by_owner.setdefault(owner, job.id)
+            job.log(
+                "INFO",
+                f"Đã khôi phục lịch hẹn sau khi khởi động lại ({len(remaining)} khung giờ sắp tới)",
+            )
+            threading.Thread(
+                target=self._run,
+                args=(job,),
+                name=f"group-campaign-recover-{job.id[:8]}",
+                daemon=True,
+            ).start()
+            recovered += 1
+        return recovered
 
     @staticmethod
     def _load_accounts(uids: list[str], owner: str | None) -> dict[str, dict[str, Any]]:
@@ -2898,14 +3062,7 @@ class CampaignManager:
             if not accounts or not groups or (not posts and not payload.get("media")):
                 raise ValueError("Chiến dịch cần tài khoản, nhóm và nội dung hoặc ảnh/video")
 
-            raw_schedule_times = settings.get("schedule_times")
-            if raw_schedule_times is None:
-                raw_schedule_times = [settings["schedule_at"]] if settings.get("schedule_at") else []
-            if not isinstance(raw_schedule_times, list) or len(raw_schedule_times) > 12:
-                raise ValueError("Danh sách khung giờ chạy không hợp lệ")
-            schedule_times = sorted(datetime.fromisoformat(value) for value in raw_schedule_times)
-            if len(set(schedule_times)) != len(schedule_times):
-                raise ValueError("Các khung giờ chạy không được trùng nhau")
+            schedule_times = _extract_schedule_times(settings)
             if not schedule_times:
                 schedule_times = [None]
 
@@ -2979,7 +3136,9 @@ class CampaignManager:
                 if target is not None:
                     seconds = (target - datetime.now(target.tzinfo)).total_seconds()
                     if seconds > 0:
-                        job.status = "SCHEDULED"
+                        with job.lock:
+                            job.status = "SCHEDULED"
+                            job.next_run_at = target.isoformat(timespec="seconds")
                         self._sync_run(job)
                         job.log("INFO", f"Khung giờ {slot_number}/{len(schedule_times)}: chờ đến {target.strftime('%d/%m/%Y %H:%M')}")
                         while seconds > 0:
@@ -2987,9 +3146,31 @@ class CampaignManager:
                                 raise InterruptedError()
                             seconds = (target - datetime.now(target.tzinfo)).total_seconds()
 
-                job.status = "RUNNING"
-                if not job.started_at:
-                    job.started_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+                notified_wait = False
+                while True:
+                    if job.cancel.is_set():
+                        raise InterruptedError()
+                    with self.lock:
+                        has_executing = any(
+                            other.id != job.id and other.owner == job.owner and other.status in EXECUTING_STATES
+                            for other in self.jobs.values()
+                        )
+                        if not has_executing:
+                            job.status = "RUNNING"
+                            job.next_run_at = None
+                            if not job.started_at:
+                                job.started_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+                            self.active_by_owner[job.owner] = job.id
+                            break
+                    if not notified_wait:
+                        job.log(
+                            "INFO",
+                            "Đã đến giờ hẹn nhưng đang có chiến dịch khác chạy, sẽ tự động chạy ngay sau khi chiến dịch hiện tại xong.",
+                        )
+                        self._sync_run(job)
+                        notified_wait = True
+                    if self._wait(job.cancel, 2):
+                        raise InterruptedError()
                 self._sync_run(job)
                 per_account = {uid: items for uid, items in slot_plans[slot_number - 1].items() if items}
                 worker_count = min(requested_threads, len(per_account))

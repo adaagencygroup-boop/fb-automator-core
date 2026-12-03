@@ -6,9 +6,39 @@ import { Input } from "@/components/ui/input";
 import CustomSelect from "@/components/ui/custom-select";
 import { SectionCard, CheckLabel } from "../../shared/components";
 
+const addDaysToDateInput = (offset) => {
+  const d = new Date();
+  d.setDate(d.getDate() + offset);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+};
+
+const formatDateVi = (dateStr) => {
+  if (!dateStr || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return dateStr || "";
+  const [y, m, d] = dateStr.split("-");
+  return `${d}/${m}/${y}`;
+};
+
+const formatIsoDateTimeVi = (isoStr) => {
+  if (!isoStr) return "Chưa xác định";
+  const parsed = new Date(isoStr);
+  if (Number.isNaN(parsed.getTime())) return isoStr;
+  return parsed.toLocaleString("vi-VN", {
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  });
+};
+
 export default function GroupPostingSettingsSection({
   scheduleEnabled,
   setScheduleEnabled,
+  onToggleSchedule,
+  scheduleDate,
+  setScheduleDate,
+  minScheduleDate,
   delayMin,
   setDelayMin,
   delayMax,
@@ -21,6 +51,9 @@ export default function GroupPostingSettingsSection({
   setCommentsPerGroup,
   selectedAccountCount = 0,
   activeGroupsCount = 0,
+  scheduledJobs = [],
+  onCancelScheduledJob,
+  cancellingScheduledId = null,
   isLocked = false,
   stepNumber = "7",
   showCommentLimit = true,
@@ -142,17 +175,50 @@ export default function GroupPostingSettingsSection({
               </span>
               <div className="min-w-0">
                 <p className="text-base font-semibold text-slate-700">Thời điểm bắt đầu</p>
-                <p className="text-xs text-slate-400">Chọn giờ bắt đầu trong hôm nay</p>
+                <p className="text-xs text-slate-400">Chọn ngày và khung giờ tự động chạy</p>
               </div>
             </div>
             <div className={isLocked ? "pointer-events-none opacity-60" : ""}>
-              <CheckLabel checked={scheduleEnabled} onCheckedChange={setScheduleEnabled}>
+              <CheckLabel checked={scheduleEnabled} onCheckedChange={onToggleSchedule || setScheduleEnabled}>
                 Hẹn giờ
               </CheckLabel>
             </div>
           </div>
 
           <div className={`transition-opacity ${scheduleEnabled ? "opacity-100" : "pointer-events-none opacity-40"}`}>
+            {typeof setScheduleDate === "function" && (
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-200/80 bg-white px-3 py-2">
+                <span className="text-xs font-medium text-slate-600">Ngày chạy</span>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {[
+                    { label: "Hôm nay", value: addDaysToDateInput(0) },
+                    { label: "Ngày mai", value: addDaysToDateInput(1) },
+                  ].map((preset) => {
+                    const active = scheduleDate === preset.value;
+                    return (
+                      <button
+                        key={preset.label}
+                        type="button"
+                        disabled={isLocked || !scheduleEnabled}
+                        onClick={() => setScheduleDate(preset.value)}
+                        className={`rounded-md border px-2.5 py-1 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${active ? "border-blue-300 bg-blue-50 text-primary" : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"}`}
+                      >
+                        {preset.label}
+                      </button>
+                    );
+                  })}
+                  <Input
+                    type="date"
+                    aria-label="Ngày chạy"
+                    min={minScheduleDate || addDaysToDateInput(0)}
+                    value={scheduleDate || addDaysToDateInput(0)}
+                    disabled={isLocked || !scheduleEnabled}
+                    onChange={(event) => setScheduleDate(event.target.value)}
+                    className="h-8 w-36 bg-white text-xs"
+                  />
+                </div>
+              </div>
+            )}
             <div className="mb-2 flex items-center justify-between gap-2">
               <span className="text-xs font-medium text-slate-500">Khung giờ chạy ({scheduleTimes.length})</span>
               <button type="button" disabled={isLocked || !scheduleEnabled || scheduleTimes.length >= 12} onClick={addScheduleTime} className="inline-flex items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-2 py-1 text-xs font-semibold text-primary hover:bg-blue-100 disabled:cursor-not-allowed disabled:opacity-50">
@@ -183,7 +249,11 @@ export default function GroupPostingSettingsSection({
               ))}
             </div>
             {scheduleEnabled && (duplicateTimeWarning || hasDuplicateTimes) && <p role="alert" className="mt-2 text-xs text-red-600">Khung giờ này đã được chọn. Vui lòng chọn giờ khác.</p>}
-            {scheduleEnabled && <p className="mt-2 text-xs text-slate-400">Chiến dịch sẽ chạy một lượt tại mỗi khung giờ đã chọn trong hôm nay.</p>}
+            {scheduleEnabled && (
+              <p className="mt-2 text-xs text-slate-400">
+                Chiến dịch sẽ chạy một lượt tại mỗi khung giờ đã chọn vào ngày {formatDateVi(scheduleDate || addDaysToDateInput(0))} (giờ địa phương).
+              </p>
+            )}
           </div>
         </div>
       </div>
@@ -215,6 +285,44 @@ export default function GroupPostingSettingsSection({
           />
           <span className="mt-2 block text-xs font-normal text-slate-500">Mỗi lượt sẽ chọn những bài viết khác nhau trong nhóm; bài viết đã bình luận ở khung giờ trước sẽ được bỏ qua.</span>
         </label>
+      )}
+      {scheduledJobs.length > 0 && (
+        <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50/60 p-4">
+          <div className="mb-2 flex items-center justify-between gap-2">
+            <p className="text-sm font-semibold text-slate-800">Lịch hẹn đang chờ chạy ({scheduledJobs.length})</p>
+            <span className="text-xs text-slate-500">Tự động chạy kể cả khi bạn tạo chiến dịch khác</span>
+          </div>
+          <div className="space-y-2">
+            {scheduledJobs.map((item) => {
+              const slotCount = Array.isArray(item.schedule_times) ? item.schedule_times.length : 1;
+              const itemActionLabel = String(item.action_type || "POST").toUpperCase() === "COMMENT" ? "Bình luận" : "Đăng bài";
+              const cancelling = cancellingScheduledId === item.job_id;
+              return (
+                <div key={item.job_id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-200/80 bg-white px-3 py-2 text-xs">
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate font-semibold text-slate-800">
+                      {item.campaign_name || `Chiến dịch #${item.run_number || 1}`}
+                      <span className="ml-2 rounded bg-slate-100 px-1.5 py-0.5 text-[11px] font-medium text-slate-600">{itemActionLabel}</span>
+                    </p>
+                    <p className="mt-0.5 text-slate-500">
+                      Lượt kế tiếp: {formatIsoDateTimeVi(item.next_run_at || item.schedule_times?.[0])} · {slotCount} khung giờ
+                    </p>
+                  </div>
+                  {typeof onCancelScheduledJob === "function" && (
+                    <button
+                      type="button"
+                      disabled={cancelling}
+                      onClick={() => onCancelScheduledJob(item.job_id)}
+                      className="rounded-md border border-red-200 bg-red-50 px-2.5 py-1 text-xs font-medium text-red-700 hover:bg-red-100 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      {cancelling ? "Đang hủy..." : "Hủy lịch"}
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
       )}
 
     </SectionCard>

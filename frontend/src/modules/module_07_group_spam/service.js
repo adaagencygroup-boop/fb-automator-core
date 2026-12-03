@@ -67,6 +67,10 @@ export function getCurrentGroupCampaign() {
   return api.get("/api/groups/campaign/current");
 }
 
+export function getScheduledGroupCampaigns() {
+  return api.get("/api/groups/campaign/scheduled");
+}
+
 export function stopGroupCampaign(jobId) {
   return api.post(`/api/groups/campaign/${jobId}/stop`);
 }

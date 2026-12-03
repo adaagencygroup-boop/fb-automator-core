@@ -115,37 +115,37 @@ export default function Header({
         <div ref={profileRef} className="relative" onBlur={(event) => {
           if (!event.currentTarget.contains(event.relatedTarget)) setProfileOpen(false);
         }}>
-        <button
-          ref={triggerRef}
-          type="button"
-          onClick={() => setProfileOpen((open) => !open)}
-          aria-expanded={profileOpen}
-          aria-controls="header-profile-options"
-          aria-label={`Tùy chọn tài khoản ${user?.name || ""}`}
-          className="ml-4 pl-1 flex items-center rounded-full transition-opacity hover:opacity-80 outline-none focus-visible:ring-2 focus-visible:ring-sky-500 focus-visible:ring-offset-2"
-        >
-          <span className="size-8 rounded-full bg-primary text-white text-xs leading-4 font-bold flex items-center justify-center drop-shadow-[0px_1px_1px_rgba(0,0,0,0.05)]">
-            {initials}
-          </span>
-          <span className="pl-2 text-xs leading-4 font-semibold text-slate-700 whitespace-nowrap">
-            {user?.name}
-          </span>
-          <img
-            src="/icons/icon_header_chevron_down.svg"
-            alt=""
-            width={16.75}
-            height={5}
-            className="block"
-          />
-        </button>
-        {profileOpen && <div id="header-profile-options" className="absolute right-0 top-full z-50 mt-3 w-48 rounded-xl border border-border bg-white p-1.5 shadow-lg">
-          <button type="button" onClick={() => { setProfileOpen(false); onProfileClick?.(); }} className="flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-sm text-slate-700 hover:bg-blue-50 focus-visible:bg-blue-50">
-            <UserRound size={17} /> Profile
+          <button
+            ref={triggerRef}
+            type="button"
+            onClick={() => setProfileOpen((open) => !open)}
+            aria-expanded={profileOpen}
+            aria-controls="header-profile-options"
+            aria-label={`Tùy chọn tài khoản ${user?.name || ""}`}
+            className="ml-4 pl-1 flex items-center rounded-full transition-opacity hover:opacity-80 outline-none focus-visible:ring-2 focus-visible:ring-sky-500 focus-visible:ring-offset-2"
+          >
+            <span className="size-8 rounded-full bg-primary text-white text-xs leading-4 font-bold flex items-center justify-center drop-shadow-[0px_1px_1px_rgba(0,0,0,0.05)]">
+              {initials}
+            </span>
+            <span className="pl-2 text-xs leading-4 font-semibold text-slate-700 whitespace-nowrap">
+              {user?.name}
+            </span>
+            <img
+              src="/icons/icon_header_chevron_down.svg"
+              alt=""
+              width={16.75}
+              height={5}
+              className="block"
+            />
           </button>
-          {onLogout && <button type="button" onClick={() => { setProfileOpen(false); onLogout(); }} className="flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-sm text-red-600 hover:bg-red-50 focus-visible:bg-red-50">
-            <LogOut size={17} /> Đăng xuất
-          </button>}
-        </div>}
+          {profileOpen && <div id="header-profile-options" className="absolute right-0 top-full z-50 mt-3 w-48 rounded-xl border border-border bg-white p-1.5 shadow-lg">
+            <button type="button" onClick={() => { setProfileOpen(false); onProfileClick?.(); }} className="flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-sm text-slate-700 hover:bg-blue-50 focus-visible:bg-blue-50">
+              <UserRound size={17} /> Hồ sơ cá nhân
+            </button>
+            {onLogout && <button type="button" onClick={() => { setProfileOpen(false); onLogout(); }} className="flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-sm text-red-600 hover:bg-red-50 focus-visible:bg-red-50">
+              <LogOut size={17} /> Đăng xuất
+            </button>}
+          </div>}
         </div>
       </div>
     </header>

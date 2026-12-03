@@ -12,6 +12,7 @@ import {
   getCurrentGroupCampaign,
   getGroupCampaign,
   getGroupSettings,
+  getScheduledGroupCampaigns,
   runGroupCampaign,
   saveGroupSettings,
   stopGroupCampaign,
@@ -34,9 +35,35 @@ import GroupProgressSection from "./components/GroupProgressSection";
 import GroupCommentRoutingSection, { COMMENT_ROUTING_MODES } from "./components/GroupCommentRoutingSection";
 import GroupPostSafetySection from "./components/GroupPostSafetySection";
 
-const localToday = () => {
-  const now = new Date();
-  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+const localDateOffset = (daysOffset = 0) => {
+  const d = new Date();
+  d.setDate(d.getDate() + daysOffset);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+};
+
+const localToday = () => localDateOffset(0);
+
+const suggestNextSchedule = (minutesAhead = 10) => {
+  const target = new Date(Date.now() + minutesAhead * 60_000);
+  const date = `${target.getFullYear()}-${String(target.getMonth() + 1).padStart(2, "0")}-${String(target.getDate()).padStart(2, "0")}`;
+  const time = `${String(target.getHours()).padStart(2, "0")}:${String(target.getMinutes()).padStart(2, "0")}`;
+  return { date, time };
+};
+
+const formatTimezoneOffset = (date) => {
+  const offsetMinutes = -date.getTimezoneOffset();
+  const sign = offsetMinutes >= 0 ? "+" : "-";
+  const abs = Math.abs(offsetMinutes);
+  return `${sign}${String(Math.floor(abs / 60)).padStart(2, "0")}:${String(abs % 60).padStart(2, "0")}`;
+};
+
+const toScheduledIso = (dateStr, timeStr) => {
+  const [year, month, day] = String(dateStr || "").split("-").map(Number);
+  const [hour, minute] = String(timeStr || "").split(":").map(Number);
+  if (!year || !month || !day || Number.isNaN(hour) || Number.isNaN(minute)) return "";
+  const localDate = new Date(year, month - 1, day, hour, minute, 0, 0);
+  if (Number.isNaN(localDate.getTime())) return "";
+  return `${dateStr}T${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}:00${formatTimezoneOffset(localDate)}`;
 };
 import GroupActionBar from "./components/GroupActionBar";
 import {
@@ -126,7 +153,10 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
   const [delayMax, setDelayMax] = useState("60");
   const [delayUnit, setDelayUnit] = useState("seconds");
   const [scheduleEnabled, setScheduleEnabled] = useState(false);
-  const [scheduleTimes, setScheduleTimes] = useState(["08:00"]);
+  const [scheduleDate, setScheduleDate] = useState(() => localToday());
+  const [scheduleTimes, setScheduleTimes] = useState(() => [suggestNextSchedule().time]);
+  const [scheduledJobs, setScheduledJobs] = useState([]);
+  const [cancellingScheduledId, setCancellingScheduledId] = useState(null);
   const [commentsPerGroup, setCommentsPerGroup] = useState("1");
   const [commentRoutingMode, setCommentRoutingMode] = useState("balanced_rotation");
   const [recentPostMinutes, setRecentPostMinutes] = useState("30");
@@ -189,7 +219,8 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
     setDelayMax("60");
     setDelayUnit("seconds");
     setScheduleEnabled(false);
-    setScheduleTimes(["08:00"]);
+    setScheduleDate(localToday());
+    setScheduleTimes([suggestNextSchedule().time]);
     setCommentsPerGroup("1");
     setCommentRoutingMode("balanced_rotation");
     setRecentPostMinutes("30");
@@ -274,6 +305,8 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
             }
             // Theo SRS: "Hẹn giờ cũ đã qua phải chọn lại"
             setScheduleEnabled(false);
+            setScheduleDate(localToday());
+            setScheduleTimes([suggestNextSchedule().time]);
 
             toast.info(
               `Đã nạp lại cấu hình từ chiến dịch "${data.name}". Vui lòng rà soát lại các bước trước khi bắt đầu.`,
@@ -322,6 +355,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
           if (draft.delayMax !== undefined) setDelayMax(draft.delayMax);
           if (draft.delayUnit !== undefined) setDelayUnit(draft.delayUnit);
           if (draft.scheduleEnabled !== undefined) setScheduleEnabled(draft.scheduleEnabled);
+          if (draft.scheduleDate && draft.scheduleDate >= localToday()) setScheduleDate(draft.scheduleDate);
           if (Array.isArray(draft.scheduleTimes)) setScheduleTimes(draft.scheduleTimes);
           else if (draft.scheduleTime) setScheduleTimes([draft.scheduleTime]);
           if (draft.commentsPerGroup !== undefined) setCommentsPerGroup(String(draft.commentsPerGroup));
@@ -386,6 +420,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
       delayMax,
       delayUnit,
       scheduleEnabled,
+      scheduleDate,
       scheduleTimes,
       commentsPerGroup,
       commentRoutingMode,
@@ -424,7 +459,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
     confirmedApi, groupSource, groupFile, customGroups, groupSearch, groupFilter,
     selectedGroupKeys, isGroupSourceLocked, savedMedia, minMedia, maxMedia, isMediaLocked,
     prompt, aiCount, posts, activePost, hasGeneratedContent, isContentLocked, delayMin,
-    delayMax, delayUnit, scheduleEnabled, scheduleTimes, commentsPerGroup, commentRoutingMode, recentPostMinutes,
+    delayMax, delayUnit, scheduleEnabled, scheduleDate, scheduleTimes, commentsPerGroup, commentRoutingMode, recentPostMinutes,
     postPhaseMin, postPhaseMax, postFailureLimit, postWarmInteraction, postTransformContent, isPostingSettingsLocked,
     setUnsavedChanges,
   ]);
@@ -504,9 +539,19 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
     return () => { cancelled = true; };
   }, [actionType, draftScope]);
 
-  // Khôi phục chiến dịch đang chạy khi người dùng đổi tab hoặc tải lại giao diện.
+  const loadScheduledJobs = useCallback(async () => {
+    try {
+      const data = await getScheduledGroupCampaigns();
+      setScheduledJobs(Array.isArray(data?.items) ? data.items : []);
+    } catch {
+      // Non-fatal background check
+    }
+  }, []);
+
+  // Khôi phục chiến dịch đang chạy và danh sách lịch hẹn khi người dùng đổi tab hoặc tải lại giao diện.
   useEffect(() => {
     let cancelled = false;
+    void loadScheduledJobs();
     getCurrentGroupCampaign()
       .then((job) => {
         if (cancelled) return;
@@ -529,7 +574,15 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
       })
       .catch(() => { });
     return () => { cancelled = true; };
-  }, [actionType, invalidateGroupResults]);
+  }, [actionType, invalidateGroupResults, loadScheduledJobs]);
+
+  useEffect(() => {
+    if (scheduledJobs.length === 0 && runState !== "pending") return undefined;
+    const timer = window.setInterval(() => {
+      void loadScheduledJobs();
+    }, 15000);
+    return () => window.clearInterval(timer);
+  }, [scheduledJobs.length, runState, loadScheduledJobs]);
 
   // Polling tiến trình khi có chiến dịch đang chạy
   useEffect(() => {
@@ -544,6 +597,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
         const terminal = ["COMPLETED", "PARTIAL", "STOPPED", "CANCELLED", "FAILED"].includes(job.status);
         if (terminal) {
           invalidateGroupResults();
+          void loadScheduledJobs();
           window.localStorage.removeItem("fb-group-campaign-active");
           setRunState("idle");
           setJobId(null);
@@ -796,9 +850,22 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
       document.getElementById("step-7-posting")?.scrollIntoView({ behavior: "smooth", block: "start" });
       return;
     }
-    const scheduleAt = scheduleEnabled ? scheduleTimes.map((time) => `${localToday()}T${time}`).sort() : [];
+    const today = localToday();
+    if (scheduleEnabled && (!scheduleDate || scheduleDate < today)) {
+      toast.warning("Ngày hẹn chạy không được ở trong quá khứ.", "NGÀY HẸN CHƯA HỢP LỆ");
+      document.getElementById("step-7-posting")?.scrollIntoView({ behavior: "smooth", block: "start" });
+      return;
+    }
+    const scheduleAt = scheduleEnabled
+      ? scheduleTimes.map((time) => toScheduledIso(scheduleDate, time)).filter(Boolean).sort()
+      : [];
+    if (scheduleEnabled && scheduleAt.length !== scheduleTimes.length) {
+      toast.warning("Ngày hoặc khung giờ hẹn chưa hợp lệ.", "GIỜ HẸN CHƯA HỢP LỆ");
+      document.getElementById("step-7-posting")?.scrollIntoView({ behavior: "smooth", block: "start" });
+      return;
+    }
     if (scheduleAt.some((time) => new Date(time) <= new Date())) {
-      toast.warning("Có khung giờ đã qua trong hôm nay. Hãy chọn giờ muộn hơn.", "GIỜ HẸN CHƯA HỢP LỆ");
+      toast.warning("Có khung giờ đã qua. Hãy chọn ngày hoặc giờ muộn hơn.", "GIỜ HẸN CHƯA HỢP LỆ");
       document.getElementById("step-7-posting")?.scrollIntoView({ behavior: "smooth", block: "start" });
       return;
     }
@@ -963,7 +1030,13 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
       setUnsavedChanges(false);
       sessionStorage.removeItem("fb_rerun_campaign");
       setIsRerun(false);
-      toast.success(`Đã khởi động chiến dịch ${actionLabel} nhóm thành công!`, "BẮT ĐẦU CHIẾN DỊCH");
+      void loadScheduledJobs();
+      toast.success(
+        campaign.status === "SCHEDULED"
+          ? `Đã lên lịch chiến dịch ${actionLabel} nhóm thành công!`
+          : `Đã khởi động chiến dịch ${actionLabel} nhóm thành công!`,
+        campaign.status === "SCHEDULED" ? "ĐÃ LÊN LỊCH" : "BẮT ĐẦU CHIẾN DỊCH"
+      );
     } catch (error) {
       appendCampaignLog("ERROR", error.message || "Không thể bắt đầu chiến dịch");
       setSettingsFeedback({ type: "error", message: error.message || "Không thể bắt đầu chiến dịch" });
@@ -977,12 +1050,66 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
       setRunState("stopping");
       const job = await stopGroupCampaign(jobId);
       invalidateGroupResults();
+      void loadScheduledJobs();
       setCampaignProgress(job);
       toast.info("Hệ thống sẽ dừng sau thao tác Facebook hiện tại.", "ĐANG DỪNG");
     } catch (error) {
       setSettingsFeedback({ type: "error", message: error.message || "Không thể dừng chiến dịch" });
       setRunState("running");
     }
+  };
+
+  const handleToggleSchedule = (checked) => {
+    const nextEnabled = Boolean(checked);
+    setScheduleEnabled(nextEnabled);
+    if (!nextEnabled) return;
+    const suggested = suggestNextSchedule(10);
+    const today = localToday();
+    const effectiveDate = !scheduleDate || scheduleDate < today ? suggested.date : scheduleDate;
+    const hasValidFutureSlot = scheduleTimes.length > 0 && scheduleTimes.every((t) => {
+      const iso = toScheduledIso(effectiveDate, t);
+      return iso && new Date(iso) > new Date();
+    });
+    if (!hasValidFutureSlot) {
+      setScheduleDate(suggested.date);
+      setScheduleTimes([suggested.time]);
+    } else if (effectiveDate !== scheduleDate) {
+      setScheduleDate(effectiveDate);
+    }
+  };
+
+  const handleCancelScheduledJob = async (targetJobId) => {
+    if (!targetJobId) return;
+    setCancellingScheduledId(targetJobId);
+    try {
+      const stopped = await stopGroupCampaign(targetJobId);
+      if (targetJobId === jobId) {
+        setCampaignProgress(stopped);
+        setRunState("idle");
+        setJobId(null);
+        window.localStorage.removeItem("fb-group-campaign-active");
+      }
+      invalidateGroupResults();
+      await loadScheduledJobs();
+      toast.info("Đã hủy lịch hẹn chiến dịch.", "ĐÃ HỦY LỊCH");
+    } catch (error) {
+      toast.error(error?.message || "Không thể hủy lịch hẹn chiến dịch", "LỖI HỦY LỊCH");
+    } finally {
+      setCancellingScheduledId(null);
+    }
+  };
+
+  const handleCreateAnother = () => {
+    setJobId(null);
+    setCampaignId(null);
+    setCampaignProgress(null);
+    setRunState("idle");
+    window.localStorage.removeItem("fb-group-campaign-active");
+    void loadScheduledJobs();
+    toast.info(
+      "Lịch hẹn trước vẫn tiếp tục chờ chạy trong nền. Bạn có thể cấu hình và chạy chiến dịch mới ngay bây giờ.",
+      "TẠO CHIẾN DỊCH MỚI"
+    );
   };
 
   const canStart = runState === "idle";
@@ -1156,6 +1283,10 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
             stepNumber="7"
             scheduleEnabled={scheduleEnabled}
             setScheduleEnabled={setScheduleEnabled}
+            onToggleSchedule={handleToggleSchedule}
+            scheduleDate={scheduleDate}
+            setScheduleDate={setScheduleDate}
+            minScheduleDate={localToday()}
             delayMin={delayMin}
             setDelayMin={setDelayMin}
             delayMax={delayMax}
@@ -1169,7 +1300,10 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
             showCommentLimit={false}
             selectedAccountCount={selectedAccountCount}
             activeGroupsCount={activeGroupsCount}
-            isLocked={false}
+            scheduledJobs={scheduledJobs}
+            onCancelScheduledJob={handleCancelScheduledJob}
+            cancellingScheduledId={cancellingScheduledId}
+            isLocked={isCampaignActive}
           />
         </div>
 
@@ -1215,7 +1349,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
           delayMax={delayMax}
           delayUnit={delayUnit}
           scheduleEnabled={scheduleEnabled}
-          scheduleDate={localToday()}
+          scheduleDate={scheduleDate}
           scheduleTimes={scheduleTimes}
         />
       </div>
@@ -1256,6 +1390,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
         canStart={canStart}
         onStart={handleStart}
         onStop={handleStop}
+        onCreateAnother={handleCreateAnother}
       />
     </div>
   );

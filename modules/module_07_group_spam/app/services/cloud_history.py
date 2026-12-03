@@ -348,6 +348,86 @@ class CloudHistoryStore:
         except Exception:
             logger.warning("Cannot write Module 7 group membership to PostgreSQL", exc_info=True)
 
+    def load_pending_scheduled_runs(self) -> list[dict[str, Any]]:
+        """Load unfinished runs configured with schedule_times for startup recovery."""
+        try:
+            rows = self._db().fetch_all(
+                """
+                SELECT r.run_id, r.campaign_id, r.run_number, r.owner_key, r.campaign_name,
+                       r.action_type, r.config_json, r.started_at
+                FROM group_spam_runs r
+                WHERE r.finished_at IS NULL
+                  AND r.status <> 'COMPLETED'
+                  AND jsonb_typeof(r.config_json -> 'settings' -> 'schedule_times') = 'array'
+                  AND jsonb_array_length(r.config_json -> 'settings' -> 'schedule_times') > 0
+                ORDER BY r.synced_at ASC
+                """
+            )
+        except Exception:
+            logger.warning("Cannot load pending Module 7 scheduled runs from PostgreSQL", exc_info=True)
+            return []
+        pending: list[dict[str, Any]] = []
+        for row in rows or []:
+            item = dict(row)
+            raw_config = item.get("config_json")
+            if isinstance(raw_config, str):
+                try:
+                    raw_config = json.loads(raw_config)
+                except Exception:
+                    raw_config = {}
+            item["config_json"] = raw_config if isinstance(raw_config, dict) else {}
+            pending.append(item)
+        return pending
+
+    def register_recovered_run(
+        self,
+        *,
+        run_id: str,
+        campaign_id: str | None,
+        run_number: int,
+        owner: str | None,
+        campaign_name: str,
+        action_type: str,
+        config: dict[str, Any],
+        started_at: Any = None,
+    ) -> None:
+        """Register a recovered scheduled run in the local store cache."""
+        started_iso = started_at.isoformat() if hasattr(started_at, "isoformat") else started_at
+        metadata = {
+            "run_id": run_id,
+            "campaign_id": campaign_id or f"camp_{run_id}",
+            "run_number": int(run_number or 1),
+            "owner_key": owner or "",
+            "campaign_name": campaign_name,
+            "description": config.get("description") if isinstance(config, dict) else None,
+            "action_type": action_type,
+            "config_json": config,
+            "status": "SCHEDULED",
+            "total_planned": 0,
+            "total_success": 0,
+            "total_failed": 0,
+            "total_skipped": 0,
+            "started_at": started_iso,
+            "finished_at": None,
+        }
+        with self._lock:
+            self._runs[run_id] = metadata
+            self._cloud_ready.add(run_id)
+
+    def mark_run_finished(self, run_id: str, *, status: str, finished_at: str) -> None:
+        """Finalize an unrecovered historical run directly in PostgreSQL."""
+        try:
+            self._db().execute(
+                """
+                UPDATE group_spam_runs
+                SET status = ?, finished_at = ?, synced_at = now()
+                WHERE run_id = ? AND finished_at IS NULL
+                """,
+                (status, finished_at, run_id),
+            )
+        except Exception:
+            logger.warning("Cannot finalize Module 7 run %s in PostgreSQL", run_id, exc_info=True)
+
 
 cloud_history = CloudHistoryStore()
 

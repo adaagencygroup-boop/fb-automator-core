@@ -12,7 +12,7 @@ from ..services.media_service import (
     resolve_media_tokens_for_config,
 )
 from ..schemas.request import CampaignInput
-from ..schemas.response import CampaignStartedResponse, CampaignStatusResponse
+from ..schemas.response import CampaignStartedResponse, CampaignStatusResponse, ScheduledCampaignsResponse
 from .settings import _resolved_key
 
 
@@ -37,6 +37,11 @@ async def start_group_campaign(item: CampaignInput, owner: str | None = Depends(
 @router.get("/current", response_model=CampaignStatusResponse, response_model_exclude_unset=True)
 async def get_current_group_campaign(owner: str | None = Depends(scoped_owner)):
     return campaign_manager.current(owner) or {"status": "IDLE"}
+
+
+@router.get("/scheduled", response_model=ScheduledCampaignsResponse)
+async def list_scheduled_group_campaigns(owner: str | None = Depends(scoped_owner)):
+    return {"items": campaign_manager.list_scheduled(owner)}
 
 
 @router.get("/{job_id}", response_model=CampaignStatusResponse)
