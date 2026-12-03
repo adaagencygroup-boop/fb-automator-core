@@ -20,7 +20,7 @@ const TAB_TEXT = { like: "Đã Like", comment: "Bình luận" };
  * mọi bài trong danh mục) + lọc mức quan tâm.
  */
 export default function ExportModal({ open, onOpenChange, post, postKeys = [], postTotal = 0, storeFilter = null, tab = "like",
-  search = "", tier = null, selectedRows = [], baseName = "Tuong_tac_bai_viet" }) {
+  search = "", tier = null, hasPhone = false, selectedRows = [], baseName = "Tuong_tac_bai_viet" }) {
   // storeFilter ({search, source}): trang Danh sách toàn kho → "Toàn bộ" để Engine tự lấy mọi bài khớp bộ lọc
   const allCount = storeFilter ? Math.max(postTotal, postKeys.length) : postKeys.length;
   const [format, setFormat] = useState("xlsx");
@@ -59,6 +59,8 @@ export default function ExportModal({ open, onOpenChange, post, postKeys = [], p
           tab,
           search: scope === "tab" ? search : "",
           tier: t,
+          // "Tab đang xem" đang lọc bình luận có số điện thoại → file xuất cũng chỉ gồm các bình luận đó
+          hasPhone: scope === "tab" && hasPhone,
         });
         rows = res?.rows || [];
       }

@@ -316,6 +316,14 @@ export const NAV_ITEMS = [
         moduleId: "engage",
         icon: icon("icon_nav_seeding_profile", 16, 13),
       },
+      {
+        id: "engage.history",
+        label: "Lịch sử",
+        title: "Lịch sử quét tương tác bài viết",
+        description: "Nhật ký các phiên quét tài khoản tương tác bài viết.",
+        moduleId: "engage",
+        icon: HISTORY_ICON,
+      },
     ],
   },
   {
@@ -473,5 +481,5 @@ export function findNavItemByPath(pathname) {
 /** metadata (tiêu đề tab trình duyệt) cho trang của một mục menu — dùng trong các file src/app/.../page.js */
 export function pageMetadata(navId) {
   const { item } = findNavItem(navId);
-  return { title: `${item.title || item.label} | Facebook Automator Pro` };
+  return { title: `${item.title || item.label} | ADA Facebook Automator` };
 }

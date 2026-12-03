@@ -2,11 +2,13 @@
 
 import PostEngagementScanPage from "./scan/page";
 import PostEngagementListPage from "./list/page";
+import PostEngagementHistoryPage from "./history/page";
 
 // Module 12 — Quét tài khoản đã tương tác bài viết.
 const PAGES = {
   "engage.scan": PostEngagementScanPage,
   "engage.list": PostEngagementListPage,
+  "engage.history": PostEngagementHistoryPage,
 };
 
 export default function PostEngagementModule({ subPage = "engage.scan" }) {

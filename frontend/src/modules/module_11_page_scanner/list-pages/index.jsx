@@ -416,6 +416,12 @@ export default function PageScannerListPages() {
     setActiveId(id);
   };
 
+  const filteredItems = useMemo(() => {
+    return items.filter(
+      (r) => matchesInfoFilter(r, infoFilter) && matchesRegion(r.address, regionFilter),
+    );
+  }, [items, infoFilter, regionFilter]);
+
   /* Toàn bộ page của danh sách đang xem (mọi trang, đúng bộ lọc) — tải theo lô 1000 */
   const loadAllFiltered = async () => {
     if (total <= filteredItems.length) return filteredItems;
@@ -637,12 +643,6 @@ export default function PageScannerListPages() {
       toast.error(`Lỗi xóa danh mục: ${err.message}`);
     }
   };
-
-  const filteredItems = useMemo(() => {
-    return items.filter(
-      (r) => matchesInfoFilter(r, infoFilter) && matchesRegion(r.address, regionFilter),
-    );
-  }, [items, infoFilter, regionFilter]);
 
   const hasActiveFilter = Boolean(
     keyword.trim() || infoFilter !== "ALL" || regionFilter !== "ALL",

@@ -17,12 +17,12 @@ const fontHeading = Plus_Jakarta_Sans({
 });
 
 export const metadata = {
-  title: "Facebook Automator Pro",
+  title: "ADA Facebook Automator",
   description: "Enterprise Automation Platform for Facebook Fanpages & Accounts",
   icons: {
-    icon: "/icons/app_favicon_facebook.svg",
-    shortcut: "/icons/app_favicon_facebook.svg",
-    apple: "/icons/app_favicon_facebook_180.png",
+    icon: "/icons/app_logo_ada.png",
+    shortcut: "/icons/app_logo_ada.png",
+    apple: "/icons/app_logo_ada_180.png",
   },
 };
 

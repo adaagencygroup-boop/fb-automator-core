@@ -24,7 +24,7 @@ export default function MetaCallbackView({ phase, message, identity, previousIde
     <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 top-0 h-80 bg-gradient-to-b from-blue-100/60 to-transparent" />
     <div className="relative w-full max-w-[520px]">
       <header className="mb-7 flex items-center justify-between gap-3">
-        <a href="/pages/list" className="flex items-center gap-2.5 text-sm font-bold tracking-tight"><span className="flex size-9 items-center justify-center rounded-xl bg-[#1877F2] text-white shadow-sm"><Layers className="size-5" /></span>Facebook Automator</a>
+        <a href="/pages/list" className="flex items-center gap-2.5 text-sm font-bold tracking-tight"><img src="/icons/app_logo_ada.png" alt="" width={36} height={36} className="size-9 shrink-0 object-contain" />ADA Facebook Automator</a>
         <span className="flex items-center gap-1.5 rounded-full border border-white bg-white/80 px-2.5 py-1.5 text-[11px] font-medium text-slate-500"><LockKeyhole className="size-3" />Kết nối Meta</span>
       </header>
 

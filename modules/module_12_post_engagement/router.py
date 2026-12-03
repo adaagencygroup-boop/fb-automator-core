@@ -64,6 +64,7 @@ class ExportRequest(BaseModel):
     tab: str = Field("like", pattern="^(like|share|comment)$")
     search: Optional[str] = ""
     tier: Optional[int] = Field(None, ge=1, le=2)
+    has_phone: bool = False  # chỉ bình luận có số điện thoại (áp dụng cho tab Bình luận)
 
 
 class DeletePostsRequest(BaseModel):
@@ -170,8 +171,10 @@ def posts_lookup(keys: str = ""):
 
 
 @router.get("/posts/{post_key}/engagements", dependencies=[Depends(scoped_owner)])
-def engagements(post_key: str, tab: str = "like", search: str = "", tier: Optional[int] = None, limit: int = 20, offset: int = 0):
-    return models.list_engagements(_owner(), post_key, tab=tab, search=search, tier=tier, limit=limit, offset=offset)
+def engagements(post_key: str, tab: str = "like", search: str = "", tier: Optional[int] = None, limit: int = 20, offset: int = 0,
+                has_phone: bool = False):
+    return models.list_engagements(_owner(), post_key, tab=tab, search=search, tier=tier, limit=limit, offset=offset,
+                                   has_phone=has_phone)
 
 
 @router.post("/export", dependencies=[Depends(scoped_owner)])
@@ -181,7 +184,8 @@ def export(body: ExportRequest):
             if body.all_posts else body.post_keys)
     if not keys:
         raise HTTPException(422, "Chưa chọn bài viết nào để xuất.")
-    rows = models.export_engagements(owner, keys, scope=body.scope, tab=body.tab, search=body.search or "", tier=body.tier)
+    rows = models.export_engagements(owner, keys, scope=body.scope, tab=body.tab, search=body.search or "", tier=body.tier,
+                                     has_phone=body.has_phone)
     return {"rows": rows, "total": len(rows)}
 
 
@@ -190,7 +194,13 @@ def delete_posts(body: DeletePostsRequest):
     return {"ok": True, "deleted": models.delete_posts(_owner(), body.post_keys)}
 
 
-# ---------------------------------------------------------------- Chạy tiếp
+# ---------------------------------------------------------------- Lịch sử + Chạy tiếp
+@router.get("/history", dependencies=[Depends(scoped_owner)])
+def history(limit: int = 300):
+    """Lịch sử các phiên quét tương tác bài viết (màn Lịch sử)."""
+    return {"ok": True, "sessions": models.list_sessions(_owner(), limit=limit)}
+
+
 @router.get("/sessions/resumable", dependencies=[Depends(scoped_owner)])
 def resumable():
     return {"session": models.latest_resumable(_owner())}

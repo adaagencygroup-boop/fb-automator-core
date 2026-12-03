@@ -59,8 +59,8 @@ export default function MetaOAuthCallbackPage() {
     <main className="oauth-callback-page">
       <section className="oauth-callback-card" aria-live="polite" aria-busy={view === "checking" || view === "redirecting"}>
         <div className="oauth-callback-brand">
-          <span className="oauth-callback-brand-mark" aria-hidden="true">f</span>
-          <span>Facebook Automator</span>
+          <img className="oauth-callback-brand-mark" src="/icons/app_logo_ada.png" alt="" width={26} height={26} />
+          <span>ADA Facebook Automator</span>
         </div>
         <div className={`oauth-callback-status-icon is-${content.icon}`} aria-hidden="true">
           {content.icon === "loading" ? <span className="oauth-callback-spinner" /> : content.icon === "success" ? "✓" : "!"}
@@ -82,7 +82,7 @@ export default function MetaOAuthCallbackPage() {
         .oauth-callback-card { position: relative; overflow: hidden; width: min(100%, 500px); padding: 42px 40px 30px; border: 1px solid #e3eaf4; border-radius: 24px; background: rgba(255,255,255,.96); text-align: center; box-shadow: 0 28px 80px rgba(30,64,112,.12), 0 3px 12px rgba(15,23,42,.04); }
         .oauth-callback-card::before { content: ""; position: absolute; inset: 0 0 auto; height: 4px; background: linear-gradient(90deg,#0866ff,#59a7ff); }
         .oauth-callback-brand { display: inline-flex; align-items: center; gap: 9px; margin-bottom: 30px; color: #475569; font-size: 13px; font-weight: 650; }
-        .oauth-callback-brand-mark { display: grid; place-items: end center; width: 26px; height: 26px; overflow: hidden; border-radius: 50%; background: linear-gradient(145deg,#2894ff,#0866ff); color: white; font-family: Arial,sans-serif; font-size: 24px; font-weight: 800; line-height: 24px; }
+        .oauth-callback-brand-mark { width: 26px; height: 26px; flex: none; object-fit: contain; }
         .oauth-callback-status-icon { width: 66px; height: 66px; display: grid; place-items: center; margin: 0 auto 18px; border-radius: 20px; font-size: 29px; font-weight: 700; }
         .oauth-callback-status-icon.is-loading { background: #eff6ff; }
         .oauth-callback-status-icon.is-success { background: #ecfdf5; color: #059669; }
