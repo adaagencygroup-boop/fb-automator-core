@@ -234,12 +234,15 @@ def _normalize_post_match_text(value: str) -> str:
     return " ".join(text.split()).casefold()
 
 
+_FB_POST_TOKEN_RE = r"(?:\d+|pfbid[0-9a-zA-Z]+)"
+
+
 def _extract_post_id_from_url(href: str) -> str | None:
-    """Extract numeric post ID from common Facebook group post URL shapes."""
+    """Extract numeric or pfbid post ID from common Facebook group post URL shapes."""
     value = str(href or "")
     for pattern in (
-        r"/(?:posts|permalink)/(\d+)",
-        r"[?&](?:story_fbid|multi_permalinks)=(\d+)",
+        rf"/(?:posts|permalink)/({_FB_POST_TOKEN_RE})",
+        rf"[?&](?:story_fbid|multi_permalinks)=({_FB_POST_TOKEN_RE})",
         r"set=gm\.(\d+)",
     ):
         match = re.search(pattern, value, flags=re.IGNORECASE)
@@ -248,18 +251,34 @@ def _extract_post_id_from_url(href: str) -> str | None:
     return None
 
 
+def _canonical_group_base(group_url: str) -> str:
+    base = str(group_url or "").split("?", 1)[0].rstrip("/")
+    if not base:
+        return ""
+    return re.sub(
+        r"^https?://(?:(?:www|m|web)\.)?facebook\.com/",
+        "https://www.facebook.com/",
+        base,
+        flags=re.IGNORECASE,
+    )
+
+
 def _canonicalize_group_post_url(href: str, group_url: str) -> str | None:
     """Normalize a Facebook post permalink href into a canonical clean URL."""
     value = str(href or "").strip()
     if not value:
         return None
-    group_base = str(group_url or "").split("?", 1)[0].rstrip("/")
-    match = re.search(r"/groups/([^/?#]+)/(posts|permalink)/(\d+)", value, flags=re.IGNORECASE)
+    group_base = _canonical_group_base(group_url)
+    match = re.search(
+        rf"/groups/([^/?#]+)/(posts|permalink)/({_FB_POST_TOKEN_RE})",
+        value,
+        flags=re.IGNORECASE,
+    )
     if match:
         return f"https://www.facebook.com/groups/{match.group(1)}/{match.group(2).lower()}/{match.group(3)}/"
     for pattern in (
-        r"[?&]multi_permalinks=(\d+)",
-        r"[?&]story_fbid=(\d+)",
+        rf"[?&]multi_permalinks=({_FB_POST_TOKEN_RE})",
+        rf"[?&]story_fbid=({_FB_POST_TOKEN_RE})",
         r"set=gm\.(\d+)",
     ):
         id_match = re.search(pattern, value, flags=re.IGNORECASE)
@@ -1055,6 +1074,8 @@ class FacebookGroupPoster:
             "not(@aria-disabled='true')]"
         )
 
+        self._install_post_submit_hook()
+
         def click_submit():
             try:
                 self._raise_if_cancelled()
@@ -1112,7 +1133,7 @@ class FacebookGroupPoster:
         self._wait_until(dialog_is_closed, 35, "Facebook chưa đóng popup sau khi gửi bài")
         handle_video_processing_toast()
 
-        content_marker = _normalize_post_match_text(content)[:48]
+        content_marker = _normalize_post_match_text(content)[:48].strip()
         uid = str(self.account.get("uid") or "").strip()
         profile_name = _normalize_post_match_text(self.account.get("profile_name") or "")
 
@@ -1133,20 +1154,35 @@ class FacebookGroupPoster:
                 pass
             return False
 
+        def is_comment_node(element) -> bool:
+            try:
+                aria = str(element.get_attribute("aria-label") or "").lower()
+                return "bình luận" in aria or "comment" in aria
+            except Exception:
+                return False
+
         matched_article = None
         post_permalink = None
+        capture_layer = None
         find_started = time.monotonic()
+        story_xpath = (
+            "//div[@role='feed']//div[@role='article'] | "
+            "//div[@role='feed']//div[@aria-posinset] | "
+            "//div[@role='article']"
+        )
 
         def find_published_post():
-            nonlocal matched_article
+            nonlocal matched_article, capture_layer
+            hooked_url = self._extract_hooked_post_permalink(url, existing_post_ids)
+            if hooked_url:
+                capture_layer = "GraphQL"
+                return (matched_article, hooked_url)
+
             fallback_article = None
             try:
-                articles = driver.find_elements(
-                    By.XPATH,
-                    "//div[@role='feed']//div[@role='article'] | //div[@role='article']",
-                )
+                articles = driver.find_elements(By.XPATH, story_xpath)
                 for article in articles:
-                    if not self._is_displayed(article):
+                    if not self._is_displayed(article) or is_comment_node(article):
                         continue
                     article_ids: set[str] = set()
                     try:
@@ -1173,6 +1209,7 @@ class FacebookGroupPoster:
                             continue
                     permalink = self._extract_article_permalink(article, url, existing_post_ids)
                     if permalink:
+                        capture_layer = "DOM"
                         return (article, permalink)
                     if fallback_article is None or is_own_author:
                         fallback_article = article
@@ -1196,22 +1233,52 @@ class FacebookGroupPoster:
             blocked = ("tạm thời bị chặn", "temporarily blocked", "giới hạn tần suất", "try again later")
             if any(message in page_text for message in blocked):
                 raise RuntimeError("Facebook đang giới hạn thao tác đăng bài của tài khoản")
+        except InterruptedError:
+            raise
+        except RuntimeError:
+            raise
         except Exception:
-            pass
+            page_text = ""
 
         copied_link = None
         if post_permalink:
             result_url = post_permalink
-        elif matched_article is not None:
-            copied_link = self._extract_post_share_link(
-                content,
-                None,
-                article=matched_article,
-                existing_post_ids=existing_post_ids,
-            )
-            result_url = copied_link or url
         else:
-            result_url = url
+            if matched_article is not None:
+                copied_link = self._extract_post_share_link(
+                    content,
+                    None,
+                    article=matched_article,
+                    existing_post_ids=existing_post_ids,
+                )
+            if copied_link:
+                capture_layer = "Share"
+                result_url = _canonicalize_group_post_url(copied_link, url) or copied_link
+            else:
+                reloaded_url = self._find_permalink_after_chronological_reload(
+                    url,
+                    content,
+                    existing_post_ids,
+                    page_text=locals().get("page_text", ""),
+                )
+                if reloaded_url:
+                    capture_layer = "Chronological"
+                    result_url = reloaded_url
+                else:
+                    result_url = url
+
+        try:
+            driver.execute_script(
+                "if (window.__fbPostSubmitCapture) window.__fbPostSubmitCapture.active = false;"
+            )
+        except Exception:
+            pass
+
+        if capture_layer and result_url != url:
+            self.log("INFO", f"[{self.account['uid']}] Đã lấy link bài đăng ({capture_layer}): {result_url}")
+        else:
+            self.log("WARNING", f"[{self.account['uid']}] Chưa trích xuất được permalink bài đăng, lưu tạm link nhóm: {url}")
+
         return {
             "status": "SUCCESS",
             "message": "Đăng bài thành công",
@@ -1219,6 +1286,149 @@ class FacebookGroupPoster:
             "result_url": result_url,
             "share_link_copied": bool(copied_link),
         }
+
+    def _install_post_submit_hook(self) -> None:
+        """Install an idempotent XHR/fetch hook to capture Facebook's post-creation GraphQL permalink."""
+        try:
+            self.driver.execute_script(
+                """
+                const cap = window.__fbPostSubmitCapture = {
+                  active: true,
+                  urls: [],
+                  postIds: [],
+                  pendingApproval: false,
+                };
+                const COMPOSER_REQ_RE = /Composer|StoryCreate|GroupPost|story_create|composer_story_create/i;
+                const COMPOSER_RES_RE = /story_create|composer_story_create|group_composer|pending_post_status|is_pending_post/i;
+                const URL_RE = /(?:https?:\\/\\/(?:www\\.|m\\.|web\\.)?facebook\\.com)?\\/groups\\/[^/"'?\\s\\\\]+\\/(?:posts|permalink)\\/(?:\\d+|pfbid[0-9a-zA-Z]+)/gi;
+                const PERMALINK_FIELD_RE = /"(?:permalink_url|url)"\\s*:\\s*"([^"]+)"/gi;
+                const POST_ID_RE = /"(?:post_id|legacy_story_hideable_id)"\\s*:\\s*"?(\\d{8,})"?/g;
+
+                const bodyLooksComposer = (body) => {
+                  try {
+                    if (!body) return false;
+                    if (typeof body === 'string') return COMPOSER_REQ_RE.test(body);
+                    if (typeof URLSearchParams !== 'undefined' && body instanceof URLSearchParams) {
+                      return COMPOSER_REQ_RE.test(body.get('fb_api_req_friendly_name') || body.toString());
+                    }
+                    if (typeof FormData !== 'undefined' && body instanceof FormData) {
+                      return COMPOSER_REQ_RE.test(String(body.get('fb_api_req_friendly_name') || ''));
+                    }
+                  } catch (e) {}
+                  return false;
+                };
+
+                const collectMatches = (rawText, reqLooksComposer) => {
+                  const state = window.__fbPostSubmitCapture;
+                  if (!state || !state.active || !rawText) return;
+                  const text = String(rawText);
+                  if (!reqLooksComposer && !COMPOSER_RES_RE.test(text)) return;
+                  if (/"is_pending_post"\\s*:\\s*true/i.test(text) || /"pending_post_status"\\s*:\\s*"PENDING"/i.test(text)) {
+                    state.pendingApproval = true;
+                  }
+                  const unescaped = text.replace(/\\\\\\//g, '/');
+                  let match;
+                  URL_RE.lastIndex = 0;
+                  while ((match = URL_RE.exec(unescaped)) !== null) {
+                    const candidate = match[0].startsWith('http') ? match[0] : ('https://www.facebook.com' + match[0]);
+                    if (!state.urls.includes(candidate)) state.urls.push(candidate);
+                  }
+                  PERMALINK_FIELD_RE.lastIndex = 0;
+                  while ((match = PERMALINK_FIELD_RE.exec(unescaped)) !== null) {
+                    const candidate = match[1];
+                    if (/\\/(?:posts|permalink)\\/|story_fbid=/i.test(candidate) && !state.urls.includes(candidate)) {
+                      state.urls.push(candidate);
+                    }
+                  }
+                  POST_ID_RE.lastIndex = 0;
+                  while ((match = POST_ID_RE.exec(unescaped)) !== null) {
+                    if (!state.postIds.includes(match[1])) state.postIds.push(match[1]);
+                  }
+                };
+
+                if (!window.__fbPostSubmitHooked) {
+                  window.__fbPostSubmitHooked = true;
+                  const origOpen = XMLHttpRequest.prototype.open;
+                  const origSend = XMLHttpRequest.prototype.send;
+                  XMLHttpRequest.prototype.open = function(method, url) {
+                    this.__fbReqUrl = String(url || '');
+                    return origOpen.apply(this, arguments);
+                  };
+                  XMLHttpRequest.prototype.send = function(body) {
+                    const reqUrl = String(this.__fbReqUrl || '');
+                    if (reqUrl.includes('/api/graphql')) {
+                      const reqLooksComposer = bodyLooksComposer(body);
+                      this.addEventListener('load', function() {
+                        try {
+                          if (!this.responseType || this.responseType === 'text') {
+                            collectMatches(this.responseText, reqLooksComposer);
+                          }
+                        } catch (e) {}
+                      });
+                    }
+                    return origSend.apply(this, arguments);
+                  };
+
+                  if (typeof window.fetch === 'function') {
+                    const origFetch = window.fetch.bind(window);
+                    window.fetch = function(input, init) {
+                      const reqUrl = typeof input === 'string' ? input : String((input && input.url) || '');
+                      const isGraphql = reqUrl.includes('/api/graphql');
+                      const reqLooksComposer = isGraphql && bodyLooksComposer(init && init.body);
+                      const promise = origFetch(input, init);
+                      if (isGraphql) {
+                        promise.then((response) => {
+                          try {
+                            if (response && typeof response.clone === 'function') {
+                              response.clone().text().then((txt) => collectMatches(txt, reqLooksComposer)).catch(() => {});
+                            }
+                          } catch (e) {}
+                        }).catch(() => {});
+                      }
+                      return promise;
+                    };
+                  }
+                }
+                """
+            )
+        except Exception:
+            pass
+
+    def _extract_hooked_post_permalink(self, group_url: str, existing_post_ids: set[str]) -> str | None:
+        """Read captured post-creation GraphQL URL/ID and normalize it for the target group."""
+        try:
+            capture = self.driver.execute_script("return window.__fbPostSubmitCapture || null;")
+        except Exception:
+            return None
+        if not isinstance(capture, dict):
+            return None
+
+        group_slug_match = re.search(r"/groups/([^/?#]+)", str(group_url or ""), flags=re.IGNORECASE)
+        target_slug = group_slug_match.group(1).casefold() if group_slug_match else ""
+        fallback_match = None
+
+        for raw_url in capture.get("urls") or []:
+            canonical = _canonicalize_group_post_url(str(raw_url or ""), group_url)
+            if not canonical:
+                continue
+            post_id = _extract_post_id_from_url(canonical)
+            if post_id and post_id in existing_post_ids:
+                continue
+            if target_slug and f"/groups/{target_slug}/" in canonical.casefold():
+                return canonical
+            if fallback_match is None:
+                fallback_match = canonical
+
+        if fallback_match:
+            return fallback_match
+
+        group_base = _canonical_group_base(group_url)
+        if group_base:
+            for raw_id in capture.get("postIds") or []:
+                pid = str(raw_id or "").strip()
+                if pid and pid not in existing_post_ids:
+                    return f"{group_base}/posts/{pid}/"
+        return None
 
     def _collect_feed_post_ids(self) -> set[str]:
         """Collect existing feed post IDs before opening the post composer."""
@@ -1228,7 +1438,7 @@ class FacebookGroupPoster:
         try:
             articles = self.driver.find_elements(
                 By.XPATH,
-                "//div[@role='feed']//div[@role='article'] | //div[@role='article']",
+                "//div[@role='feed']//div[@role='article'] | //div[@role='feed']//div[@aria-posinset] | //div[@role='article']",
             )
             for article in articles:
                 for link in article.find_elements(By.XPATH, ".//a[@href]"):
@@ -1240,8 +1450,18 @@ class FacebookGroupPoster:
         return ids
 
     def _extract_article_permalink(self, article, group_url: str, existing_post_ids: set[str]) -> str | None:
-        """Extract a new canonical permalink strictly from links inside the verified article."""
+        """Extract a new canonical permalink strictly from links or markup inside the verified article."""
+        from selenium.webdriver.common.action_chains import ActionChains
         from selenium.webdriver.common.by import By
+
+        def normalize_candidate(href: str) -> str | None:
+            canonical = _canonicalize_group_post_url(href or "", group_url)
+            if not canonical:
+                return None
+            post_id = _extract_post_id_from_url(canonical)
+            if post_id and post_id in existing_post_ids:
+                return None
+            return canonical
 
         def scan_links() -> str | None:
             try:
@@ -1253,13 +1473,30 @@ class FacebookGroupPoster:
                     href = link.get_attribute("href")
                 except Exception:
                     continue
-                canonical = _canonicalize_group_post_url(href or "", group_url)
-                if not canonical:
-                    continue
-                post_id = _extract_post_id_from_url(canonical)
-                if post_id and post_id in existing_post_ids:
-                    continue
-                return canonical
+                canonical = normalize_candidate(href or "")
+                if canonical:
+                    return canonical
+            return None
+
+        def scan_article_markup() -> str | None:
+            try:
+                html = self.driver.execute_script(
+                    "return arguments[0] && arguments[0].innerHTML ? arguments[0].innerHTML : '';",
+                    article,
+                )
+            except Exception:
+                return None
+            if not isinstance(html, str) or not html:
+                return None
+            unescaped = html.replace("\\/", "/")
+            for match in re.finditer(
+                rf"(?:https?://(?:(?:www|m|web)\.)?facebook\.com)?/groups/[^/\"'?\s]+/(?:posts|permalink)/{_FB_POST_TOKEN_RE}",
+                unescaped,
+                flags=re.IGNORECASE,
+            ):
+                canonical = normalize_candidate(match.group(0))
+                if canonical:
+                    return canonical
             return None
 
         found = scan_links()
@@ -1272,27 +1509,39 @@ class FacebookGroupPoster:
             for anchor in anchors:
                 href = str(anchor.get_attribute("href") or "")
                 aria_label = str(anchor.get_attribute("aria-label") or "")
+                text_norm = _normalize_post_match_text(getattr(anchor, "text", "") or "")
                 if "/user/" in href or "profile.php" in href:
                     continue
-                if href.endswith("#") or aria_label:
+                is_time_text = any(
+                    tok in text_norm
+                    for tok in ("vua xong", "just now", "giay", "phut", "gio", "1m", "2m", "now")
+                )
+                if href.endswith("#") or aria_label or is_time_text:
                     timestamp_anchors.append(anchor)
             if timestamp_anchors:
+                for anchor in timestamp_anchors[:2]:
+                    try:
+                        ActionChains(self.driver).move_to_element(anchor).perform()
+                    except Exception:
+                        break
                 self.driver.execute_script(
                     """
                     for (const el of arguments[0]) {
+                      el.dispatchEvent(new PointerEvent('pointerover', { bubbles: true }));
+                      el.dispatchEvent(new PointerEvent('pointerenter', { bubbles: false }));
                       el.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
                       el.dispatchEvent(new FocusEvent('focus', { bubbles: true }));
                     }
                     """,
                     timestamp_anchors[:4],
                 )
-                if self.cancel.wait(0.2):
+                if self.cancel.wait(0.35):
                     self._raise_if_cancelled()
         except InterruptedError:
             raise
         except Exception:
             pass
-        return scan_links()
+        return scan_links() or scan_article_markup()
 
     def _extract_post_share_link(
         self,
@@ -1306,9 +1555,9 @@ class FacebookGroupPoster:
         from selenium.webdriver.common.by import By
 
         driver = self.driver
-        content_marker = _normalize_post_match_text(content)[:48]
+        content_marker = _normalize_post_match_text(content)[:48].strip()
         excluded_ids = set(existing_post_ids or ())
-        article_xpath = "//div[@role='feed']//div[@role='article'] | //div[@role='article']"
+        article_xpath = "//div[@role='feed']//div[@role='article'] | //div[@role='feed']//div[@aria-posinset] | //div[@role='article']"
 
         def find_post_article():
             if not content_marker:
@@ -1359,6 +1608,14 @@ class FacebookGroupPoster:
             driver.execute_script(
                 """
                 window.__fbCopiedPostLink = null;
+                if (typeof Clipboard !== 'undefined' && Clipboard.prototype && Clipboard.prototype.writeText && !window.__fbPostProtoCopyHooked) {
+                  const protoWriteText = Clipboard.prototype.writeText;
+                  Clipboard.prototype.writeText = async function(text) {
+                    window.__fbCopiedPostLink = String(text || '');
+                    try { return await protoWriteText.call(this, text); } catch (e) { return; }
+                  };
+                  window.__fbPostProtoCopyHooked = true;
+                }
                 if (navigator.clipboard && navigator.clipboard.writeText && !window.__fbPostCopyHooked) {
                   const originalWriteText = navigator.clipboard.writeText.bind(navigator.clipboard);
                   navigator.clipboard.writeText = async function(text) {
@@ -1387,7 +1644,8 @@ class FacebookGroupPoster:
 
             copy_labels = ("Sao ch\u00e9p li\u00ean k\u1ebft", "Copy link")
             copy_label_predicate = " or ".join(
-                f"normalize-space(.)='{label}'" for label in copy_labels
+                f"normalize-space(.)='{label}' or contains(@aria-label,'{label}')"
+                for label in copy_labels
             )
             copy_action_xpath = (
                 ".//*[@role='button' or @role='menuitem' or self::button or self::a]"
@@ -1450,6 +1708,112 @@ class FacebookGroupPoster:
         except Exception as exc:
             self.log("WARNING", f"[{self.account['uid']}] Không lấy được link đã sao chép của bài đăng: {exc}")
         return None
+
+    def _find_permalink_after_chronological_reload(
+        self,
+        group_url: str,
+        content: str,
+        existing_post_ids: set[str],
+        *,
+        page_text: str = "",
+    ) -> str | None:
+        """Fallback: reload group sorted chronologically and extract permalink from the published card."""
+        from selenium.webdriver.common.by import By
+
+        pending_markers = ("chờ quản trị viên", "pending approval", "waiting for admin", "chờ phê duyệt")
+        lowered_page = str(page_text or "").lower()
+        try:
+            capture = self.driver.execute_script("return window.__fbPostSubmitCapture || null;")
+        except Exception:
+            capture = None
+        if any(marker in lowered_page for marker in pending_markers) or (
+            isinstance(capture, dict) and capture.get("pendingApproval")
+        ):
+            return None
+
+        driver = self.driver
+        content_marker = _normalize_post_match_text(content)[:48].strip()
+        uid = str(self.account.get("uid") or "").strip()
+        profile_name = _normalize_post_match_text(self.account.get("profile_name") or "")
+        separator = "&" if "?" in group_url else "?"
+        chrono_url = f"{group_url}{separator}sorting_setting=CHRONOLOGICAL"
+
+        try:
+            driver.get(chrono_url)
+            self._wait_until(
+                lambda: driver.execute_script("return document.readyState") == "complete",
+                15,
+                "Tải lại nhóm theo bài mới nhất quá lâu",
+            )
+        except InterruptedError:
+            raise
+        except Exception:
+            return None
+
+        story_xpath = (
+            "//div[@role='feed']//div[@role='article'] | "
+            "//div[@role='feed']//div[@aria-posinset] | "
+            "//div[@role='article']"
+        )
+
+        def is_own_author(article) -> bool:
+            try:
+                for anchor in article.find_elements(By.XPATH, ".//a[@href]"):
+                    href = str(anchor.get_attribute("href") or "")
+                    if uid and (
+                        f"/user/{uid}/" in href
+                        or href.rstrip("/").endswith(f"/user/{uid}")
+                        or f"profile.php?id={uid}" in href
+                    ):
+                        return True
+                    if profile_name and ("/user/" in href or "profile.php" in href):
+                        if profile_name in _normalize_post_match_text(anchor.text or ""):
+                            return True
+            except Exception:
+                pass
+            return False
+
+        def scan_chrono_feed() -> str | None:
+            try:
+                articles = driver.find_elements(By.XPATH, story_xpath)
+                for article in articles[:8]:
+                    if not self._is_displayed(article):
+                        continue
+                    try:
+                        aria = str(article.get_attribute("aria-label") or "").lower()
+                    except Exception:
+                        aria = ""
+                    if "bình luận" in aria or "comment" in aria:
+                        continue
+                    article_ids = {
+                        pid
+                        for link in article.find_elements(By.XPATH, ".//a[@href]")
+                        if (pid := _extract_post_id_from_url(link.get_attribute("href") or ""))
+                    }
+                    if article_ids & existing_post_ids:
+                        continue
+                    normalized_text = _normalize_post_match_text(article.text or "")
+                    if content_marker:
+                        if content_marker not in normalized_text:
+                            continue
+                    else:
+                        has_new_id = bool(article_ids - existing_post_ids)
+                        is_recent = any(tok in normalized_text for tok in ("vua xong", "just now", "1 phut", "1m"))
+                        if not (is_own_author(article) and (has_new_id or is_recent)):
+                            continue
+                    permalink = self._extract_article_permalink(article, group_url, existing_post_ids)
+                    if permalink:
+                        return permalink
+            except Exception:
+                return None
+            return None
+
+        try:
+            return self._wait_until(scan_chrono_feed, 8, "Chưa thấy bài mới trên trang sắp xếp theo thời gian")
+        except InterruptedError:
+            raise
+        except RuntimeError:
+            return None
 
 
     def comment(
