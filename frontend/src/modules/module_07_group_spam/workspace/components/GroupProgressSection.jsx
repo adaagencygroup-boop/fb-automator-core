@@ -57,7 +57,7 @@ return (
   <SectionCard
     number={stepNumber}
     title="Nhật ký hoạt động"
-    description={logs.length ? `${logs.length} dòng nhật ký` : "Theo dõi tiến trình thực thi chiến dịch."}
+    description={logs.length ? `${logs.length} dòng nhật ký` : "Theo dõi chi tiết từng bước hệ thống đang thực hiện."}
     contentClassName="p-0"
     aside={(
       <div className="flex items-center gap-2">

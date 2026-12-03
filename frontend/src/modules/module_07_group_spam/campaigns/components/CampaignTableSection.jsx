@@ -86,7 +86,7 @@ export default function CampaignTableSection({
             <TableHead className="w-[88px]">Mã</TableHead>
             <TableHead className="min-w-[200px]">Tên chiến dịch</TableHead>
             <TableHead>Loại</TableHead>
-            <TableHead>Số Tài khoản</TableHead>
+            <TableHead>Số tài khoản</TableHead>
             <TableHead>Lần chạy</TableHead>
             <TableHead>Ngày chạy</TableHead>
             <TableHead>Trạng thái</TableHead>

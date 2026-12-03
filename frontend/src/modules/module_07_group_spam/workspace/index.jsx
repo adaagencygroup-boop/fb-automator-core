@@ -639,7 +639,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
       throw new Error("Thời gian nghỉ phải là số nguyên từ 0 đến 1440 phút");
     }
     if (!Number.isInteger(values.max_posts) || values.max_posts < 1 || values.max_posts > 1000) {
-      throw new Error("Max bài phải là số nguyên từ 1 đến 1000");
+      throw new Error("Số bài viết tối đa phải là số nguyên từ 1 đến 1.000");
     }
     return values;
   };
@@ -686,21 +686,21 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
       ? 1
       : Math.max(1, Math.min(isComment ? 10 : 20, Number(isComment ? aiCount : requestedCount) || 1));
     if (!prompt.trim()) {
-      setSettingsFeedback({ source: "ai", type: "error", message: "Hãy nhập nội dung gốc / mô tả trước khi tạo nội dung AI" });
-      toast.warning("Hãy nhập nội dung gốc trước khi tạo nội dung AI!", "THIẾU NỘI DUNG");
+      setSettingsFeedback({ source: "ai", type: "error", message: "Hãy nhập nội dung gốc hoặc mô tả trước khi tạo nội dung tự động" });
+      toast.warning("Hãy nhập nội dung gốc trước khi tạo nội dung tự động!", "THIẾU NỘI DUNG");
       return;
     }
     if (prompt.length > 2000) {
-      toast.warning("AI chỉ nhận tối đa 2.000 ký tự nội dung gốc.", "NỘI DUNG QUÁ DÀI");
+      toast.warning("Hệ thống tạo nội dung tự động chỉ nhận tối đa 2.000 ký tự nội dung gốc.", "NỘI DUNG QUÁ DÀI");
       return;
     }
     if (!hasApiKey) {
       setSettingsFeedback({
         source: "ai",
         type: "error",
-        message: "Chưa cấu hình API Key cho model đã chọn. Bạn vẫn có thể dùng nội dung gốc trực tiếp mà không cần AI.",
+        message: "Chưa cấu hình kết nối trí tuệ nhân tạo cho mô hình đã chọn. Bạn vẫn có thể dùng nội dung gốc trực tiếp mà không cần tạo tự động.",
       });
-      toast.error("Chưa cấu hình API Key. Bạn vẫn có thể dùng nội dung gốc trực tiếp!", "CHƯA CÓ API KEY");
+      toast.error("Chưa cấu hình kết nối trí tuệ nhân tạo. Bạn vẫn có thể dùng nội dung gốc trực tiếp!", "CHƯA CÓ KẾT NỐI");
       return;
     }
     const controller = isComment ? null : new AbortController();
@@ -722,15 +722,15 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
       setHasGeneratedContent(true);
       toast.success(
         isDup
-          ? `Đã tạo thành công 1 ${contentLabel} bằng AI!`
-          : `Đã tạo thành công ${generatedPosts.length} ${contentLabel} bằng AI!`,
+          ? `Đã tạo thành công 1 ${contentLabel} tự động!`
+          : `Đã tạo thành công ${generatedPosts.length} ${contentLabel} tự động!`,
         "TẠO NỘI DUNG THÀNH CÔNG"
       );
       setSettingsFeedback({ source: "ai", type: "success", message: `Đã tạo ${generatedPosts.length} ${contentLabel} bằng ${modelDisplayName}` });
     } catch (error) {
       if (controller?.signal.aborted) return;
-      toast.error(error.message || "Không thể tạo nội dung AI", "LỖI TẠO NỘI DUNG");
-      setSettingsFeedback({ source: "ai", type: "error", message: error.message || "Không thể tạo nội dung AI" });
+      toast.error(error.message || "Không thể tạo nội dung tự động", "LỖI TẠO NỘI DUNG");
+      setSettingsFeedback({ source: "ai", type: "error", message: error.message || "Không thể tạo nội dung tự động" });
     } finally {
       if (!controller || postAiControllerRef.current === controller) {
         postAiControllerRef.current = null;
@@ -813,7 +813,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
       !Number.isInteger(Number(postPhaseMax)) || Number(postPhaseMax) < Number(postPhaseMin) || Number(postPhaseMax) > 3600 ||
       !Number.isInteger(Number(postFailureLimit)) || Number(postFailureLimit) < 1 || Number(postFailureLimit) > 20
     )) {
-      toast.warning("Bước 10: kiểm tra lại khoảng lệch pha và số lỗi chặn liên tiếp.", "CẤU HÌNH CHƯA HỢP LỆ");
+      toast.warning("Bước 10: vui lòng kiểm tra lại thời gian giãn cách giữa các tài khoản và số lỗi bị chặn liên tiếp.", "CẤU HÌNH CHƯA HỢP LỆ");
       document.getElementById("step-10-post-safety")?.scrollIntoView({ behavior: "smooth", block: "start" });
       return;
     }
@@ -838,8 +838,8 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
 
     if (!isComment && selectedAccounts.length > activeGroups.length) {
       toast.error(
-        `Chưa đủ số lượng nhóm. Bạn đã chọn ${selectedAccounts.length} tài khoản nhưng chỉ có ${activeGroups.length} nhóm. Vui lòng chọn thêm nhóm hoặc giảm số tài khoản để số tài khoản không lớn hơn số nhóm.`,
-        "QUY TẮC PHÂN BỔ (A ≤ G)"
+        `Chưa đủ số lượng nhóm. Bạn đã chọn ${selectedAccounts.length} tài khoản nhưng chỉ có ${activeGroups.length} nhóm. Vui lòng chọn thêm nhóm hoặc giảm số tài khoản để số tài khoản không nhiều hơn số nhóm.`,
+        "CHƯA ĐỦ SỐ LƯỢNG NHÓM"
       );
       const el = document.getElementById("step-4-group-source");
       if (el) el.scrollIntoView({ behavior: "smooth" });
@@ -850,8 +850,8 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
     if (totalMediaCount > 0) {
       if (Number(maxMedia) > totalMediaCount) {
         toast.error(
-          `Số lượng media tối đa mỗi bài (${maxMedia}) không được lớn hơn tổng số tệp media đã chọn (${totalMediaCount}). Vui lòng điều chỉnh lại ở Bước 5!`,
-          "LỖI CẤU HÌNH MEDIA"
+          `Số lượng ảnh hoặc video tối đa mỗi bài (${maxMedia}) không được lớn hơn tổng số tệp đã chọn (${totalMediaCount}). Vui lòng điều chỉnh lại ở Bước 5!`,
+          "LỖI CẤU HÌNH TỆP ĐÍNH KÈM"
         );
         const el = document.getElementById("step-5-media");
         if (el) el.scrollIntoView({ behavior: "smooth" });
@@ -859,8 +859,8 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
       }
       if (Number(minMedia) > Number(maxMedia)) {
         toast.error(
-          `Số lượng media tối thiểu (${minMedia}) không được lớn hơn số lượng tối đa (${maxMedia}) tại Bước 5.`,
-          "LỖI CẤU HÌNH MEDIA"
+          `Số lượng ảnh hoặc video tối thiểu (${minMedia}) không được lớn hơn số lượng tối đa (${maxMedia}) tại Bước 5.`,
+          "LỖI CẤU HÌNH TỆP ĐÍNH KÈM"
         );
         const el = document.getElementById("step-5-media");
         if (el) el.scrollIntoView({ behavior: "smooth" });
@@ -878,7 +878,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
       }],
     });
     try {
-      appendCampaignLog("INFO", "Đang kiểm tra và lưu cấu hình Module 7...");
+      appendCampaignLog("INFO", "Đang kiểm tra và lưu cấu hình chiến dịch...");
       const saved = hasApiKey ? await handleSaveSettings(false, false) : true;
       if (!saved) throw new Error("Cấu hình chưa hợp lệ");
       appendCampaignLog("SUCCESS", `Đã chuẩn bị ${selectedAccounts.length} tài khoản và nguồn nhóm.`);
@@ -887,8 +887,8 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
       if (!campaignId) setCampaignId(effectiveCampaignId);
 
       if (mediaFiles.length > 0) {
-        appendCampaignLog("INFO", `Đang chuẩn bị ${mediaFiles.length} tệp media cho runner...`);
-        setSettingsFeedback({ type: "info", message: `Đang chuẩn bị ${mediaFiles.length} tệp media...` });
+        appendCampaignLog("INFO", `Đang chuẩn bị ${mediaFiles.length} tệp ảnh hoặc video cho tiến trình chạy...`);
+        setSettingsFeedback({ type: "info", message: `Đang chuẩn bị ${mediaFiles.length} tệp ảnh hoặc video...` });
         const formData = new FormData();
         mediaFiles.forEach((file) => {
           formData.append("files", file);
@@ -896,7 +896,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
         const uploadRes = await uploadGroupMedia(formData, effectiveCampaignId);
         if (uploadRes?.files?.length) {
           savedMediaPaths = uploadRes.files.map((f) => f.path || f.relative_path || f.saved_name);
-          appendCampaignLog("SUCCESS", `Đã chuẩn bị thành công ${savedMediaPaths.length} tệp media.`);
+          appendCampaignLog("SUCCESS", `Đã chuẩn bị thành công ${savedMediaPaths.length} tệp ảnh hoặc video.`);
         }
       }
 
@@ -910,7 +910,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
         ? (isMultiplePostContent ? splitPostContent(prompt) : hasGeneratedContent ? posts.map((post) => post?.trim()).filter(Boolean) : [prompt.trim()])
         : validPosts.length > 0 ? validPosts : [contentPool[0] || prompt.trim()];
 
-      appendCampaignLog("INFO", `Đang gửi chiến dịch ${selectedAccounts.length} tài khoản × ${activeGroups.length} nhóm tới worker...`);
+      appendCampaignLog("INFO", `Đang gửi chiến dịch ${selectedAccounts.length} tài khoản trên ${activeGroups.length} nhóm tới hệ thống xử lý...`);
       const campaign = await runGroupCampaign({
         campaign_id: effectiveCampaignId,
         search_keyword: groupSource === "search" ? groupSearch.trim() || null : null,
@@ -999,11 +999,11 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
     return (
       <div className="space-y-3">
         <PageHeader
-          heading={isComment ? "Spam Group – Bình luận" : "Spam Group – Đăng bài"}
+          heading={isComment ? "Bình luận vào nhóm Facebook" : "Đăng bài vào nhóm Facebook"}
           desc={
             isComment
-              ? "Tự động bình luận vào bài viết đầu tiên của các nhóm Facebook theo từ khoá hoặc từ file link nhóm."
-              : "Tự động tìm kiếm và đăng bài vào các hội nhóm Facebook theo từ khoá hoặc từ file link nhóm."
+              ? "Tự động bình luận vào các bài viết trong nhóm Facebook theo từ khóa tìm kiếm, tệp danh sách hoặc đường dẫn có sẵn."
+              : "Tự động tìm kiếm nhóm và đăng bài viết lên các nhóm Facebook theo từ khóa, tệp danh sách hoặc đường dẫn có sẵn."
           }
         />
         {[1, 2, 3].map((item) => (
@@ -1035,11 +1035,11 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
     >
       {/* Header */}
       <PageHeader
-        heading={isComment ? "Spam Group – Bình luận" : "Spam Group – Đăng bài"}
+        heading={isComment ? "Bình luận vào nhóm Facebook" : "Đăng bài vào nhóm Facebook"}
         desc={
           isComment
-            ? "Tự động bình luận vào bài viết đầu tiên của các nhóm Facebook theo từ khoá hoặc từ file link nhóm."
-            : "Tự động tìm kiếm và đăng bài vào các hội nhóm Facebook theo từ khoá hoặc từ file link nhóm."
+            ? "Tự động bình luận vào các bài viết trong nhóm Facebook theo từ khóa tìm kiếm, tệp danh sách hoặc đường dẫn có sẵn."
+            : "Tự động tìm kiếm nhóm và đăng bài viết lên các nhóm Facebook theo từ khóa, tệp danh sách hoặc đường dẫn có sẵn."
         }
       />
 

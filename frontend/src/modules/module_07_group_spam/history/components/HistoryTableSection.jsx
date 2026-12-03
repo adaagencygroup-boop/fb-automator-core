@@ -59,7 +59,7 @@ export default function HistoryTableSection({
         <Table className="text-sm">
           <TableHeader>
             <TableRow className="hover:bg-transparent">
-              <TableHead className="w-14 text-center">STT</TableHead>
+              <TableHead className="w-20 text-center">Số thứ tự</TableHead>
               <TableHead className="w-[145px]">Thời gian</TableHead>
               <TableHead className="w-[100px]">Loại</TableHead>
               <TableHead className="min-w-[150px] max-w-[200px]">Chiến dịch</TableHead>
@@ -161,8 +161,8 @@ export default function HistoryTableSection({
                         className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-primary shadow-2xs transition-colors hover:bg-slate-50"
                         title={
                           item.has_permalink
-                            ? `Mở bài viết bằng Chrome profile của UID ${item.account_uid}`
-                            : `Chưa có liên kết bài viết riêng — mở nhóm bằng Chrome profile của UID ${item.account_uid}`
+                            ? `Mở bài viết bằng trình duyệt của tài khoản ${item.account_uid}`
+                            : `Chưa có đường dẫn bài viết riêng — mở trang nhóm bằng trình duyệt của tài khoản ${item.account_uid}`
                         }
                       >
                         {openingRecordId === item.id ? (

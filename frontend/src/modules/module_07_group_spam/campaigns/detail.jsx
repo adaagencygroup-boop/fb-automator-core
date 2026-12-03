@@ -50,7 +50,7 @@ function useCampaignDetailState(campaignId, enabled = true) {
   const handleCopyUid = (uid) => {
     if (!uid) return;
     navigator.clipboard.writeText(uid);
-    toast.success(`Đã sao chép UID ${uid} vào bộ nhớ tạm!`, "ĐÃ SAO CHÉP");
+    toast.success(`Đã sao chép mã tài khoản ${uid} vào bộ nhớ tạm!`, "ĐÃ SAO CHÉP");
   };
 
   const handleRerun = async (onComplete) => {
@@ -141,7 +141,7 @@ function CampaignDetailBody({
             </p>
           </div>
           <span className="inline-flex items-center rounded-full border border-emerald-100/80 bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-600">
-            {accountCount} nick đã chọn
+            {accountCount} tài khoản đã chọn
           </span>
         </div>
       )}
@@ -167,7 +167,7 @@ function CampaignDetailBody({
               >
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-bold text-slate-900">
-                    STT {item.stt || idx + 1}
+                    Số thứ tự {item.stt || idx + 1}
                   </span>
 
                   <Button
@@ -178,13 +178,13 @@ function CampaignDetailBody({
                     className="h-7 cursor-pointer gap-1.5 rounded-lg border-slate-200 bg-white px-2.5 text-[11px] font-medium text-slate-700 shadow-2xs hover:bg-slate-50 hover:text-blue-600"
                   >
                     <Copy className="size-3 text-slate-400" />
-                    Copy UID
+                    Sao chép mã tài khoản
                   </Button>
                 </div>
 
                 <div className="mt-2 space-y-1 text-xs text-slate-600">
                   <p>
-                    <span className="font-normal text-slate-500">Tài khoản (UID):</span>{" "}
+                    <span className="font-normal text-slate-500">Mã tài khoản:</span>{" "}
                     <span className="font-mono font-medium text-slate-800">{item.account_uid}</span>
                     {item.account_name ? ` (${item.account_name})` : ""}
                   </p>
@@ -210,7 +210,7 @@ function CampaignDetailBody({
                       <ExternalLink className="size-3.5" />
                     </a>
                   ) : (
-                    <span className="text-[11px] italic text-slate-400">Chưa có liên kết</span>
+                    <span className="text-[11px] italic text-slate-400">Chưa có đường dẫn</span>
                   )}
                 </div>
               </div>
@@ -220,7 +220,7 @@ function CampaignDetailBody({
       </div>
 
       <p className="text-xs font-normal text-slate-400">
-        Trong sản phẩm thật, mỗi UID phải hiển thị tất cả các nhóm và link bài viết được lưu của tài khoản đó. Link hợp lệ sẽ mở trong trình duyệt.
+        Danh sách hiển thị toàn bộ nhóm và đường dẫn bài viết đã thực hiện của từng tài khoản. Bấm vào đường dẫn hợp lệ để mở trong trình duyệt.
       </p>
 
       <div className="pt-1">
@@ -254,13 +254,13 @@ export function CampaignDetailDialog({ open, onOpenChange, campaignId }) {
               </DialogTitle>
               {campaign && (
                 <span className="rounded-lg border border-slate-200/80 bg-slate-50/80 px-2.5 py-0.5 text-xs font-medium text-slate-600">
-                  {campaign.action_type === "COMMENT" ? "Comment" : "Đăng bài"}
+                  {campaign.action_type === "COMMENT" ? "Bình luận" : "Đăng bài"}
                 </span>
               )}
             </div>
             {campaign && (
               <span className="inline-flex items-center rounded-full border border-emerald-100/80 bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-600">
-                {accountCount} nick đã chọn
+                {accountCount} tài khoản đã chọn
               </span>
             )}
           </div>
@@ -311,10 +311,10 @@ export default function CampaignDetailModule({ campaignId, onBack }) {
           </div>
           <div>
             <h1 className="font-heading text-xl font-bold tracking-tight text-slate-900 sm:text-2xl">
-              Quản lý chiến dịch
+              Quản lý chiến dịch nhóm Facebook
             </h1>
             <p className="mt-0.5 text-xs text-slate-500">
-              Tra cứu, xem chi tiết và chạy lại các chiến dịch đã thực hiện.
+              Tra cứu, xem chi tiết kết quả và chạy lại các chiến dịch đã thực hiện.
             </p>
           </div>
         </div>
@@ -331,7 +331,7 @@ export default function CampaignDetailModule({ campaignId, onBack }) {
 
           {campaign && (
             <span className="rounded-lg border border-slate-200/80 bg-slate-50/80 px-3.5 py-1 text-xs font-medium text-slate-600">
-              {campaign.action_type === "COMMENT" ? "Comment" : "Đăng bài"}
+              {campaign.action_type === "COMMENT" ? "Bình luận" : "Đăng bài"}
             </span>
           )}
         </div>

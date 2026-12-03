@@ -60,8 +60,8 @@ export default function GroupPostingSettingsSection({
   return (
     <SectionCard
       number={stepNumber}
-      title={`Cài đặt ${actionLabel}`}
-      description="Thiết lập khoảng nghỉ và thời điểm bắt đầu chiến dịch."
+      title={`Thời gian giãn cách và lịch ${actionLabel}`}
+      description={`Thiết lập thời gian nghỉ giữa các lượt ${actionLabel} và chọn thời điểm bắt đầu chiến dịch.`}
       aside={(
         <span className={`rounded-full border px-2.5 py-1 text-xs font-medium uppercase ${scheduleEnabled
           ? "border-blue-200 bg-blue-50 text-primary"
@@ -80,8 +80,8 @@ export default function GroupPostingSettingsSection({
                 <Clock3 size={16} />
               </span>
               <div className="min-w-0">
-                <p className="text-base font-semibold text-slate-700">Khoảng nghỉ giữa các lượt {actionLabel}</p>
-                <p className="text-xs text-slate-400">Thời gian chờ ngẫu nhiên trước lượt {actionLabel} tiếp theo</p>
+                <p className="text-base font-semibold text-slate-700">Thời gian nghỉ giữa các lượt {actionLabel}</p>
+                <p className="text-xs text-slate-400">Hệ thống sẽ chờ ngẫu nhiên trong khoảng này trước khi chuyển sang nhóm tiếp theo</p>
               </div>
             </div>
             <div className="w-[100px] shrink-0">
@@ -189,20 +189,20 @@ export default function GroupPostingSettingsSection({
       </div>
       {contentType === "post" && (
         <p className="mt-3 rounded-lg border border-blue-100 bg-blue-50/50 p-4 text-sm text-slate-700" role="status">
-          <span className="font-semibold">Nhóm mỗi tài khoản: </span>
+          <span className="font-semibold">Số nhóm dự kiến cho mỗi tài khoản: </span>
           {selectedAccountCount && activeGroupsCount
-            ? `${Math.floor(activeGroupsCount / selectedAccountCount)}${activeGroupsCount % selectedAccountCount ? `–${Math.ceil(activeGroupsCount / selectedAccountCount)}` : ""} nhóm (tự tính từ ${activeGroupsCount} nhóm / ${selectedAccountCount} tài khoản).`
-            : "Chọn tài khoản và nhóm để xem số nhóm được chia tự động."}
+            ? `${Math.floor(activeGroupsCount / selectedAccountCount)}${activeGroupsCount % selectedAccountCount ? ` đến ${Math.ceil(activeGroupsCount / selectedAccountCount)}` : ""} nhóm (tự tính từ ${activeGroupsCount} nhóm chia cho ${selectedAccountCount} tài khoản).`
+            : "Hãy chọn tài khoản và nhóm để xem số nhóm được phân bổ tự động."}
           {selectedAccountCount && activeGroupsCount
             ? selectedAccountCount > 1 && scheduleEnabled && scheduleTimes.length > 1
-              ? " Các tài khoản đổi lô nhóm theo vòng ở khung giờ tiếp theo."
-              : " Mỗi tài khoản chạy lô nhóm ban đầu trong khung giờ này."
+              ? " Các tài khoản sẽ luân phiên đổi lô nhóm ở những khung giờ tiếp theo."
+              : " Mỗi tài khoản sẽ thực hiện phần nhóm của mình trong khung giờ này."
             : ""}
         </p>
       )}
       {contentType === "comment" && showCommentLimit && (
         <label className="mt-3 block rounded-lg border border-slate-200 bg-slate-50/50 p-4 text-sm font-semibold text-slate-700">
-          Số bài bình luận mỗi nhóm (1–20)
+          Số bài viết bình luận ở mỗi nhóm (từ 1 đến 20)
           <Input
             type="number"
             min="1"
@@ -213,7 +213,7 @@ export default function GroupPostingSettingsSection({
             disabled={isLocked}
             className="mt-2 h-9 w-28 bg-white text-center"
           />
-          <span className="mt-2 block text-xs font-normal text-slate-500">Mỗi lượt chọn các bài khác nhau trong nhóm; bài đã bình luận ở khung giờ trước sẽ được bỏ qua.</span>
+          <span className="mt-2 block text-xs font-normal text-slate-500">Mỗi lượt sẽ chọn những bài viết khác nhau trong nhóm; bài viết đã bình luận ở khung giờ trước sẽ được bỏ qua.</span>
         </label>
       )}
 

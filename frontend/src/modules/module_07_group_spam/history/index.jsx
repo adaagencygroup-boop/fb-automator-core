@@ -104,10 +104,10 @@ export default function GroupHistoryModule() {
 
   const handleExportCSV = () => {
     if (!records.length) {
-      toast.warning("Không có dữ liệu lịch sử để xuất file!", "THÔNG BÁO");
+      toast.warning("Không có dữ liệu lịch sử để xuất tệp!", "THÔNG BÁO");
       return;
     }
-    const headers = ["STT,Thời gian,Loại,Chiến dịch,UID người dùng,UID nhóm,Nhóm,Nội dung,Trạng thái,Kết quả,Link liên quan"];
+    const headers = ["Số thứ tự,Thời gian,Loại,Chiến dịch,Mã tài khoản,Mã nhóm,Nhóm,Nội dung,Trạng thái,Kết quả,Đường dẫn liên quan"];
     const rows = records.map((item) =>
       `"${item.stt}","${item.time}","${item.action_type === "POST" ? "Đăng bài" : "Bình luận"}","${(item.campaign_name || "").replace(/"/g, '""')}","${item.account_uid}","${item.group_uid || ""}","${(item.group_name || "").replace(/"/g, '""')}","${(item.content || "").replace(/"/g, '""')}","${taskStatusLabel(item.status)}","${(item.result || "").replace(/"/g, '""')}","${item.result_url || ""}"`
     );
@@ -116,10 +116,10 @@ export default function GroupHistoryModule() {
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
-    link.download = `lich_su_spam_group_${Date.now()}.csv`;
+    link.download = `lich_su_nhom_facebook_${Date.now()}.csv`;
     link.click();
     URL.revokeObjectURL(url);
-    toast.success("Đã xuất file CSV lịch sử thành công!", "XUẤT DỮ LIỆU");
+    toast.success("Đã xuất tệp dữ liệu lịch sử thành công!", "XUẤT DỮ LIỆU");
   };
 
   const handleOpenResult = async (item) => {
@@ -127,9 +127,9 @@ export default function GroupHistoryModule() {
     setOpeningRecordId(item.id);
     try {
       const response = await openGroupHistoryRecord(item.id);
-      toast.success(response?.message || `Đang mở bài bằng tài khoản ${item.account_uid}`, "ĐANG MỞ CHROME PROFILE");
+      toast.success(response?.message || `Đang mở bài bằng tài khoản ${item.account_uid}`, "ĐANG MỞ TRÌNH DUYỆT");
     } catch (error) {
-      toast.error(error.message || "Không thể mở bài bằng Chrome profile của tài khoản", "LỖI MỞ BÀI");
+      toast.error(error.message || "Không thể mở bài viết bằng trình duyệt của tài khoản", "LỖI MỞ BÀI");
     } finally {
       setOpeningRecordId(null);
     }
@@ -138,10 +138,10 @@ export default function GroupHistoryModule() {
   return (
     <div className="space-y-3">
       <PageHeader
-        heading="Lịch sử hoạt động Spam Group"
-        desc="Tra cứu lịch sử đăng bài và bình luận trong các nhóm Facebook, theo dõi kết quả xác minh và liên kết bài viết liên quan."
+        heading="Lịch sử đăng bài và bình luận nhóm"
+        desc="Tra cứu lịch sử đăng bài và bình luận trong các nhóm Facebook, theo dõi kết quả thực hiện và mở lại bài viết đã đăng."
         button={{
-          label: "Xuất file CSV",
+          label: "Xuất dữ liệu",
           icon: <Download className="mr-1.5 size-3.5" />,
           variant: "outline",
           disabled: !records.length,

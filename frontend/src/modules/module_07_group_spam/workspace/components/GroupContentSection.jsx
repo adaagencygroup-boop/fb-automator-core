@@ -264,7 +264,7 @@ export default function GroupContentSection({
     try {
       parsedUrl = new URL(linkUrl.trim());
     } catch {
-      setLinkError("Nhập địa chỉ URL hợp lệ.");
+      setLinkError("Vui lòng nhập đường dẫn hợp lệ.");
       return;
     }
     if (!["http:", "https:"].includes(parsedUrl.protocol)) {
@@ -361,13 +361,13 @@ export default function GroupContentSection({
       {multiple && <p id="group-post-separator-hint" className="text-xs text-slate-500">Đặt ít nhất 3 dấu gạch ngang trên một dòng riêng để ngăn cách các bài viết (ví dụ: <code>{POST_SEPARATOR}</code>).</p>}
       {!multiple && <div className="flex flex-wrap items-end gap-3 rounded-lg border border-purple-100 bg-purple-50/40 p-3">
         <label className="space-y-1 text-xs font-semibold text-slate-600">
-          <span className="block">Số bài AI tạo (1–20)</span>
+          <span className="block">Số bài viết cần tạo tự động (từ 1 đến 20)</span>
           <Input type="number" min={1} max={20} step={1} value={postAiCount} disabled={isLocked || isGenerating} onChange={(event) => setPostAiCount(event.target.value)} onBlur={() => setPostAiCount(String(Math.max(1, Math.min(20, Math.trunc(Number(postAiCount) || 1)))))} className="h-9 w-24 bg-white text-center" />
         </label>
         <Button type="button" variant="outline" disabled={isLocked || isGenerating || !prompt.trim() || prompt.length > 2000} onClick={() => onGeneratePosts(Math.trunc(Number(postAiCount)) || 1)} className="border-purple-200 bg-white text-purple-700 hover:bg-purple-100 hover:text-purple-800">
-          <Sparkles className="mr-2" size={16} />{isGenerating ? "Đang tạo nội dung AI..." : "Tạo nội dung AI (Hỗ trợ)"}
+          <Sparkles className="mr-2" size={16} />{isGenerating ? "Đang tạo nội dung tự động..." : "Tạo nội dung bằng trí tuệ nhân tạo (Hỗ trợ)"}
         </Button>
-        <p className="w-full text-xs text-slate-500">AI dùng nội dung gốc phía trên làm gợi ý, tối đa 2.000 ký tự. Bạn có thể chỉnh từng kết quả trước khi đăng.</p>
+        <p className="w-full text-xs text-slate-500">Trí tuệ nhân tạo sẽ dựa theo nội dung gốc phía trên làm gợi ý (tối đa 2.000 ký tự). Bạn có thể chỉnh sửa lại từng bài trước khi đăng.</p>
       </div>}
     </div>
   );
@@ -376,15 +376,15 @@ export default function GroupContentSection({
     <>
       <SectionCard
         number={stepNumber}
-        title={isComment ? "Tạo nội dung bình luận" : "Tạo nội dung bài viết"}
-        description={isComment ? "Nhập bình luận mẫu hoặc tạo các biến thể bằng AI. Có thể để trống khi chỉ bình luận bằng ảnh/video." : "Nhập nội dung mẫu hoặc nhiều bài viết, mỗi bài ngăn cách bằng một dòng dấu gạch ngang. Có thể để trống khi chỉ đăng ảnh/video."}
+        title={isComment ? "Soạn nội dung bình luận" : "Soạn nội dung bài viết"}
+        description={isComment ? "Nhập sẵn nội dung bình luận mẫu hoặc nhờ trí tuệ nhân tạo viết nhiều biến thể tự nhiên. Có thể để trống nếu chỉ bình luận bằng ảnh hoặc video." : "Nhập một bài viết mẫu hoặc nhiều bài viết cách nhau bằng một dòng dấu gạch ngang. Có thể để trống nếu chỉ đăng ảnh hoặc video."}
       >
         {isComment ? <div className="grid gap-4 md:grid-cols-[1fr_320px]">
           <Field
             label={`Nội dung gốc ${itemLabel}`}
             hint={isComment
-              ? "Nhập bình luận mẫu để đăng trực tiếp hoặc để AI tạo các biến thể dựa trên nội dung mẫu."
-              : "Nhập nội dung để đăng bài trực tiếp hoặc làm gợi ý cho AI."}
+              ? "Nhập bình luận mẫu để đăng trực tiếp hoặc làm gợi ý cho trí tuệ nhân tạo viết thêm biến thể."
+              : "Nhập nội dung để đăng bài trực tiếp hoặc làm gợi ý cho trí tuệ nhân tạo."}
           >
             <div className="relative">
               <Textarea
@@ -403,11 +403,11 @@ export default function GroupContentSection({
           </Field>
           <div className="flex flex-col justify-between gap-3">
             <Field
-              label={`Số lượng ${itemLabel} AI tạo ra`}
+              label={`Số lượng ${itemLabel} cần tạo tự động`}
               hint={
                 isDuplicateContent
-                  ? `Nhập 1: dùng một ${itemLabel} cho tất cả nhóm`
-                  : `${numCount} ${itemLabel}: phân bổ nội dung khác nhau cho các nhóm`
+                  ? `Chọn 1: dùng chung một nội dung ${itemLabel} cho tất cả các nhóm`
+                  : `Tạo ${numCount} ${itemLabel}: phân bổ nội dung khác nhau cho các nhóm`
               }
             >
               <div className="space-y-2">
@@ -420,8 +420,8 @@ export default function GroupContentSection({
                     onChange={handleCountChange}
                     onBlur={handleCountBlur}
                     disabled={isLocked}
-                    placeholder="1-10"
-                    className="h-9 w-20 text-center font-bold text-slate-800"
+                    placeholder="Từ 1 đến 10"
+                    className="h-9 w-24 text-center font-bold text-slate-800"
                   />
                   <div className="flex flex-1 flex-wrap items-center gap-1">
                     {[1, 3, 5, 10].map((preset) => (
@@ -435,7 +435,7 @@ export default function GroupContentSection({
                           : "bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100"
                           }`}
                       >
-                        {preset === 1 ? "1 (Trùng lặp)" : preset}
+                        {preset === 1 ? "1 (Dùng chung)" : preset}
                       </button>
                     ))}
                   </div>
@@ -444,17 +444,17 @@ export default function GroupContentSection({
             </Field>
 
             <div className="space-y-2 pt-1">
-              {/* Nút tạo nội dung AI hỗ trợ */}
+              {/* Nút tạo nội dung bằng trí tuệ nhân tạo */}
               <Button
                 type="button"
                 variant="outline"
                 onClick={onGeneratePosts}
                 disabled={isLocked || isGenerating || !prompt.trim()}
                 className="w-full border-purple-200 bg-purple-50/50 text-purple-700 hover:bg-purple-100 hover:text-purple-800 transition-colors text-sm"
-                title={`Tính năng hỗ trợ: Sử dụng AI để sinh biến thể ${itemLabel} tự động`}
+                title={`Tính năng hỗ trợ: Sử dụng trí tuệ nhân tạo để tạo biến thể ${itemLabel} tự động`}
               >
                 <Sparkles className="mr-2 text-purple-600" size={16} />
-                {isGenerating ? "Đang tạo nội dung AI..." : "Tạo nội dung AI (Hỗ trợ)"}
+                {isGenerating ? "Đang tạo nội dung tự động..." : "Tạo nội dung bằng trí tuệ nhân tạo (Hỗ trợ)"}
               </Button>
             </div>
           </div>
@@ -465,9 +465,9 @@ export default function GroupContentSection({
             <div className="mb-3 flex items-center justify-between">
               <div>
                 <p className="text-base font-bold text-slate-800 uppercase  ">
-                  {!isComment && "Kết quả nội dung AI"}
+                  {!isComment && "Kết quả nội dung đã tạo tự động"}
                   {isComment && (isDuplicateContent
-                    ? "Kết quả nội dung (Trùng lặp nội dung)"
+                    ? "Kết quả nội dung (Dùng chung một nội dung)"
                     : `Kết quả nội dung (${displayPosts.filter((p) => p && p.trim()).length} ${itemLabel})`)}
                 </p>
 
@@ -494,9 +494,9 @@ export default function GroupContentSection({
                   className="text-purple-600 border-purple-200 hover:bg-purple-50 text-sm"
                   disabled={isLocked || isGenerating || !prompt.trim()}
                   onClick={isComment ? onGeneratePosts : () => onGeneratePosts(Math.trunc(Number(postAiCount)) || 1)}
-                  title={`Yêu cầu AI sinh lại các ${itemLabel}`}
+                  title={`Yêu cầu trí tuệ nhân tạo viết lại các ${itemLabel}`}
                 >
-                  <Sparkles className="mr-2" size={16} /> Tạo lại bằng AI
+                  <Sparkles className="mr-2" size={16} /> Tạo lại tự động
                 </Button>
               </div>
             </div>

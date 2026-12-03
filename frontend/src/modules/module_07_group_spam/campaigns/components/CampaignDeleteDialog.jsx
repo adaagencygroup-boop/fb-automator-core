@@ -34,7 +34,7 @@ export default function CampaignDeleteDialog({
           <div className="rounded-md border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800">
             <p className="font-semibold">Lưu ý (Xóa vĩnh viễn):</p>
             <p className="mt-0.5">
-              Chiến dịch cùng toàn bộ lịch sử lượt chạy và log liên quan sẽ bị xóa vĩnh viễn khỏi hệ thống và không thể khôi phục.
+              Chiến dịch cùng toàn bộ lịch sử lượt chạy và nhật ký liên quan sẽ bị xóa vĩnh viễn khỏi hệ thống và không thể khôi phục.
             </p>
           </div>
         </div>

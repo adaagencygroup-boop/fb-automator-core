@@ -19,8 +19,8 @@ export default function CampaignInfoSection({
     <div id="step-1-campaign" className="scroll-mt-6">
       <SectionCard
         number={stepNumber}
-        title="Tạo chiến dịch"
-        description="Đặt tên và mô tả ngắn giúp dễ dàng tìm kiếm, quản lý và chạy lại chiến dịch sau này."
+        title="Thông tin chiến dịch"
+        description="Đặt tên và mô tả ngắn để bạn dễ tìm kiếm, theo dõi và chạy lại chiến dịch về sau."
       >
         {isRerun && (
           <div className="mb-4 flex items-center gap-2 rounded-lg border border-blue-200 bg-blue-50/70 p-3 text-xs text-blue-800">

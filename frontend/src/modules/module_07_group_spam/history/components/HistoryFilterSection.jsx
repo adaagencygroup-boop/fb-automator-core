@@ -36,7 +36,7 @@ export default function HistoryFilterSection({
             <Input
               value={searchTerm}
               onChange={(e) => onSearchChange(e.target.value)}
-              placeholder="Tìm chiến dịch, UID, link bài, nhóm..."
+              placeholder="Tìm tên chiến dịch, mã tài khoản, đường dẫn bài viết, tên nhóm..."
               className="h-10 pl-10 text-sm text-slate-700 placeholder:text-slate-400 focus-visible:ring-1 focus-visible:ring-blue-500"
             />
           </div>

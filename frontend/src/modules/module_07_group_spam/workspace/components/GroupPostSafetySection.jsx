@@ -44,19 +44,19 @@ export default function GroupPostSafetySection({
   return (
     <SectionCard
       number={stepNumber}
-      title="Bảo vệ tài khoản & Chống spam đăng bài"
-      description="Chia lô nhóm độc lập, giãn cách khởi chạy, tương tác đệm và tự tạm dừng khi gặp lỗi liên tiếp."
+      title="Bảo vệ tài khoản và chống spam khi đăng bài"
+      description="Tự động chia nhỏ danh sách nhóm, giãn cách thời điểm bắt đầu giữa các tài khoản, tương tác tự nhiên trước khi đăng và tự tạm dừng nếu liên tục bị chặn."
       className="relative z-10"
     >
       <div className="grid gap-3 lg:grid-cols-2">
         <fieldset className="min-w-0">
           <legend className="mb-1.5 text-sm font-semibold text-slate-600">
-            Lệch pha khởi chạy giữa các nick (giây)
+            Giãn cách thời điểm bắt đầu giữa các tài khoản (giây)
           </legend>
           <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2">
             <NumericSetting
               id="group-phase-min"
-              label="Lệch pha tối thiểu (giây)"
+              label="Thời gian giãn cách tối thiểu (giây)"
               hideLabel
               value={phaseMin}
               onChange={setPhaseMin}
@@ -73,7 +73,7 @@ export default function GroupPostSafetySection({
             <span className="text-sm text-slate-400" aria-hidden="true">–</span>
             <NumericSetting
               id="group-phase-max"
-              label="Lệch pha tối đa (giây)"
+              label="Thời gian giãn cách tối đa (giây)"
               hideLabel
               value={phaseMax}
               onChange={setPhaseMax}
@@ -92,7 +92,7 @@ export default function GroupPostSafetySection({
 
         <NumericSetting
           id="group-failure-limit"
-          label="Cầu dao tạm dừng sau (lỗi chặn liên tiếp)"
+          label="Tự động tạm dừng sau số lỗi bị chặn liên tiếp"
           value={failureLimit}
           onChange={setFailureLimit}
           min={1}
@@ -106,13 +106,13 @@ export default function GroupPostSafetySection({
           checked={Boolean(warmInteraction)}
           onCheckedChange={(checked) => setWarmInteraction?.(Boolean(checked))}
         >
-          Tương tác đệm trước khi đăng (lướt bảng tin 20–40s + thả like 1–2 bài)
+          Tương tác tự nhiên trước khi đăng (lướt bảng tin từ 20 đến 40 giây và bấm thích từ 1 đến 2 bài viết)
         </CheckLabel>
         <CheckLabel
           checked={Boolean(transformContent)}
           onCheckedChange={(checked) => setTransformContent?.(Boolean(checked))}
         >
-          Biến đổi kỹ thuật nội dung &amp; hash ảnh (Spin Text, ký tự ẩn chống trùng, xóa EXIF / crop nhẹ)
+          Tự động làm mới nội dung và hình ảnh (trộn câu chữ ngẫu nhiên, thêm ký tự ẩn chống trùng lặp, xóa thông tin gốc và cắt nhẹ viền ảnh)
         </CheckLabel>
       </div>
     </SectionCard>

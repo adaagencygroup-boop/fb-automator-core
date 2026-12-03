@@ -63,7 +63,7 @@ export default function GroupCampaignsModule() {
     const total = campaigns.length;
     const completed = campaigns.filter((c) => c.status === "COMPLETED").length;
     const totalInteractions = campaigns.reduce((acc, c) => acc + (c.total_interactions || 0), 0);
-    const interactions = totalInteractions >= 1000 ? `${(totalInteractions / 1000).toFixed(1)}k` : totalInteractions;
+    const interactions = totalInteractions.toLocaleString("vi-VN");
     return { total, completed, interactions };
   }, [campaigns]);
 
@@ -102,7 +102,7 @@ export default function GroupCampaignsModule() {
     }
 
     try {
-      const headers = ["Mã CD", "Tên chiến dịch", "Loại", "Ngày chạy", "Nick đã chạy", "Lần chạy", "Trạng thái"];
+      const headers = ["Mã chiến dịch", "Tên chiến dịch", "Loại", "Ngày chạy", "Tài khoản đã chạy", "Lần chạy", "Trạng thái"];
       const rows = campaigns.map((c, i) => [
         `CD${String(i + 1).padStart(3, "0")}`,
         `"${c.name?.replace(/"/g, '""') || ""}"`,
@@ -122,7 +122,7 @@ export default function GroupCampaignsModule() {
       document.body.removeChild(link);
       toast.success("Đã xuất dữ liệu chiến dịch thành công!", "XUẤT DỮ LIỆU");
     } catch (err) {
-      toast.error("Không thể xuất file dữ liệu: " + err.message, "LỖI");
+      toast.error("Không thể xuất tệp dữ liệu: " + err.message, "LỖI");
     }
   };
 
@@ -166,8 +166,8 @@ export default function GroupCampaignsModule() {
       />
 
       <PageHeader
-        heading="Quản lý chiến dịch"
-        desc="Tra cứu, xem chi tiết và chạy lại các chiến dịch đã thực hiện."
+        heading="Quản lý chiến dịch nhóm Facebook"
+        desc="Tra cứu, xem chi tiết kết quả và chạy lại các chiến dịch đã thực hiện."
         button={{
           label: "Xuất dữ liệu",
           icon: <Download className="size-3.5 text-slate-500" />,

@@ -292,12 +292,12 @@ export function normalizeAccount(account, index) {
   const name =
     account.profile_name ||
     account.name ||
-    (account.uid ? `Nick FB (${account.uid})` : `Tài khoản ${index + 1}`);
+    (account.uid ? `Tài khoản Facebook (${account.uid})` : `Tài khoản ${index + 1}`);
 
   const rawStatus = account.status ? String(account.status).toUpperCase() : null;
   const status = rawStatus === "LIVE" ? "LIVE" : rawStatus === "DIE" ? "DIE" : rawStatus || "UNKNOWN";
 
-  const subtitle = account.email || account.mail || "Chưa có email";
+  const subtitle = account.email || account.mail || "Chưa có thư điện tử";
 
   return {
     ...account,
