@@ -80,7 +80,7 @@ export function uploadGroupSourceFile(formData) {
 }
 
 export function searchGroupSource(data) {
-  return api.post("/api/groups/source/search", data, { timeout: 180000 });
+  return api.post("/api/groups/source/search", data, { timeout: 360000 });
 }
 
 export function getGroupPostingHistory() {

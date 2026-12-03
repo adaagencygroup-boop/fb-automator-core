@@ -101,6 +101,123 @@ class GroupSourceImportTests(unittest.TestCase):
         self.assertIn("111", str(ctx.exception))
         self.assertIn("222", str(ctx.exception))
 
+    def test_collect_group_search_results_keeps_scrolling_until_200_private_matches(self):
+        class FakeScrollDriver:
+            def __init__(self):
+                self.batch = 0
+
+            def execute_script(self, script: str):
+                if "scrollTo" in script or "scrollBy" in script:
+                    self.batch += 1
+                    return None
+                end = min(840, (self.batch + 1) * 40)
+                return [
+                    {
+                        "url": f"https://www.facebook.com/groups/marketing{idx}",
+                        "name": f"Marketing Group {idx}",
+                        "privacy": "private" if idx % 4 == 0 else "public",
+                        "membership_status": "not_joined",
+                        "members": "25K",
+                        "frequency": "10 bài/ngày",
+                    }
+                    for idx in range(end)
+                ]
+
+        driver = FakeScrollDriver()
+        with patch.object(group_source.time, "sleep", return_value=None):
+            matched = group_source.collect_group_search_results(
+                driver,
+                "/* extract */",
+                scroll_count=30,
+                limit=200,
+                match_predicate=lambda item: group_source._item_matches_search_filters(
+                    item,
+                    keyword="marketing",
+                    group_type="private",
+                ),
+                max_raw_items=2000,
+                stale_limit=5,
+            )
+
+        self.assertEqual(len(matched), 200)
+        self.assertTrue(all(item["privacy"] == "private" for item in matched))
+        self.assertGreater(driver.batch, 5)
+
+    def test_search_facebook_groups_requests_full_200_private_results_not_200_raw_candidates(self):
+        captured = {}
+
+        def fake_browser(keyword, account_uid, max_results, owner, **kwargs):
+            captured["max_results"] = max_results
+            captured["group_type"] = kwargs.get("group_type")
+            return [
+                {
+                    "id": f"{i + 1:02d}",
+                    "key": f"group_priv{i}",
+                    "name": f"Việc làm online riêng tư {i}",
+                    "url": f"https://www.facebook.com/groups/priv{i}",
+                    "uid": f"priv{i}",
+                    "privacy": "private",
+                    "membership_status": "not_joined",
+                    "members": "30.0K",
+                    "mem_num": 30.0,
+                    "frequency": "10 bài/ngày",
+                }
+                for i in range(200)
+            ]
+
+        with patch.object(group_source, "search_facebook_via_browser", side_effect=fake_browser):
+            results = group_source.search_facebook_groups(
+                "việc làm online",
+                max_results=200,
+                group_type="private",
+                account_uid="acc-1",
+                owner="37",
+            )
+
+        self.assertEqual(captured["max_results"], 200)
+        self.assertEqual(captured["group_type"], "private")
+        self.assertEqual(len(results), 200)
+        self.assertEqual(results[-1]["id"], "200")
+
+    def test_item_matches_search_filters_validates_private_members_membership_and_relevance(self):
+        item = {
+            "url": "https://www.facebook.com/groups/vieclamonline123",
+            "name": "Hội Việc Làm Online Toàn Quốc",
+            "privacy": "private",
+            "membership_status": "not_joined",
+            "members": "55K thành viên",
+            "frequency": "—",
+        }
+        self.assertTrue(
+            group_source._item_matches_search_filters(
+                item,
+                keyword="việc làm online",
+                member_filter="50k",
+                group_type="private",
+                membership_filter="not_joined",
+            )
+        )
+        self.assertFalse(
+            group_source._item_matches_search_filters(
+                item, keyword="việc làm online", member_filter="100k"
+            )
+        )
+        self.assertFalse(
+            group_source._item_matches_search_filters(
+                item, keyword="việc làm online", group_type="public"
+            )
+        )
+        self.assertFalse(
+            group_source._item_matches_search_filters(
+                item, keyword="việc làm online", membership_filter="joined"
+            )
+        )
+        self.assertFalse(
+            group_source._item_matches_search_filters(
+                item, keyword="bất động sản", group_type="private"
+            )
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

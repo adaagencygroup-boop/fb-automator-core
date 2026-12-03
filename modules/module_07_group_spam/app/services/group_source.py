@@ -20,7 +20,7 @@ import threading
 import time
 import urllib.parse
 from contextlib import suppress
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Callable, Dict, List, Optional, Set
 
 logger = logging.getLogger(__name__)
 _GROUP_SOURCE_DRIVER_IDLE_SECONDS = 180
@@ -32,6 +32,87 @@ GROUP_REFERENCE_RE = re.compile(
     re.IGNORECASE,
 )
 NON_GROUP_PATHS = {"search", "feed", "discover", "create", "joins", "notifications", "about"}
+SYSTEM_GROUP_SLUGS = {
+    "search", "feed", "discover", "create", "joins", "notifications",
+    "categories", "explore", "manage", "my_groups", "your_groups",
+    "groups_home", "group_posts", "about", "members", "media", "events",
+}
+FORBIDDEN_GROUP_NAMES = {
+    "tất cả", "bài viết trong nhóm", "nhóm", "bài viết", "mọi người", "trang", "ảnh", "video", "tìm kiếm",
+}
+
+
+def _parse_member_count_k(mem_raw: Any) -> float:
+    """Parse human-readable member count labels (e.g. '45K', '1.2M') into thousands."""
+    mem_digits = re.search(r"([\d]+([.,][\d]+)?)", str(mem_raw or ""))
+    if not mem_digits:
+        return 0.0
+    val = float(mem_digits.group(1).replace(",", "."))
+    upper_raw = str(mem_raw).upper()
+    if "M" in upper_raw:
+        return val * 1000
+    if "K" in upper_raw:
+        return val
+    return val / 1000 if val > 100 else val
+
+
+def _item_matches_search_filters(
+    item: Dict[str, Any],
+    *,
+    keyword: str,
+    member_filter: str = "all",
+    group_type: str = "all",
+    membership_filter: str = "all",
+    frequency_filter: str = "all",
+    allow_unknown_frequency: bool = False,
+) -> bool:
+    """Validate group relevance and user filters during or after scraping."""
+    clean_url = clean_group_url(str(item.get("url") or ""))
+    uid = extract_group_identifier(clean_url)
+    name = clean_scraped_group_name(item.get("name") or "")
+
+    if not uid or uid.lower() in SYSTEM_GROUP_SLUGS or "/search" in clean_url.lower():
+        return False
+    if not name or name.lower() in FORBIDDEN_GROUP_NAMES:
+        return False
+    if not is_group_relevant(keyword, name, clean_url):
+        return False
+
+    mem_num = (
+        float(item["mem_num"])
+        if item.get("mem_num") is not None
+        else _parse_member_count_k(item.get("members") or "—")
+    )
+    if member_filter == "10k" and mem_num < 10:
+        return False
+    if member_filter == "50k" and mem_num < 50:
+        return False
+    if member_filter == "100k" and mem_num < 100:
+        return False
+
+    privacy = str(item.get("privacy") or "public").strip().lower()
+    if group_type == "public" and privacy != "public":
+        return False
+    if group_type == "private" and privacy != "private":
+        return False
+
+    membership_status = str(item.get("membership_status") or "unknown").strip().lower()
+    if membership_filter == "joined" and membership_status != "joined":
+        return False
+    if membership_filter == "not_joined" and membership_status != "not_joined":
+        return False
+
+    if frequency_filter and frequency_filter != "all":
+        freq = str(item.get("frequency") or "").strip()
+        if allow_unknown_frequency and freq in {"", "—"}:
+            return True
+        freq_match = re.search(r"(\d+)", freq)
+        freq_val = int(freq_match.group(1)) if freq_match else 0
+        filter_match = re.search(r"(\d+)", str(frequency_filter))
+        if filter_match and freq_val < int(filter_match.group(1)):
+            return False
+
+    return True
 
 
 def parse_group_activity(text: str) -> str | None:
@@ -66,32 +147,67 @@ def read_group_activity_from_about(driver, group_uid: str) -> str | None:
     return None
 
 
-def collect_group_search_results(driver, extract_script: str, scroll_count: int, limit: int) -> List[Dict[str, Any]]:
-    """Keep groups seen during each scroll as Facebook may recycle result cards."""
+def collect_group_search_results(
+    driver,
+    extract_script: str,
+    scroll_count: int,
+    limit: int,
+    *,
+    match_predicate: Optional[Callable[[Dict[str, Any]], bool]] = None,
+    max_raw_items: Optional[int] = None,
+    max_duration_seconds: Optional[float] = None,
+    stale_limit: int = 3,
+) -> List[Dict[str, Any]]:
+    """Scroll Facebook group search until enough matched groups or safety limits are reached."""
     found: Dict[str, Dict[str, Any]] = {}
+    matched: Dict[str, Dict[str, Any]] = {}
     stale_scrolls = 0
+    started_at = time.monotonic()
+
     for index in range(scroll_count + 1):
+        if (
+            index > 0
+            and max_duration_seconds is not None
+            and (time.monotonic() - started_at) >= max_duration_seconds
+        ):
+            break
         previous_count = len(found)
-        items = driver.execute_script(extract_script) or []
-        if index:
-            driver.execute_script("window.scrollTo(0, document.body.scrollHeight);")
-            # Wait for Facebook to append cards, but don't pay a fixed 2s when
-            # the next batch is already available.
-            for _ in range(8):
+        if index == 0:
+            items = driver.execute_script(extract_script) or []
+        else:
+            driver.execute_script(
+                "window.scrollTo(0, Math.max(document.documentElement.scrollHeight || 0, document.body.scrollHeight || 0));"
+            )
+            items = []
+            # Wait for Facebook to append cards, breaking as soon as any unseen URL arrives.
+            for _ in range(14):
                 items = driver.execute_script(extract_script) or []
                 if any(item.get("url") and item.get("url") not in found for item in items):
                     break
                 time.sleep(0.25)
+            if not any(item.get("url") and item.get("url") not in found for item in items):
+                driver.execute_script(
+                    "window.scrollBy(0, -450); window.scrollTo(0, Math.max(document.documentElement.scrollHeight || 0, document.body.scrollHeight || 0));"
+                )
+                time.sleep(0.35)
+                items = driver.execute_script(extract_script) or []
+
         for item in items:
             url = item.get("url")
             if url and url not in found:
                 found[url] = item
-        if len(found) >= limit:
+                if match_predicate is None or match_predicate(item):
+                    matched[url] = item
+
+        if len(matched) >= limit:
+            break
+        if max_raw_items is not None and len(found) >= max_raw_items:
             break
         stale_scrolls = stale_scrolls + 1 if len(found) == previous_count else 0
-        if index >= 3 and stale_scrolls >= 3:
+        if index >= stale_limit and stale_scrolls >= stale_limit:
             break
-    return list(found.values())
+
+    return list(matched.values()) if match_predicate is not None else list(found.values())
 
 
 def _cancel_group_source_driver_expiry(driver) -> None:
@@ -849,6 +965,9 @@ def search_facebook_via_browser(
     owner: str | None = None,
     account_uids: Optional[List[str]] = None,
     frequency_filter: str = "all",
+    member_filter: str = "all",
+    group_type: str = "all",
+    membership_filter: str = "all",
 ) -> List[Dict[str, Any]]:
     """
     Quét trực tiếp nhóm Facebook bằng tài khoản thật qua Chrome.
@@ -867,20 +986,28 @@ def search_facebook_via_browser(
 
     auth_failed_uids: List[str] = []
     last_auth_error: Optional[GroupSearchAuthenticationRequired] = None
+    has_any_filter = any(
+        value != "all"
+        for value in (member_filter, group_type, membership_filter, frequency_filter)
+    )
 
     for idx, account in enumerate(candidates):
         target_uid = str(account.get("uid") or "").strip()
         if not target_uid:
             continue
         try:
-            if frequency_filter and frequency_filter != "all":
-                return _search_facebook_via_single_account(
-                    clean_keyword,
-                    account,
-                    max_results,
-                    include_activity=True,
-                )
-            return _search_facebook_via_single_account(clean_keyword, account, max_results)
+            if not has_any_filter:
+                return _search_facebook_via_single_account(clean_keyword, account, max_results)
+            return _search_facebook_via_single_account(
+                clean_keyword,
+                account,
+                max_results,
+                include_activity=bool(frequency_filter and frequency_filter != "all"),
+                member_filter=member_filter,
+                group_type=group_type,
+                membership_filter=membership_filter,
+                frequency_filter=frequency_filter,
+            )
         except GroupSearchAuthenticationRequired as exc:
             auth_failed_uids.append(target_uid)
             last_auth_error = exc
@@ -905,6 +1032,11 @@ def _search_facebook_via_single_account(
     account: Dict[str, Any],
     max_results: int = 10,
     include_activity: bool = False,
+    *,
+    member_filter: str = "all",
+    group_type: str = "all",
+    membership_filter: str = "all",
+    frequency_filter: str = "all",
 ) -> List[Dict[str, Any]]:
     """Thực thi quét nhóm Facebook bằng 1 tài khoản cụ thể qua Chrome."""
     target_uid = str(account.get("uid") or "").strip()
@@ -1084,17 +1216,37 @@ def _search_facebook_via_single_account(
             if (menuNames.includes(rawName)) continue;
             
             let privacy = 'public';
+            let privacyLocked = false;
             let membershipStatus = 'unknown';
             let members = '—';
             let frequency = '—';
-            
+
             for (const line of lines) {
                 const lower = line.toLowerCase();
-                if (lower.includes('riêng tư') || lower.includes('private')) {
-                    privacy = 'private';
-                }
-                if (lower.includes('công khai') || lower.includes('public')) {
-                    privacy = 'public';
+                const trimmed = lower.trim();
+                if (!privacyLocked) {
+                    const isPrivateBadge = (
+                        trimmed === 'riêng tư' || trimmed === 'private' ||
+                        trimmed.includes('nhóm riêng tư') || trimmed.includes('private group') ||
+                        trimmed.includes('nhóm kín') || trimmed.includes('closed group')
+                    );
+                    const isPublicBadge = (
+                        trimmed === 'công khai' || trimmed === 'public' ||
+                        trimmed.includes('nhóm công khai') || trimmed.includes('public group')
+                    );
+                    if (isPrivateBadge) {
+                        privacy = 'private';
+                        privacyLocked = true;
+                    } else if (isPublicBadge) {
+                        privacy = 'public';
+                        privacyLocked = true;
+                    } else if (lower.includes('riêng tư') || lower.includes('private')) {
+                        privacy = 'private';
+                    } else if (lower.includes('công khai') || lower.includes('public')) {
+                        if (privacy !== 'private') {
+                            privacy = 'public';
+                        }
+                    }
                 }
                 if (lower.includes('đã tham gia') || lower === 'joined') {
                     membershipStatus = 'joined';
@@ -1130,50 +1282,68 @@ def _search_facebook_via_single_account(
         return results;
         """
 
-        scroll_count = min(35, max(4, (max_results + 7) // 8))
-        raw_items = collect_group_search_results(driver, js_extract_script, scroll_count, max_results)
-        logger.info(f"[{target_uid}] Trích xuất được {len(raw_items)} nhóm Facebook thật từ DOM.")
+        has_restrictive_filter = any(
+            value != "all"
+            for value in (member_filter, group_type, membership_filter, frequency_filter)
+        )
+        target_matches = (
+            min(max_results * 2, max_results + 50)
+            if (include_activity and frequency_filter and frequency_filter != "all")
+            else max_results
+        )
+        if group_type == "private":
+            scroll_count = min(300, max(120, max_results * 2))
+            max_raw_items = max(3000, max_results * 20)
+            stale_limit = 6
+            max_duration_seconds = 240.0
+        elif has_restrictive_filter:
+            scroll_count = min(260, max(30, max_results * 2))
+            max_raw_items = max(2500, max_results * 15)
+            stale_limit = 6
+            max_duration_seconds = 240.0
+        else:
+            scroll_count = min(60, max(6, (max_results + 5) // 6))
+            max_raw_items = max(400, max_results * 4)
+            stale_limit = 3
+            max_duration_seconds = 120.0
 
-        SYSTEM_GROUP_SLUGS = {
-            "search", "feed", "discover", "create", "joins", "notifications",
-            "categories", "explore", "manage", "my_groups", "your_groups",
-            "groups_home", "group_posts", "about", "members", "media", "events"
-        }
-        FORBIDDEN_NAMES = {
-            "tất cả", "bài viết trong nhóm", "nhóm", "bài viết", "mọi người", "trang", "ảnh", "video", "tìm kiếm"
-        }
+        def live_match_predicate(item: Dict[str, Any]) -> bool:
+            return _item_matches_search_filters(
+                item,
+                keyword=clean_keyword,
+                member_filter=member_filter,
+                group_type=group_type,
+                membership_filter=membership_filter,
+                frequency_filter=frequency_filter,
+                allow_unknown_frequency=bool(include_activity and frequency_filter and frequency_filter != "all"),
+            )
 
-        posted_set = get_posted_group_keys()
+        raw_items = collect_group_search_results(
+            driver,
+            js_extract_script,
+            scroll_count,
+            target_matches,
+            match_predicate=live_match_predicate,
+            max_raw_items=max_raw_items,
+            max_duration_seconds=max_duration_seconds,
+            stale_limit=stale_limit,
+        )
+        logger.info(f"[{target_uid}] Trích xuất được {len(raw_items)} nhóm Facebook phù hợp từ DOM.")
+
+        posted_set = get_posted_group_keys(owner)
         parsed_groups: List[Dict[str, Any]] = []
 
-        for idx, item in enumerate(raw_items, 1):
+        for item in raw_items:
             clean_url = clean_group_url(item["url"])
             uid = extract_group_identifier(clean_url)
             name = clean_scraped_group_name(item.get("name") or "")
-
-            # Bỏ qua các URL điều hướng, tab tìm kiếm của Facebook
-            if not uid or uid.lower() in SYSTEM_GROUP_SLUGS or "/search" in clean_url.lower():
-                continue
-            if name.lower() in FORBIDDEN_NAMES:
-                continue
-            if not is_group_relevant(clean_keyword, name, clean_url):
+            if not live_match_predicate(item):
                 continue
 
             group_key = f"group_{uid}"
             is_already_posted = (group_key.lower() in posted_set) or (clean_url.lower() in posted_set)
-
-            # Tính toán mem_num float để phục vụ lọc nếu cần
             mem_raw = item.get("members") or "—"
-            mem_k = 0.0
-            mem_digits = re.search(r"([\d]+([.,][\d]+)?)", str(mem_raw))
-            if mem_digits:
-                val = float(mem_digits.group(1).replace(",", "."))
-                if "M" in str(mem_raw).upper():
-                    mem_k = val * 1000
-                elif "K" in str(mem_raw).upper():
-                    mem_k = val
-                else:
-                    mem_k = val / 1000 if val > 100 else val
+            mem_k = _parse_member_count_k(mem_raw)
 
             grp_dict = {
                 "id": f"{len(parsed_groups) + 1:02d}",
@@ -1189,7 +1359,7 @@ def _search_facebook_via_single_account(
                 "mem_num": mem_k,
             }
             parsed_groups.append(grp_dict)
-            if len(parsed_groups) >= max_results:
+            if len(parsed_groups) >= target_matches:
                 break
 
         if include_activity:
@@ -1244,66 +1414,35 @@ def search_facebook_groups(
     if not clean_keyword:
         return []
 
-    # 1. Cào trực tiếp nhóm Facebook thật bằng trình duyệt Chrome qua tài khoản đầu tiên / chỉ định
-    restrictive_filter = any(value != "all" for value in (
-        member_filter, group_type, frequency_filter, membership_filter,
-    ))
-    # Private groups can appear well after the first hundred public search results.
-    candidate_limit = 200 if group_type == "private" else min(
-        200, max_results * (10 if restrictive_filter else 2)
-    )
+    # 1. Cào trực tiếp nhóm Facebook thật bằng trình duyệt Chrome, đếm đủ số lượng theo bộ lọc.
     browser_results = search_facebook_via_browser(
         clean_keyword,
         account_uid,
-        candidate_limit,
+        max_results,
         owner,
         account_uids=account_uids,
         frequency_filter=frequency_filter,
+        member_filter=member_filter,
+        group_type=group_type,
+        membership_filter=membership_filter,
     )
     if browser_results:
         filtered: List[Dict[str, Any]] = []
         for grp in browser_results:
             clean_name = clean_scraped_group_name(grp.get("name") or "")
             clean_url = clean_group_url(grp.get("url") or "")
-            if not clean_name or not is_group_relevant(clean_keyword, clean_name, clean_url):
-                continue
-
             grp["name"] = clean_name
             grp["url"] = clean_url
-            mem_num = float(grp.get("mem_num") or 0.0)
-            privacy = grp.get("privacy", "public")
-            freq = grp.get("frequency", "")
-            membership_status = grp.get("membership_status", "unknown")
-
-            # Áp dụng bộ lọc số lượng thành viên
-            if member_filter == "10k" and mem_num < 10:
+            if not _item_matches_search_filters(
+                grp,
+                keyword=clean_keyword,
+                member_filter=member_filter,
+                group_type=group_type,
+                membership_filter=membership_filter,
+                frequency_filter=frequency_filter,
+                allow_unknown_frequency=False,
+            ):
                 continue
-            if member_filter == "50k" and mem_num < 50:
-                continue
-            if member_filter == "100k" and mem_num < 100:
-                continue
-
-            # Áp dụng bộ lọc loại nhóm
-            if group_type == "public" and privacy != "public":
-                continue
-            if group_type == "private" and privacy != "private":
-                continue
-
-            # Áp dụng bộ lọc trạng thái tham gia nhóm
-            if membership_filter == "joined" and membership_status != "joined":
-                continue
-            if membership_filter == "not_joined" and membership_status != "not_joined":
-                continue
-
-            # Áp dụng bộ lọc tần suất bài viết
-            if frequency_filter and frequency_filter != "all":
-                freq_match = re.search(r"(\d+)", freq)
-                freq_val = int(freq_match.group(1)) if freq_match else 0
-                filter_match = re.search(r"(\d+)", str(frequency_filter))
-                if filter_match:
-                    target_freq = int(filter_match.group(1))
-                    if freq_val < target_freq:
-                        continue
 
             filtered.append(grp)
             if len(filtered) >= max_results:
