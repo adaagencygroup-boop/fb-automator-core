@@ -144,6 +144,79 @@ class CommentRoutingTests(unittest.TestCase):
         self.assertIn("total_interactions", executed_sql)
         self.assertEqual(response["campaigns"][0]["total_interactions"], 7)
 
+    def test_open_history_result_returns_contextual_labels_and_uses_account_browser(self):
+        cases = [
+            ("COMMENT", "https://www.facebook.com/groups/1/posts/2/?comment_id=3", "bình luận"),
+            ("POST", "https://www.facebook.com/groups/1/permalink/2/", "bài đăng"),
+            ("POST", "https://www.facebook.com/groups/1/", "nhóm"),
+        ]
+        for action_type, target_url, expected_label in cases:
+            with self.subTest(action_type=action_type, expected_label=expected_label):
+                fake_db = MagicMock()
+                fake_db.fetch_one.return_value = {
+                    "account_uid": "10001",
+                    "action_type": action_type,
+                    "result_url": target_url,
+                    "group_url": "https://www.facebook.com/groups/1/",
+                }
+                with (
+                    patch.object(campaign_management, "db", fake_db),
+                    patch(
+                        "modules.module_02_account_manager.services.browser_service.queue_open_browser",
+                        return_value={"started": True},
+                    ) as mock_open,
+                ):
+                    result = campaign_management.open_history_result("log-1", owner="37")
+                mock_open.assert_called_once_with("10001", target_url=target_url)
+                self.assertEqual(
+                    result["message"],
+                    f"Đang mở {expected_label} bằng trình duyệt của tài khoản 10001",
+                )
+
+    def test_get_campaign_details_includes_action_type_and_has_permalink(self):
+        fake_db = MagicMock()
+        fake_db.fetch_one.return_value = {
+            "id": "camp-1",
+            "name": "Test",
+            "description": "",
+            "action_type": "COMMENT",
+            "created_at": "2026-12-03T04:00:00+00:00",
+            "last_run_at": "2026-12-03T04:01:00+00:00",
+        }
+        fake_db.fetch_all.return_value = [
+            {
+                "id": "log-1",
+                "account_uid": "10001",
+                "account_name": "Test Acc",
+                "group_key": "group_1",
+                "group_name": "Nhóm 1",
+                "group_url": "https://www.facebook.com/groups/1/",
+                "result_url": "https://www.facebook.com/groups/1/posts/2/?comment_id=3",
+                "status": "SUCCESS",
+                "result_message": "ok",
+                "finished_at": "2026-12-03T04:01:00+00:00",
+                "synced_at": "2026-12-03T04:01:00+00:00",
+            },
+            {
+                "id": "log-2",
+                "account_uid": "10001",
+                "account_name": "Test Acc",
+                "group_key": "group_2",
+                "group_name": "Nhóm 2",
+                "group_url": "https://www.facebook.com/groups/2/",
+                "result_url": "https://www.facebook.com/groups/2/",
+                "status": "SUCCESS",
+                "result_message": "ok",
+                "finished_at": "2026-12-03T04:02:00+00:00",
+                "synced_at": "2026-12-03T04:02:00+00:00",
+            },
+        ]
+        with patch.object(campaign_management, "db", fake_db):
+            response = campaign_management.get_campaign_details("camp-1", owner="37")
+        self.assertEqual(response["details"][0]["action_type"], "COMMENT")
+        self.assertTrue(response["details"][0]["has_permalink"])
+        self.assertFalse(response["details"][1]["has_permalink"])
+
 
 if __name__ == "__main__":
     unittest.main()

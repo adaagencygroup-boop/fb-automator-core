@@ -21,6 +21,7 @@ import {
 import { toast } from "@/lib/toast";
 import {
   getGroupCampaignRerunConfig,
+  openGroupHistoryRecord,
 } from "../service";
 import { useGroupCampaignDetails } from "../shared/queries";
 import QueryFeedback from "../shared/QueryFeedback";
@@ -46,11 +47,36 @@ function useCampaignDetailState(campaignId, enabled = true) {
   const campaign = enabled ? detailQuery.data?.campaign || null : null;
   const details = enabled ? detailQuery.data?.details || [] : [];
   const [rerunLoading, setRerunLoading] = useState(false);
+  const [openingItemId, setOpeningItemId] = useState(null);
 
   const handleCopyUid = (uid) => {
     if (!uid) return;
     navigator.clipboard.writeText(uid);
     toast.success(`Đã sao chép mã tài khoản ${uid} vào bộ nhớ tạm!`, "ĐÃ SAO CHÉP");
+  };
+
+  const handleOpenItem = async (item) => {
+    if (!item?.id || openingItemId) return;
+    const isComment = String(item.action_type || campaign?.action_type || "").toUpperCase() === "COMMENT";
+    const hasPermalink = Boolean(
+      item.has_permalink ?? /\/(?:posts|permalink)\/|story_fbid=|\/share\/[pv]\//i.test(item.result_url || ""),
+    );
+    const targetLabel = hasPermalink ? (isComment ? "bình luận" : "bài đăng") : "nhóm";
+    setOpeningItemId(item.id);
+    try {
+      const response = await openGroupHistoryRecord(item.id);
+      toast.success(
+        response?.message || `Đang mở ${targetLabel} bằng trình duyệt của tài khoản ${item.account_uid}`,
+        "ĐANG MỞ TRÌNH DUYỆT",
+      );
+    } catch (error) {
+      toast.error(
+        error.message || `Không thể mở ${targetLabel} bằng trình duyệt của tài khoản`,
+        isComment ? "LỖI MỞ BÌNH LUẬN" : "LỖI MỞ BÀI ĐĂNG",
+      );
+    } finally {
+      setOpeningItemId(null);
+    }
   };
 
   const handleRerun = async (onComplete) => {
@@ -80,7 +106,7 @@ function useCampaignDetailState(campaignId, enabled = true) {
     }
   };
 
-  return { loading, campaign, details, detailQuery, rerunLoading, handleCopyUid, handleRerun };
+  return { loading, campaign, details, detailQuery, rerunLoading, openingItemId, handleCopyUid, handleOpenItem, handleRerun };
 }
 
 function CampaignDetailBody({
@@ -89,7 +115,9 @@ function CampaignDetailBody({
   details,
   detailQuery,
   rerunLoading,
+  openingItemId,
   onCopyUid,
+  onOpenItem,
   onRerun,
   onClose,
   showHeader = true,
@@ -199,17 +227,33 @@ function CampaignDetailBody({
                     {itemUrl || "https://facebook.com/groups/..."}
                   </span>
 
-                  {itemUrl ? (
-                    <a
-                      href={itemUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 hover:underline"
-                    >
-                      <span>Mở bài viết</span>
-                      <ExternalLink className="size-3.5" />
-                    </a>
-                  ) : (
+                  {itemUrl ? (() => {
+                    const isComment = String(item.action_type || campaign?.action_type || "").toUpperCase() === "COMMENT";
+                    const hasPermalink = Boolean(
+                      item.has_permalink ?? /\/(?:posts|permalink)\/|story_fbid=|\/share\/[pv]\//i.test(item.result_url || ""),
+                    );
+                    const openLabel = hasPermalink ? (isComment ? "Mở bình luận" : "Mở bài đăng") : "Mở nhóm";
+                    return (
+                      <button
+                        type="button"
+                        onClick={() => onOpenItem?.(item)}
+                        disabled={Boolean(openingItemId) || item.status === "FAILED"}
+                        className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-blue-600 shadow-2xs transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+                        title={
+                          hasPermalink
+                            ? `${openLabel} bằng trình duyệt của tài khoản ${item.account_uid}`
+                            : `Chưa có đường dẫn ${isComment ? "bình luận" : "bài đăng"} riêng — mở trang nhóm bằng trình duyệt của tài khoản ${item.account_uid}`
+                        }
+                      >
+                        {openingItemId === item.id ? (
+                          <RotateCcw className="size-3.5 animate-spin" />
+                        ) : (
+                          <ExternalLink className="size-3.5" />
+                        )}
+                        <span>{openingItemId === item.id ? "Đang mở" : openLabel}</span>
+                      </button>
+                    );
+                  })() : (
                     <span className="text-[11px] italic text-slate-400">Chưa có đường dẫn</span>
                   )}
                 </div>
@@ -220,7 +264,7 @@ function CampaignDetailBody({
       </div>
 
       <p className="text-xs font-normal text-slate-400">
-        Danh sách hiển thị toàn bộ nhóm và đường dẫn bài viết đã thực hiện của từng tài khoản. Bấm vào đường dẫn hợp lệ để mở trong trình duyệt.
+        Danh sách hiển thị toàn bộ nhóm và đường dẫn đã thực hiện của từng tài khoản. Bấm nút mở để xem bằng trình duyệt của đúng tài khoản đã thực hiện.
       </p>
 
       <div className="pt-1">
@@ -239,7 +283,7 @@ function CampaignDetailBody({
 }
 
 export function CampaignDetailDialog({ open, onOpenChange, campaignId }) {
-  const { loading, campaign, details, detailQuery, rerunLoading, handleCopyUid, handleRerun } =
+  const { loading, campaign, details, detailQuery, rerunLoading, openingItemId, handleCopyUid, handleOpenItem, handleRerun } =
     useCampaignDetailState(campaignId, open);
   const accountCount = new Set(details.map((item) => item.account_uid)).size || details.length || 0;
 
@@ -277,7 +321,9 @@ export function CampaignDetailDialog({ open, onOpenChange, campaignId }) {
           campaign={campaign}
           details={details}
           rerunLoading={rerunLoading}
+          openingItemId={openingItemId}
           onCopyUid={handleCopyUid}
+          onOpenItem={handleOpenItem}
           onRerun={() => handleRerun(() => onOpenChange(false))}
           onClose={() => onOpenChange(false)}
           showHeader={false}
@@ -292,7 +338,7 @@ export default function CampaignDetailModule({ campaignId, onBack }) {
   const routeParams = useParams();
   const activeCampaignId = campaignId || routeParams?.id;
 
-  const { loading, campaign, details, detailQuery, rerunLoading, handleCopyUid, handleRerun } =
+  const { loading, campaign, details, detailQuery, rerunLoading, openingItemId, handleCopyUid, handleOpenItem, handleRerun } =
     useCampaignDetailState(activeCampaignId, true);
 
   const handleClose = () => {
@@ -344,7 +390,9 @@ export default function CampaignDetailModule({ campaignId, onBack }) {
           campaign={campaign}
           details={details}
           rerunLoading={rerunLoading}
+          openingItemId={openingItemId}
           onCopyUid={handleCopyUid}
+          onOpenItem={handleOpenItem}
           onRerun={() => handleRerun(onBack)}
           onClose={handleClose}
         />

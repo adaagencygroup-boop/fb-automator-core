@@ -273,16 +273,20 @@ def get_campaign_details(
     task_rows = db.fetch_all(tasks_query, tuple(task_params))
 
     items = []
+    campaign_action_type = str(campaign.get("action_type") or "POST").upper()
     for idx, task in enumerate(task_rows, 1):
+        raw_result_url = task.get("result_url") or ""
         items.append({
             "stt": idx,
             "id": task["id"],
+            "action_type": campaign_action_type,
             "account_uid": task["account_uid"],
             "account_name": task.get("account_name") or "",
             "group_name": task.get("group_name") or task.get("group_key") or "",
             "group_uid": _history_group_uid(task.get("group_key"), task.get("group_url")),
             "group_url": task.get("group_url") or "",
-            "result_url": task.get("result_url") or "",
+            "result_url": raw_result_url,
+            "has_permalink": _is_post_permalink(raw_result_url),
             "status": task.get("status") or "PENDING",
             "result_message": _history_result_message(task.get("status"), task.get("result_message")),
             "created_at": task.get("finished_at") or task.get("synced_at") or "",
@@ -583,7 +587,7 @@ def open_history_result(
         params.append(owner)
     record = db.fetch_one(
         f"""
-        SELECT l.account_uid, l.result_url, l.group_url
+        SELECT l.account_uid, l.action_type, l.result_url, l.group_url
         FROM group_spam_logs l
         WHERE {' AND '.join(where)}
         """,
@@ -595,7 +599,7 @@ def open_history_result(
     account_uid = str(record.get("account_uid") or "").strip()
     target_url = str(record.get("result_url") or record.get("group_url") or "").strip()
     if not account_uid:
-        raise HTTPException(422, "Bản ghi chưa có UID người dùng")
+        raise HTTPException(422, "Bản ghi chưa có mã tài khoản")
     if not re.match(
         r"^https?://(?:(?:www|m|web)\.)?facebook\.com/",
         target_url,
@@ -605,9 +609,18 @@ def open_history_result(
 
     from modules.module_02_account_manager.services.browser_service import queue_open_browser
 
+    has_permalink = _is_post_permalink(record.get("result_url"))
+    action_type = str(record.get("action_type") or "POST").upper()
+    if has_permalink and action_type == "COMMENT":
+        target_label = "bình luận"
+    elif has_permalink:
+        target_label = "bài đăng"
+    else:
+        target_label = "nhóm"
+
     result = queue_open_browser(account_uid, target_url=target_url)
     return {
         **result,
         "target_url": target_url,
-        "message": f"Đang mở bài bằng Chrome profile của UID {account_uid}",
+        "message": f"Đang mở {target_label} bằng trình duyệt của tài khoản {account_uid}",
     }

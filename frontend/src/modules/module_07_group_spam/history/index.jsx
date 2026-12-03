@@ -124,12 +124,22 @@ export default function GroupHistoryModule() {
 
   const handleOpenResult = async (item) => {
     if (!item?.id || openingRecordId) return;
+    const isComment = String(item.action_type || "").toUpperCase() === "COMMENT";
+    const targetLabel = item.has_permalink
+      ? (isComment ? "bình luận" : "bài đăng")
+      : "nhóm";
     setOpeningRecordId(item.id);
     try {
       const response = await openGroupHistoryRecord(item.id);
-      toast.success(response?.message || `Đang mở bài bằng tài khoản ${item.account_uid}`, "ĐANG MỞ TRÌNH DUYỆT");
+      toast.success(
+        response?.message || `Đang mở ${targetLabel} bằng trình duyệt của tài khoản ${item.account_uid}`,
+        "ĐANG MỞ TRÌNH DUYỆT",
+      );
     } catch (error) {
-      toast.error(error.message || "Không thể mở bài viết bằng trình duyệt của tài khoản", "LỖI MỞ BÀI");
+      toast.error(
+        error.message || `Không thể mở ${targetLabel} bằng trình duyệt của tài khoản`,
+        isComment ? "LỖI MỞ BÌNH LUẬN" : "LỖI MỞ BÀI ĐĂNG",
+      );
     } finally {
       setOpeningRecordId(null);
     }
@@ -192,7 +202,12 @@ export default function GroupHistoryModule() {
         onSelectDetail={setDetailItem}
       />
 
-      <HistoryDetailDialog item={detailItem} onClose={() => setDetailItem(null)} />
+      <HistoryDetailDialog
+        item={detailItem}
+        openingRecordId={openingRecordId}
+        onOpenResult={handleOpenResult}
+        onClose={() => setDetailItem(null)}
+      />
     </div>
   );
 }
