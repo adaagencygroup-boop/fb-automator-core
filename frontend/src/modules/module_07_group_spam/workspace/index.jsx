@@ -508,7 +508,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
         setSelectedAccountKeys(matchedKeys);
       }
     }
-  }, [accounts]);
+  }, [accounts, draftReady]);
 
   useEffect(() => {
     let cancelled = false;
@@ -639,13 +639,14 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
   const selectedAccountCount = selectedAccounts.length;
 
   useEffect(() => {
+    if (accountsLoading || !draftReady) return;
     const maxThreads = Math.min(10, Math.max(1, selectedAccountCount));
     setThreads((current) => {
       const value = Number(current);
       if (!Number.isInteger(value) || value < 1) return "1";
       return String(Math.min(value, maxThreads));
     });
-  }, [selectedAccountCount]);
+  }, [accountsLoading, draftReady, selectedAccountCount]);
 
   const selectedGroups = currentGroupPool.filter((group) => selectedGroupKeys.includes(group.key));
   const activeGroupsCount = selectedGroups.length;
