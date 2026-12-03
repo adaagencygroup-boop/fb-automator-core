@@ -124,7 +124,7 @@ export default function GroupSummarySection({
       <p className="text-sm text-slate-600">Kết nối trí tuệ nhân tạo chỉ cần khi bạn muốn hệ thống tự soạn bài. Nếu tự nhập chữ, bạn có thể bỏ qua bước chọn kết nối.</p>
       <p className="text-sm text-slate-600">Số tài khoản chạy song song tối đa phụ thuộc vào số tài khoản đã chọn và không vượt quá 10.</p>
       <p className="text-sm text-slate-600">Hãy kiểm tra lại danh sách tài khoản, nhóm, nội dung và thời gian nghỉ trước khi bấm bắt đầu.</p>
-      <p className="text-sm text-slate-600">Khi bật hẹn giờ, chiến dịch sẽ tự chạy đúng theo ngày và giờ đã chọn.</p>
+      <p className="text-sm text-slate-600">Khi bật hẹn giờ, chiến dịch sẽ tự chạy đúng vào từng khung giờ bạn đã chọn trong hôm nay.</p>
     </div>
   );
 

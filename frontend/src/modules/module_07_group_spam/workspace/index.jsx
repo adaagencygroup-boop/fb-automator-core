@@ -35,19 +35,18 @@ import GroupProgressSection from "./components/GroupProgressSection";
 import GroupCommentRoutingSection, { COMMENT_ROUTING_MODES } from "./components/GroupCommentRoutingSection";
 import GroupPostSafetySection from "./components/GroupPostSafetySection";
 
-const localDateOffset = (daysOffset = 0) => {
-  const d = new Date();
-  d.setDate(d.getDate() + daysOffset);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+const localToday = () => {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
 };
 
-const localToday = () => localDateOffset(0);
-
-const suggestNextSchedule = (minutesAhead = 10) => {
-  const target = new Date(Date.now() + minutesAhead * 60_000);
-  const date = `${target.getFullYear()}-${String(target.getMonth() + 1).padStart(2, "0")}-${String(target.getDate()).padStart(2, "0")}`;
-  const time = `${String(target.getHours()).padStart(2, "0")}:${String(target.getMinutes()).padStart(2, "0")}`;
-  return { date, time };
+const suggestTodayScheduleTime = (minutesAhead = 10) => {
+  const now = new Date();
+  const target = new Date(now.getTime() + minutesAhead * 60_000);
+  if (target.getDate() !== now.getDate() || target.getMonth() !== now.getMonth() || target.getFullYear() !== now.getFullYear()) {
+    return "23:59";
+  }
+  return `${String(target.getHours()).padStart(2, "0")}:${String(target.getMinutes()).padStart(2, "0")}`;
 };
 
 const formatTimezoneOffset = (date) => {
@@ -153,8 +152,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
   const [delayMax, setDelayMax] = useState("60");
   const [delayUnit, setDelayUnit] = useState("seconds");
   const [scheduleEnabled, setScheduleEnabled] = useState(false);
-  const [scheduleDate, setScheduleDate] = useState(() => localToday());
-  const [scheduleTimes, setScheduleTimes] = useState(() => [suggestNextSchedule().time]);
+  const [scheduleTimes, setScheduleTimes] = useState(() => [suggestTodayScheduleTime()]);
   const [scheduledJobs, setScheduledJobs] = useState([]);
   const [cancellingScheduledId, setCancellingScheduledId] = useState(null);
   const [commentsPerGroup, setCommentsPerGroup] = useState("1");
@@ -219,8 +217,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
     setDelayMax("60");
     setDelayUnit("seconds");
     setScheduleEnabled(false);
-    setScheduleDate(localToday());
-    setScheduleTimes([suggestNextSchedule().time]);
+    setScheduleTimes([suggestTodayScheduleTime()]);
     setCommentsPerGroup("1");
     setCommentRoutingMode("balanced_rotation");
     setRecentPostMinutes("30");
@@ -305,8 +302,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
             }
             // Theo SRS: "Hẹn giờ cũ đã qua phải chọn lại"
             setScheduleEnabled(false);
-            setScheduleDate(localToday());
-            setScheduleTimes([suggestNextSchedule().time]);
+            setScheduleTimes([suggestTodayScheduleTime()]);
 
             toast.info(
               `Đã nạp lại cấu hình từ chiến dịch "${data.name}". Vui lòng rà soát lại các bước trước khi bắt đầu.`,
@@ -355,7 +351,6 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
           if (draft.delayMax !== undefined) setDelayMax(draft.delayMax);
           if (draft.delayUnit !== undefined) setDelayUnit(draft.delayUnit);
           if (draft.scheduleEnabled !== undefined) setScheduleEnabled(draft.scheduleEnabled);
-          if (draft.scheduleDate && draft.scheduleDate >= localToday()) setScheduleDate(draft.scheduleDate);
           if (Array.isArray(draft.scheduleTimes)) setScheduleTimes(draft.scheduleTimes);
           else if (draft.scheduleTime) setScheduleTimes([draft.scheduleTime]);
           if (draft.commentsPerGroup !== undefined) setCommentsPerGroup(String(draft.commentsPerGroup));
@@ -420,7 +415,6 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
       delayMax,
       delayUnit,
       scheduleEnabled,
-      scheduleDate,
       scheduleTimes,
       commentsPerGroup,
       commentRoutingMode,
@@ -459,7 +453,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
     confirmedApi, groupSource, groupFile, customGroups, groupSearch, groupFilter,
     selectedGroupKeys, isGroupSourceLocked, savedMedia, minMedia, maxMedia, isMediaLocked,
     prompt, aiCount, posts, activePost, hasGeneratedContent, isContentLocked, delayMin,
-    delayMax, delayUnit, scheduleEnabled, scheduleDate, scheduleTimes, commentsPerGroup, commentRoutingMode, recentPostMinutes,
+    delayMax, delayUnit, scheduleEnabled, scheduleTimes, commentsPerGroup, commentRoutingMode, recentPostMinutes,
     postPhaseMin, postPhaseMax, postFailureLimit, postWarmInteraction, postTransformContent, isPostingSettingsLocked,
     setUnsavedChanges,
   ]);
@@ -851,21 +845,16 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
       return;
     }
     const today = localToday();
-    if (scheduleEnabled && (!scheduleDate || scheduleDate < today)) {
-      toast.warning("Ngày hẹn chạy không được ở trong quá khứ.", "NGÀY HẸN CHƯA HỢP LỆ");
-      document.getElementById("step-7-posting")?.scrollIntoView({ behavior: "smooth", block: "start" });
-      return;
-    }
     const scheduleAt = scheduleEnabled
-      ? scheduleTimes.map((time) => toScheduledIso(scheduleDate, time)).filter(Boolean).sort()
+      ? scheduleTimes.map((time) => toScheduledIso(today, time)).filter(Boolean).sort()
       : [];
     if (scheduleEnabled && scheduleAt.length !== scheduleTimes.length) {
-      toast.warning("Ngày hoặc khung giờ hẹn chưa hợp lệ.", "GIỜ HẸN CHƯA HỢP LỆ");
+      toast.warning("Khung giờ hẹn chưa hợp lệ.", "GIỜ HẸN CHƯA HỢP LỆ");
       document.getElementById("step-7-posting")?.scrollIntoView({ behavior: "smooth", block: "start" });
       return;
     }
     if (scheduleAt.some((time) => new Date(time) <= new Date())) {
-      toast.warning("Có khung giờ đã qua. Hãy chọn ngày hoặc giờ muộn hơn.", "GIỜ HẸN CHƯA HỢP LỆ");
+      toast.warning("Có khung giờ đã qua trong hôm nay. Hãy chọn giờ muộn hơn.", "GIỜ HẸN CHƯA HỢP LỆ");
       document.getElementById("step-7-posting")?.scrollIntoView({ behavior: "smooth", block: "start" });
       return;
     }
@@ -1063,18 +1052,13 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
     const nextEnabled = Boolean(checked);
     setScheduleEnabled(nextEnabled);
     if (!nextEnabled) return;
-    const suggested = suggestNextSchedule(10);
     const today = localToday();
-    const effectiveDate = !scheduleDate || scheduleDate < today ? suggested.date : scheduleDate;
     const hasValidFutureSlot = scheduleTimes.length > 0 && scheduleTimes.every((t) => {
-      const iso = toScheduledIso(effectiveDate, t);
+      const iso = toScheduledIso(today, t);
       return iso && new Date(iso) > new Date();
     });
     if (!hasValidFutureSlot) {
-      setScheduleDate(suggested.date);
-      setScheduleTimes([suggested.time]);
-    } else if (effectiveDate !== scheduleDate) {
-      setScheduleDate(effectiveDate);
+      setScheduleTimes([suggestTodayScheduleTime(10)]);
     }
   };
 
@@ -1284,9 +1268,6 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
             scheduleEnabled={scheduleEnabled}
             setScheduleEnabled={setScheduleEnabled}
             onToggleSchedule={handleToggleSchedule}
-            scheduleDate={scheduleDate}
-            setScheduleDate={setScheduleDate}
-            minScheduleDate={localToday()}
             delayMin={delayMin}
             setDelayMin={setDelayMin}
             delayMax={delayMax}
@@ -1349,7 +1330,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
           delayMax={delayMax}
           delayUnit={delayUnit}
           scheduleEnabled={scheduleEnabled}
-          scheduleDate={scheduleDate}
+          scheduleDate={localToday()}
           scheduleTimes={scheduleTimes}
         />
       </div>

@@ -6,18 +6,6 @@ import { Input } from "@/components/ui/input";
 import CustomSelect from "@/components/ui/custom-select";
 import { SectionCard, CheckLabel } from "../../shared/components";
 
-const addDaysToDateInput = (offset) => {
-  const d = new Date();
-  d.setDate(d.getDate() + offset);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-};
-
-const formatDateVi = (dateStr) => {
-  if (!dateStr || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return dateStr || "";
-  const [y, m, d] = dateStr.split("-");
-  return `${d}/${m}/${y}`;
-};
-
 const formatIsoDateTimeVi = (isoStr) => {
   if (!isoStr) return "Chưa xác định";
   const parsed = new Date(isoStr);
@@ -36,9 +24,6 @@ export default function GroupPostingSettingsSection({
   scheduleEnabled,
   setScheduleEnabled,
   onToggleSchedule,
-  scheduleDate,
-  setScheduleDate,
-  minScheduleDate,
   delayMin,
   setDelayMin,
   delayMax,
@@ -175,7 +160,7 @@ export default function GroupPostingSettingsSection({
               </span>
               <div className="min-w-0">
                 <p className="text-base font-semibold text-slate-700">Thời điểm bắt đầu</p>
-                <p className="text-xs text-slate-400">Chọn ngày và khung giờ tự động chạy</p>
+                <p className="text-xs text-slate-400">Chọn giờ bắt đầu trong hôm nay</p>
               </div>
             </div>
             <div className={isLocked ? "pointer-events-none opacity-60" : ""}>
@@ -186,39 +171,6 @@ export default function GroupPostingSettingsSection({
           </div>
 
           <div className={`transition-opacity ${scheduleEnabled ? "opacity-100" : "pointer-events-none opacity-40"}`}>
-            {typeof setScheduleDate === "function" && (
-              <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-200/80 bg-white px-3 py-2">
-                <span className="text-xs font-medium text-slate-600">Ngày chạy</span>
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {[
-                    { label: "Hôm nay", value: addDaysToDateInput(0) },
-                    { label: "Ngày mai", value: addDaysToDateInput(1) },
-                  ].map((preset) => {
-                    const active = scheduleDate === preset.value;
-                    return (
-                      <button
-                        key={preset.label}
-                        type="button"
-                        disabled={isLocked || !scheduleEnabled}
-                        onClick={() => setScheduleDate(preset.value)}
-                        className={`rounded-md border px-2.5 py-1 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${active ? "border-blue-300 bg-blue-50 text-primary" : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"}`}
-                      >
-                        {preset.label}
-                      </button>
-                    );
-                  })}
-                  <Input
-                    type="date"
-                    aria-label="Ngày chạy"
-                    min={minScheduleDate || addDaysToDateInput(0)}
-                    value={scheduleDate || addDaysToDateInput(0)}
-                    disabled={isLocked || !scheduleEnabled}
-                    onChange={(event) => setScheduleDate(event.target.value)}
-                    className="h-8 w-36 bg-white text-xs"
-                  />
-                </div>
-              </div>
-            )}
             <div className="mb-2 flex items-center justify-between gap-2">
               <span className="text-xs font-medium text-slate-500">Khung giờ chạy ({scheduleTimes.length})</span>
               <button type="button" disabled={isLocked || !scheduleEnabled || scheduleTimes.length >= 12} onClick={addScheduleTime} className="inline-flex items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-2 py-1 text-xs font-semibold text-primary hover:bg-blue-100 disabled:cursor-not-allowed disabled:opacity-50">
@@ -251,7 +203,7 @@ export default function GroupPostingSettingsSection({
             {scheduleEnabled && (duplicateTimeWarning || hasDuplicateTimes) && <p role="alert" className="mt-2 text-xs text-red-600">Khung giờ này đã được chọn. Vui lòng chọn giờ khác.</p>}
             {scheduleEnabled && (
               <p className="mt-2 text-xs text-slate-400">
-                Chiến dịch sẽ chạy một lượt tại mỗi khung giờ đã chọn vào ngày {formatDateVi(scheduleDate || addDaysToDateInput(0))} (giờ địa phương).
+                Chiến dịch sẽ chạy một lượt tại mỗi khung giờ đã chọn trong hôm nay (giờ địa phương).
               </p>
             )}
           </div>
