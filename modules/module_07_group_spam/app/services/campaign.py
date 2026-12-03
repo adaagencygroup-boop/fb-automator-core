@@ -52,7 +52,7 @@ def _parse_schedule_datetime(value: Any) -> datetime:
     return parsed
 
 
-def _extract_schedule_times(settings: dict[str, Any] | None) -> list[datetime]:
+def _extract_schedule_times(settings: dict[str, Any] | None, *, today_only: bool = False) -> list[datetime]:
     """Validate and sort configured schedule_times from campaign settings."""
     data = settings or {}
     raw_schedule_times = data.get("schedule_times")
@@ -63,6 +63,10 @@ def _extract_schedule_times(settings: dict[str, Any] | None) -> list[datetime]:
     parsed = sorted(_parse_schedule_datetime(value) for value in raw_schedule_times)
     if len({dt.astimezone(timezone.utc) for dt in parsed}) != len(parsed):
         raise ValueError("Các khung giờ chạy không được trùng nhau")
+    if today_only:
+        for dt in parsed:
+            if dt.date() != datetime.now(dt.tzinfo).date():
+                raise ValueError("Chỉ hỗ trợ hẹn giờ chạy trong ngày hôm nay")
     return parsed
 _INVISIBLE_CHARS = ("\u200b", "\u200c")
 _IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp"}
@@ -2788,16 +2792,16 @@ class CampaignManager:
         self.daily_group_batches: dict[tuple[Any, ...], list[list[GroupItem]]] = {}
 
     def _daily_rotations(self, owner, uids, groups, schedule_times):
-        """Keep one balanced partition per owner/account/group set and local day."""
+        """Keep one balanced partition per owner/account/group set for today."""
         plans = []
         slots_per_day: dict[str, int] = {}
         canonical_groups = tuple(sorted(_group_url(group) for group in groups))
         today = datetime.now().date().isoformat()
         with self.lock:
-            # Only retain current/future scheduled days; a new process starts a new cache.
-            self.daily_group_batches = {key: value for key, value in self.daily_group_batches.items() if key[1] >= today}
-            for target in schedule_times:
-                day = (target.date().isoformat() if target is not None else today)
+            # Only retain today's partition cache; a new day or process starts fresh.
+            self.daily_group_batches = {key: value for key, value in self.daily_group_batches.items() if key[1] == today}
+            for _target in schedule_times:
+                day = today
                 cache_key = (owner, day, tuple(uids), canonical_groups)
                 batches = self.daily_group_batches.get(cache_key)
                 if batches is None:
@@ -2812,12 +2816,16 @@ class CampaignManager:
         return plans
 
     def start(self, payload: dict[str, Any], owner: str | None) -> dict[str, Any]:
+        if isinstance(payload.get("settings"), dict) and "schedule_date" in payload["settings"]:
+            cleaned_settings = dict(payload["settings"])
+            cleaned_settings.pop("schedule_date", None)
+            payload = {**payload, "settings": cleaned_settings}
         if str(payload.get("action_type") or "POST").upper() == "COMMENT":
             settings = dict(payload.get("settings") or {})
             mode, minutes = comment_routing_settings(settings)
             count = comment_target_count(settings)
             payload = {**payload, "settings": {**settings, "comment_routing_mode": mode, "recent_post_minutes": minutes, "comments_per_group": count}}
-        parsed_schedule = _extract_schedule_times(payload.get("settings"))
+        parsed_schedule = _extract_schedule_times(payload.get("settings"), today_only=True)
         now_utc = datetime.now(timezone.utc)
         is_future_scheduled = bool(
             parsed_schedule and parsed_schedule[0].astimezone(timezone.utc) > now_utc
@@ -2927,11 +2935,16 @@ class CampaignManager:
                     continue
             config = dict(row.get("config_json") or {})
             settings = dict(config.get("settings") or {})
+            settings.pop("schedule_date", None)
             try:
                 parsed_times = _extract_schedule_times(settings)
             except ValueError:
                 continue
-            remaining = [dt for dt in parsed_times if dt.astimezone(timezone.utc) > now_utc]
+            remaining = [
+                dt
+                for dt in parsed_times
+                if dt.astimezone(timezone.utc) > now_utc and dt.date() == datetime.now(dt.tzinfo).date()
+            ]
             if not remaining:
                 try:
                     finisher = getattr(self.persistence, "mark_run_finished", None)

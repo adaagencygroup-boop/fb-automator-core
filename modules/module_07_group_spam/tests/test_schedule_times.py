@@ -84,8 +84,9 @@ class ScheduleTimesTests(unittest.TestCase):
 
         manager._run_account = run_account
         now = datetime.now().astimezone()
-        later = (now + timedelta(minutes=30)).isoformat(timespec="seconds")
-        sooner = (now + timedelta(minutes=15)).isoformat(timespec="seconds")
+        end_of_day = now.replace(hour=23, minute=59, second=55, microsecond=0)
+        later = min(now + timedelta(seconds=180), end_of_day).isoformat(timespec="seconds")
+        sooner = min(now + timedelta(seconds=90), end_of_day - timedelta(seconds=10)).isoformat(timespec="seconds")
 
         base_payload = {
             "account_uids": ["account-1"],
@@ -163,8 +164,9 @@ class ScheduleTimesTests(unittest.TestCase):
 
     def test_recover_scheduled_runs_restores_future_slots_finalizes_expired_and_is_idempotent(self):
         now = datetime.now().astimezone()
+        end_of_day = now.replace(hour=23, minute=59, second=55, microsecond=0)
         past_slot = (now - timedelta(minutes=20)).isoformat(timespec="seconds")
-        future_slot = (now + timedelta(minutes=25)).isoformat(timespec="seconds")
+        future_slot = min(now + timedelta(seconds=120), end_of_day).isoformat(timespec="seconds")
 
         pending_rows = [
             {
@@ -223,6 +225,68 @@ class ScheduleTimesTests(unittest.TestCase):
             self.assertEqual(len(recovered["schedule_times"]), 1)
         finally:
             manager.stop("future-run", "owner-a")
+
+    def test_schedule_times_rejects_non_today_date_and_recovery_skips_other_days(self):
+        now = datetime.now().astimezone()
+        tomorrow = (now + timedelta(days=1)).isoformat(timespec="seconds")
+        yesterday = (now - timedelta(days=1)).isoformat(timespec="seconds")
+
+        persistence = MagicMock()
+        manager = CampaignManager(persistence=persistence)
+        base_payload = {
+            "account_uids": ["account-1"],
+            "groups": [{"url": "https://www.facebook.com/groups/test"}],
+            "posts": ["Nội dung thử"],
+            "media": [],
+            "settings": {"threads": 1},
+        }
+
+        for invalid_slot in (tomorrow, yesterday):
+            with self.assertRaisesRegex(ValueError, "ngày hôm nay"):
+                manager.start(
+                    {
+                        **base_payload,
+                        "settings": {"threads": 1, "schedule_date": "2099-01-01", "schedule_times": [invalid_slot]},
+                    },
+                    "owner-a",
+                )
+
+        # Even if schedule_date is passed with an immediate run, it is stripped before saving.
+        persistence.initialize_run.return_value = ("camp-strip", 1)
+        immediate_done = threading.Event()
+        manager._load_accounts = MagicMock(return_value={"account-1": {"uid": "account-1"}})
+        manager._run_account = lambda *_args: immediate_done.set()
+        job = manager.start(
+            {
+                **base_payload,
+                "settings": {"threads": 1, "schedule_date": "2099-01-01"},
+            },
+            "owner-a",
+        )
+        self.assertTrue(immediate_done.wait(timeout=3))
+        saved_config = persistence.initialize_run.call_args.kwargs["config"]
+        self.assertNotIn("schedule_date", saved_config.get("settings") or {})
+
+        # Persisted rows from another day (e.g. tomorrow) are finalized instead of recovered.
+        persistence.load_pending_scheduled_runs.return_value = [
+            {
+                "run_id": "tomorrow-run",
+                "campaign_id": "camp-tmr",
+                "run_number": 1,
+                "owner_key": "owner-a",
+                "campaign_name": "Lịch ngày khác",
+                "action_type": "POST",
+                "started_at": None,
+                "config_json": {
+                    **base_payload,
+                    "settings": {"schedule_times": [tomorrow], "threads": 1},
+                },
+            }
+        ]
+        self.assertEqual(manager.recover_scheduled_runs(), 0)
+        persistence.mark_run_finished.assert_called_once()
+        self.assertEqual(persistence.mark_run_finished.call_args.args[0], "tomorrow-run")
+        manager.stop(job["job_id"], "owner-a")
 
 
 if __name__ == "__main__":
