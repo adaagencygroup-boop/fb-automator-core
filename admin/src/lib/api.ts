@@ -27,6 +27,7 @@ export interface User {
   status: string;
   expired_at: string | null;
   created_at: string;
+  approved_at?: string | null;
   days_remaining: number | null;
   // Login session info
   last_login_at: string | null;
@@ -209,13 +210,13 @@ async function fetchApi(path: string, options?: RequestInit, allowRefresh = true
 
     // A late failure from an old session must not clear a newer login/refresh.
     if (typeof window !== "undefined" && token && localStorage.getItem("admin_token") !== token &&
-        (res.status === 401 || isLocked || (res.status === 403 && path.includes("/auth/refresh")))) {
+      (res.status === 401 || isLocked || (res.status === 403 && path.includes("/auth/refresh")))) {
       if (allowRefresh && !skipRefresh && localStorage.getItem("admin_token")) return fetchApi(path, options, false);
       throw new ApiError("Phản hồi thuộc phiên đăng nhập cũ.", 409, "AUTH_SESSION_CHANGED");
     }
 
     if (res.status === 401 && allowRefresh && !skipRefresh && !isLocked && !isSessionRevoked &&
-        typeof window !== "undefined" && token && !sessionStorage.getItem("pending_logout_modal")) {
+      typeof window !== "undefined" && token && !sessionStorage.getItem("pending_logout_modal")) {
       // A concurrent request may already have renewed this token.
       if (localStorage.getItem("admin_token") === token) await refreshAdminToken();
       return fetchApi(path, options, false);

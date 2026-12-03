@@ -1175,18 +1175,85 @@ def create_seeding_campaign(
         targets_by_id[t.id] = t
         targets_by_fb_id.setdefault(t.fb_id, t)
         targets_by_url.setdefault(t.url, t)
-    # target_id -> {(uid, action)} đang PENDING / RUNNING / SUCCESS (giống điều kiện partial index uq_seeding_tasks_once)
-    active_by_target: dict[int, set[tuple[str, str]]] = {}
     known_target_ids = set(targets_by_id)
+    retry_actions = {"FOLLOW"} if camp_type in ("PAGE", "PROFILE") else post_actions
+    # Campaign còn nằm trong runtime map là đang thực sự chạy trên engine này;
+    # không được giải phóng task của nó. Task dở dang không còn runtime owner
+    # được chuyển FAILED trước khi sinh task mới cho cùng tài khoản/link/action.
+    live_campaign_ids = set(_active_seeding_campaigns)
+    for running_chain in _running_batches.values():
+        live_campaign_ids.update(running_chain)
+    if known_target_ids and used_uids and retry_actions:
+        interrupted_tasks = (
+            db.query(SeedingTask)
+            .join(SeedingCampaign, SeedingCampaign.id == SeedingTask.campaign_id)
+            .filter(
+                SeedingTask.target_id.in_(known_target_ids),
+                SeedingTask.account_uid.in_(used_uids),
+                SeedingTask.action.in_(retry_actions),
+                SeedingTask.status.in_(["PENDING", "RUNNING"]),
+                SeedingCampaign.status.in_(["PENDING", "RUNNING"]),
+            )
+        )
+        if created_by_int is not None:
+            interrupted_tasks = interrupted_tasks.filter(SeedingCampaign.created_by == created_by_int)
+        else:
+            interrupted_tasks = interrupted_tasks.filter(SeedingCampaign.created_by.is_(None))
+
+        interrupted_at = vn_now()
+        affected_campaign_ids = set()
+        for old_task in interrupted_tasks.all():
+            if old_task.campaign_id in live_campaign_ids:
+                continue
+            old_task.status = "FAILED"
+            old_task.error_message = "Chiến dịch bị gián đoạn; lượt chưa hoàn tất được giải phóng để chạy lại."
+            old_task.finished_at = interrupted_at
+            affected_campaign_ids.add(old_task.campaign_id)
+
+        for old_campaign_id in affected_campaign_ids:
+            still_active = db.query(SeedingTask.id).filter(
+                SeedingTask.campaign_id == old_campaign_id,
+                SeedingTask.status.in_(["PENDING", "RUNNING"]),
+            ).first()
+            if not still_active:
+                old_campaign = db.query(SeedingCampaign).filter(
+                    SeedingCampaign.id == old_campaign_id
+                ).first()
+                if old_campaign:
+                    old_campaign.status = "FAILED"
+                    old_campaign.finished_at = interrupted_at
+        if affected_campaign_ids:
+            db.flush()
+
+    # SUCCESS ngăn tương tác lặp; PENDING/RUNNING còn hoạt động ở engine khác
+    # thì từ chối để tránh chạy trùng đồng thời.
+    active_by_target: dict[int, set[tuple[str, str]]] = {}
     if known_target_ids:
-        for t_uid, t_target_id, t_action in (
-            db.query(SeedingTask.account_uid, SeedingTask.target_id, SeedingTask.action)
+        active_rows = (
+            db.query(SeedingTask.account_uid, SeedingTask.target_id, SeedingTask.action, SeedingTask.status)
             .filter(
                 SeedingTask.target_id.in_(known_target_ids),
                 SeedingTask.status.in_(["PENDING", "RUNNING", "SUCCESS"]),
             )
             .all()
-        ):
+        )
+        selected_target_ids = set()
+        for idx, item in enumerate(req.targets):
+            target = targets_by_id.get(item.id) if item.id is not None else (
+                targets_by_fb_id.get(item_fb_ids[idx]) or targets_by_url.get(item.url)
+            )
+            if target:
+                selected_target_ids.add(target.id)
+        selected_uids = set(used_uids)
+        selected_actions = set(retry_actions)
+        for t_uid, t_target_id, t_action, t_status in active_rows:
+            if t_target_id not in selected_target_ids or t_uid not in selected_uids or t_action not in selected_actions:
+                continue
+            if t_status in ("PENDING", "RUNNING"):
+                raise HTTPException(
+                    status_code=409,
+                    detail="Tài khoản và mục tiêu này đang được xử lý ở một luồng khác. Hãy chờ hoặc dừng luồng đó rồi thử lại.",
+                )
             active_by_target.setdefault(t_target_id, set()).add((t_uid, t_action))
 
     for idx, item in enumerate(req.targets):
@@ -3028,6 +3095,9 @@ def list_seeding_campaigns(
     all_records: bool = Query(
         False, description="Lấy toàn bộ bản ghi theo bộ lọc không giới hạn phân trang (dành cho xuất Excel)"
     ),
+    terminal_only: bool = Query(
+        False, description="Chỉ lấy chiến dịch đã kết thúc (dành cho trang lịch sử)"
+    ),
     page: int = Query(1, ge=1),
     page_size: int = Query(10, ge=1, le=100000),
     request: Request = None,
@@ -3036,6 +3106,14 @@ def list_seeding_campaigns(
 ):
     """Lấy danh sách lịch sử chiến dịch seeding thật trong DB kèm bộ lọc phân quyền người dùng (created_by) & phân trang."""
     q = db.query(SeedingCampaign)
+
+    # Trang lịch sử chỉ liệt kê các chiến dịch đã có kết quả cuối cùng.
+    # Trong Module 8 trạng thái thành công của campaign là COMPLETED;
+    # FAILED và STOPPED là các kết quả kết thúc không thành công.
+    if terminal_only:
+        q = q.filter(SeedingCampaign.status.in_(
+            ["SUCCESS", "COMPLETED", "FAILED", "STOPPED"]
+        ))
 
     # ─── PHÂN QUYỀN HIỂN THỊ THEO CREATED_BY ───
     # Seeding của user nào thì CHỈ hiển thị cho mỗi user đó. Admin được xem tất cả.
@@ -3063,7 +3141,7 @@ def list_seeding_campaigns(
     if status and status.upper().strip() not in ("ALL", "TẤT CẢ", "TAT_CA", ""):
         clean_status = status.upper().strip()
         if clean_status in ("HOÀN THÀNH", "COMPLETED", "SUCCESS"):
-            q = q.filter(SeedingCampaign.status == "COMPLETED")
+            q = q.filter(SeedingCampaign.status.in_(["SUCCESS", "COMPLETED"]))
         elif clean_status in ("ĐANG CHẠY", "RUNNING"):
             q = q.filter(SeedingCampaign.status == "RUNNING")
         elif clean_status in ("KHÔNG HOÀN THÀNH", "FAILED", "STOPPED", "THẤT BẠI"):
@@ -3118,8 +3196,44 @@ def list_seeding_campaigns(
     else:
         items = ordered_q.offset((page - 1) * page_size).limit(page_size).all()
 
+    # Lịch sử hiển thị kết quả theo tài khoản: một tài khoản có thể có nhiều
+    # task (REACT/COMMENT/SHARE), nhưng chỉ được tính một lần trong mỗi cột.
+    account_results_by_campaign: dict[int, list[tuple[int, int, int]]] = {}
+    campaign_ids = [c.id for c in items]
+    if campaign_ids:
+        account_task_rows = (
+            db.query(
+                SeedingTask.campaign_id,
+                SeedingTask.account_uid,
+                func.count(SeedingTask.id),
+                func.sum(case((SeedingTask.status == "SUCCESS", 1), else_=0)),
+                func.sum(case((SeedingTask.status == "FAILED", 1), else_=0)),
+            )
+            .filter(SeedingTask.campaign_id.in_(campaign_ids))
+            .group_by(SeedingTask.campaign_id, SeedingTask.account_uid)
+            .all()
+        )
+        for campaign_id, _uid, task_count, success_count, failed_count in account_task_rows:
+            account_results_by_campaign.setdefault(campaign_id, []).append(
+                (int(task_count or 0), int(success_count or 0), int(failed_count or 0))
+            )
+
     results = []
     for c in items:
+        account_results = account_results_by_campaign.get(c.id)
+        if account_results:
+            successful_accounts = sum(
+                1 for task_count, success_count, failed_count in account_results
+                if task_count > 0 and success_count == task_count and failed_count == 0
+            )
+            failed_accounts = sum(
+                1 for _task_count, _success_count, failed_count in account_results
+                if failed_count > 0
+            )
+        else:
+            # Tương thích các campaign cũ không còn task chi tiết.
+            successful_accounts = c.total_success or 0
+            failed_accounts = c.total_failed or 0
         results.append(
             {
                 "id": c.id,
@@ -3140,8 +3254,8 @@ def list_seeding_campaigns(
                 ],
                 "account_count": c.account_count,
                 "total_planned": c.total_planned,
-                "total_success": c.total_success,
-                "total_failed": c.total_failed,
+                "total_success": successful_accounts,
+                "total_failed": failed_accounts,
                 "status": c.status,
                 "status_display": "Hoàn thành"
                 if c.status == "COMPLETED"
@@ -3438,6 +3552,9 @@ def get_seeding_stats(
         func.coalesce(func.sum(SeedingCampaign.total_success), 0),
         func.coalesce(func.sum(SeedingCampaign.total_failed), 0),
     )
+    terminal_statuses = ["SUCCESS", "COMPLETED", "FAILED", "STOPPED"]
+    q = q.filter(SeedingCampaign.status.in_(terminal_statuses))
+    sums_q = sums_q.filter(SeedingCampaign.status.in_(terminal_statuses))
 
     if current_user:
         role = (

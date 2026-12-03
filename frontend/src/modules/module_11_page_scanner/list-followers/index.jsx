@@ -202,8 +202,14 @@ export default function PageScannerListFollowers() {
         no_list: id === NO_LIST_ID ? true : undefined,
       })
         .then((data) => {
-          setItems(data.items || []);
-          setTotal(data.total || 0);
+          const rows = data.items || [];
+          const tot = Number(data.total) || 0;
+          if (p > 1 && rows.length === 0 && tot > 0) {
+            const lastPage = Math.max(1, Math.ceil(tot / pageSize));
+            if (lastPage < p) return load(lastPage);
+          }
+          setItems(rows);
+          setTotal(tot);
           setPage(p);
           setSelectedIds([]);
         })
@@ -352,6 +358,7 @@ export default function PageScannerListFollowers() {
     if (n == null) return;
     setSelectedIds([]);
     loadLists(); // xoá follower → tự gỡ khỏi danh mục, cập nhật số đếm
+    loadPages(); // cập nhật số đếm "Tất cả followers" & "Page đã quét"
     reload(page);
   };
 

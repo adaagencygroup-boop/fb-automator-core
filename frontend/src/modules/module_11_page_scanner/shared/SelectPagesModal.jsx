@@ -1077,16 +1077,7 @@ export function SelectPagesModal({ open, onClose, selectedPages = [], onConfirm,
   const handleMoved = (res) => {
     reloadSavedLists();
     loadUnlistedKeys();
-    const destId = res?.category?.id;
-    const srcId = res?.source_category?.id ?? activeListId;
-    if (destId != null || srcId != null) {
-      setListKeysMap((prev) => {
-        const next = { ...prev };
-        if (destId != null) delete next[destId];
-        if (srcId != null) delete next[srcId];
-        return next;
-      });
-    }
+    setListKeysMap({});
     if (res?.source_category?.id != null && moveKeys?.length) {
       const movedSet = new Set(moveKeys);
       setDraftKeys((prev) => prev.filter((k) => !movedSet.has(k)));
