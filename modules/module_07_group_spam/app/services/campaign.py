@@ -435,6 +435,7 @@ class CampaignJob:
             percent = round(self.completed_steps * 100 / self.total_steps) if self.total_steps else 0
             return {
                 "campaign_id": self.campaign_id,
+                "campaign_name": str(self.payload.get("name") or self.payload.get("campaign_name") or "").strip(),
                 "run_number": self.run_number,
                 "action_type": str(self.payload.get("action_type") or "POST").upper(),
                 "job_id": self.id,
@@ -1917,15 +1918,45 @@ class FacebookGroupPoster:
                     return f"{url}#message-{hashlib.sha256(normalized.encode('utf-8')).hexdigest()}"
             return ""
 
+        def reveal_header_links(candidate):
+            try:
+                anchors = driver.execute_script(
+                    """
+                    const root = arguments[0];
+                    const nodes = [...root.querySelectorAll('a[role="link"]')]
+                      .filter(node => !node.closest('[role="article"]') || node.closest('[role="article"]') === root)
+                      .slice(0, 2);
+                    for (const el of nodes) {
+                      el.dispatchEvent(new PointerEvent('pointerover', { bubbles: true }));
+                      el.dispatchEvent(new PointerEvent('pointerenter', { bubbles: false }));
+                      el.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+                      el.dispatchEvent(new FocusEvent('focus', { bubbles: true }));
+                    }
+                    return nodes;
+                    """,
+                    candidate,
+                ) or []
+                if anchors:
+                    try:
+                        from selenium.webdriver.common.action_chains import ActionChains
+
+                        for anchor in anchors[:2]:
+                            ActionChains(driver).move_to_element(anchor).perform()
+                    except Exception:
+                        pass
+                self.cancel.wait(0.15)
+            except Exception:
+                pass
+
         def candidate_timestamp(candidate, key):
             if key in observed_times:
                 return observed_times[key]
             values = driver.execute_script(
                 """
                 const root = arguments[0];
-                const nodes = root.querySelectorAll('time,abbr,[data-utime],a[href*="/posts/"],a[href*="/permalink/"],a[href*="story_fbid="]');
+                const nodes = root.querySelectorAll('time,abbr,[data-utime],a[href*="/posts/"],a[href*="/permalink/"],a[href*="story_fbid="],a[role="link"]');
                 return [...nodes].filter(node => !node.closest('[role="article"]') || node.closest('[role="article"]') === root)
-                    .slice(0, 20).flatMap(node => [
+                    .slice(0, 25).flatMap(node => [
                         {value:node.getAttribute('data-utime'), explicit:true},
                         {value:node.getAttribute('datetime'), explicit:true},
                         {value:node.getAttribute('title'), explicit:false},
@@ -1938,9 +1969,9 @@ class FacebookGroupPoster:
             parsed = []
             for item in values:
                 value = str(item.get("value") or "").strip()
-                if not item.get("explicit") and not re.fullmatch(
-                    r"just now|vừa xong|vừa đăng|now|\d+\s*(?:seconds?|secs?|s|giây|minutes?|mins?|m|phút|hours?|hrs?|h|giờ)(?:\s*(?:ago|trước))?", value, re.I,
-                ):
+                if not value:
+                    continue
+                if not item.get("explicit") and re.fullmatch(r"\d+(?:\.\d+)?", value):
                     continue
                 stamp = post_timestamp(value, now)
                 if stamp is not None:
@@ -1959,6 +1990,9 @@ class FacebookGroupPoster:
                 if any(marker in text for marker in ("turned off commenting", "comments are turned off", "đã tắt bình luận", "bình luận đã bị tắt")):
                     return False
                 key = post_key(candidate)
+                if not key and recent_post_minutes is not None:
+                    reveal_header_links(candidate)
+                    key = post_key(candidate)
                 if not key or key in excluded_post_keys:
                     return False
                 if recent_post_minutes is not None:
@@ -2990,9 +3024,26 @@ class CampaignManager:
                         future.result()
 
             if job.cancel.is_set():
-                job.status = "FAILED"
+                job.status = "STOPPED"
                 job.message = "Chiến dịch đã dừng theo yêu cầu"
                 job.log("WARNING", "Chiến dịch đã dừng theo yêu cầu")
+            elif (
+                action_type == "COMMENT"
+                and routing_mode == "recent_first"
+                and job.failed == 0
+                and job.pending_actions == 0
+                and job.skipped > 0
+            ):
+                job.status = "COMPLETED"
+                job.message = (
+                    f"Đã bình luận thành công {job.success}/{job.total} lượt "
+                    f"(bỏ qua {job.skipped} nhóm không có bài mới hợp lệ)"
+                )
+                job.log(
+                    "SUCCESS",
+                    f"Chiến dịch đã hoàn thành: {job.success}/{job.total} lượt bình luận thành công, "
+                    f"bỏ qua {job.skipped} nhóm không có bài mới hợp lệ.",
+                )
             elif (job.failed or job.skipped) and job.success:
                 job.status = "FAILED"
                 job.message = f"Thất bại một phần: {job.success} thành công, {job.pending_actions} chờ duyệt, {job.failed} thất bại"
@@ -3010,7 +3061,7 @@ class CampaignManager:
                 job.message = f"Đã {action_label} thành công {job.success}/{job.total} lượt"
                 job.log("SUCCESS", f"Chiến dịch đã hoàn thành thành công! Tổng cộng {job.success}/{job.total} lượt {action_label}.")
         except InterruptedError:
-            job.status = "FAILED"
+            job.status = "STOPPED"
             job.message = "Chiến dịch đã dừng theo yêu cầu"
         except Exception as exc:
             job.status = "FAILED"
@@ -3373,7 +3424,7 @@ class CampaignManager:
 
     def _persist_final_results(self, job: CampaignJob) -> None:
         """Finalize the PostgreSQL run summary and keep campaign media on the local machine."""
-        if job.status != "COMPLETED":
+        if job.status not in TERMINAL_STATES:
             job.status = "FAILED"
 
         try:

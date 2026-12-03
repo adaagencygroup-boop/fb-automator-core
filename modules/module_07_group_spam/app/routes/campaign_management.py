@@ -161,7 +161,8 @@ def list_campaigns(
             COALESCE(lr.started_at, lr.finished_at, lr.synced_at) AS last_run_at,
             lr.status AS latest_status,
             COALESCE(rc.total_runs, 0) AS total_runs,
-            COALESCE(ac.total_accounts_run, 0) AS total_accounts_run
+            COALESCE(ac.total_accounts_run, 0) AS total_accounts_run,
+            COALESCE(ac.total_interactions, 0) AS total_interactions
         FROM group_spam_campaigns c
         LEFT JOIN LATERAL (
             SELECT r.started_at, r.finished_at, r.synced_at, r.status
@@ -177,7 +178,9 @@ def list_campaigns(
             {run_owner_clause}
         ) rc ON TRUE
         LEFT JOIN LATERAL (
-            SELECT COUNT(DISTINCT l.account_uid) AS total_accounts_run
+            SELECT
+                COUNT(DISTINCT l.account_uid) AS total_accounts_run,
+                COUNT(*) FILTER (WHERE l.status = 'SUCCESS') AS total_interactions
             FROM group_spam_logs l
             WHERE l.campaign_id = c.campaign_id
             {log_owner_clause}
@@ -203,6 +206,7 @@ def list_campaigns(
             "last_run_at": row["last_run_at"] or row["created_at"],
             "status": st,
             "total_accounts_run": row.get("total_accounts_run") or 0,
+            "total_interactions": row.get("total_interactions") or 0,
             "total_runs": row.get("total_runs") or 0,
         })
 

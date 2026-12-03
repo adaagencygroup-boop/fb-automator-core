@@ -199,7 +199,6 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
     setPostWarmInteraction(true);
     setPostTransformContent(true);
     setIsPostingSettingsLocked(false);
-    setCampaignProgress(null);
     setRunState("idle");
     setFormResetVersion((version) => version + 1);
     await clearGroupPostDraft(draftScope);
@@ -546,15 +545,17 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
           setRunState("idle");
           setJobId(null);
           if (job.status === "COMPLETED" || (job.status === "PARTIAL" && job.success > 0)) {
+            const title = job.campaign_name || job.name || `Chiến dịch ${actionLabel} nhóm`;
+            const detail = job.message || `${job.success || 0}/${job.total || 0} lượt ${actionLabel} thành công.`;
             toast.success({
               key: `group-${draftScope}-completed-${job.job_id}`,
               title: "CHIẾN DỊCH HOÀN TẤT",
-              message: `${job.name || job.campaign_name || `Chiến dịch ${actionLabel} nhóm`}: ${job.success || 0}/${job.total || 0} nhóm thành công.`,
+              message: `${title}: ${detail}`,
               duration: 8000,
             });
             void resetCompletedRun();
           } else if (job.status === "STOPPED") {
-            toast.info(job.message, "ĐÃ DỪNG CHIẾN DỊCH");
+            toast.info(job.message || "Chiến dịch đã dừng theo yêu cầu", "ĐÃ DỪNG CHIẾN DỊCH");
           } else {
             toast.error(job.message, "CHIẾN DỊCH KẾT THÚC");
           }

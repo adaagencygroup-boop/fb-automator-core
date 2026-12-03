@@ -91,12 +91,14 @@ class ActionType(str, Enum):
 
 class CampaignStatus(str, Enum):
     COMPLETED = "COMPLETED"
+    STOPPED = "STOPPED"
     FAILED = "FAILED"
 
 
 # Tập hợp các trạng thái kết thúc (không thể tiếp tục chạy)
 TERMINAL_STATES: Set[str] = {
     CampaignStatus.COMPLETED.value,
+    CampaignStatus.STOPPED.value,
     CampaignStatus.FAILED.value,
 }
 

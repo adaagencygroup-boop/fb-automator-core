@@ -3,7 +3,10 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import unittest
+from unittest.mock import MagicMock, patch
 
+from modules.module_07_group_spam.app.core.constants import CampaignStatus, TERMINAL_STATES
+from modules.module_07_group_spam.app.routes import campaign_management
 from modules.module_07_group_spam.app.services.campaign import CampaignJob, CampaignManager, _canonical_post_key
 from modules.module_07_group_spam.app.services.comment_routing import (
     comment_routing_settings,
@@ -57,6 +60,89 @@ class CommentRoutingTests(unittest.TestCase):
         self.assertIn("post:123", job.claimed_posts)
         CampaignManager._release_post(job, "post:123")
         self.assertTrue(CampaignManager._claim_post(job, "post:123"))
+
+    def test_post_timestamp_accepts_vietnamese_shorthand_and_separators(self):
+        now = datetime(2026, 12, 3, 11, 30, tzinfo=timezone.utc)
+        self.assertEqual(post_timestamp("5 p", now), now.timestamp() - 300)
+        self.assertEqual(post_timestamp("2 g", now), now.timestamp() - 7200)
+        self.assertEqual(post_timestamp("15 phút ·", now), now.timestamp() - 900)
+        self.assertEqual(post_timestamp("30 ph trước", now), now.timestamp() - 1800)
+        self.assertEqual(post_timestamp("khoảng 10 phút", now), now.timestamp() - 600)
+        self.assertEqual(post_timestamp("mới xong", now), now.timestamp())
+        for ambiguous in ("yesterday", "hôm qua", "2 ngày", "2d", "2026-12-02 11:00:00"):
+            with self.subTest(value=ambiguous):
+                self.assertIsNone(post_timestamp(ambiguous, now))
+
+    def test_recent_first_marks_completed_when_groups_only_skipped(self):
+        groups = [{"key": str(i), "url": f"https://www.facebook.com/groups/{i}"} for i in range(2)]
+        manager = CampaignManager(persistence=MagicMock())
+        manager._load_accounts = MagicMock(return_value={"a": {"uid": "a"}})
+
+        def run_account(job, account, assigned):
+            job.completed += len(assigned)
+            job.success += 1
+            job.skipped += len(assigned) - 1
+            job.completed_steps += 2 * len(assigned)
+
+        manager._run_account = run_account
+        job = CampaignJob(id="recent-skip-ok", owner="owner", payload={
+            "name": "Mode 3 Skip Ok",
+            "action_type": "COMMENT",
+            "account_uids": ["a"],
+            "groups": groups,
+            "posts": ["hi"],
+            "settings": {"comment_routing_mode": "recent_first", "recent_post_minutes": 60, "threads": 1},
+        })
+        manager._run(job)
+        self.assertEqual(job.status, "COMPLETED")
+        self.assertIn("bỏ qua 1 nhóm", job.message)
+
+    def test_cancelled_run_marks_stopped_and_public_exposes_campaign_name(self):
+        manager = CampaignManager(persistence=MagicMock())
+        manager._load_accounts = MagicMock(return_value={"a": {"uid": "a"}})
+        job = CampaignJob(id="stopped-test", owner="owner", payload={
+            "name": "My Campaign",
+            "action_type": "COMMENT",
+            "account_uids": ["a"],
+            "groups": [{"key": "1", "url": "https://www.facebook.com/groups/1"}],
+            "posts": ["hi"],
+            "settings": {"comment_routing_mode": "recent_first", "threads": 1},
+        })
+        self.assertEqual(job.public()["campaign_name"], "My Campaign")
+        job.cancel.set()
+        manager._run(job)
+        self.assertEqual(job.status, CampaignStatus.STOPPED.value)
+        self.assertIn(job.status, TERMINAL_STATES)
+        self.assertEqual(job.message, "Chiến dịch đã dừng theo yêu cầu")
+
+    def test_list_campaigns_returns_total_interactions(self):
+        fake_row = {
+            "id": "camp-1",
+            "name": "Test",
+            "description": "",
+            "action_type": "COMMENT",
+            "created_at": "2026-12-03T04:00:00+00:00",
+            "last_run_at": "2026-12-03T04:01:00+00:00",
+            "latest_status": "COMPLETED",
+            "total_runs": 1,
+            "total_accounts_run": 1,
+            "total_interactions": 7,
+        }
+        fake_db = MagicMock()
+        fake_db.fetch_all.return_value = [fake_row]
+        with patch.object(campaign_management, "db", fake_db):
+            response = campaign_management.list_campaigns(
+                q=None,
+                time_filter="all",
+                from_date=None,
+                to_date=None,
+                action_type="ALL",
+                status="ALL",
+                owner="37",
+            )
+        executed_sql = fake_db.fetch_all.call_args[0][0]
+        self.assertIn("total_interactions", executed_sql)
+        self.assertEqual(response["campaigns"][0]["total_interactions"], 7)
 
 
 if __name__ == "__main__":
