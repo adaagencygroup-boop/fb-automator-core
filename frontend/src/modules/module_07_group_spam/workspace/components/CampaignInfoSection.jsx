@@ -26,9 +26,9 @@ export default function CampaignInfoSection({
           <div className="mb-4 flex items-center gap-2 rounded-lg border border-blue-200 bg-blue-50/70 p-3 text-xs text-blue-800">
             <RefreshCw className="size-4 shrink-0 text-blue-600" />
             <div>
-              <p className="font-semibold">Chạy lại chiến dịch</p>
+              <p className="font-semibold">Chỉnh sửa chiến dịch</p>
               <p className="text-[11px] text-blue-600">
-                Đang nạp lại cấu hình từ lượt chạy trước của chiến dịch <strong>{campaignName}</strong>. Hệ thống sẽ tạo lượt chạy mới và giữ nguyên lịch sử cũ.
+                Đang chỉnh sửa cấu hình <strong>{campaignName}</strong>. Khi bắt đầu, hệ thống sẽ tạo lượt chạy mới và giữ nguyên lịch sử cũ.
               </p>
             </div>
           </div>

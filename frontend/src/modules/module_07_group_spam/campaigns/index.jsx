@@ -1,15 +1,19 @@
 "use client";
 
-import React, { useState, useMemo } from "react";
+import React, { useState, useMemo, useEffect, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import { Download } from "lucide-react";
 import { toast } from "@/lib/toast";
 import { PageHeader } from "../shared/components";
 import {
   getGroupCampaignRerunConfig,
+  getCurrentGroupCampaign,
+  runGroupCampaign,
+  pauseGroupCampaign,
+  resumeGroupCampaign,
+  stopGroupCampaign,
 } from "../service";
-import { CampaignDetailDialog } from "./detail";
-import { useDebouncedSearch, useGroupCampaigns, useDeleteGroupCampaign } from "../shared/queries";
+import { useDebouncedSearch, useGroupCampaigns, useDeleteGroupCampaign, useInvalidateGroupResults } from "../shared/queries";
 import QueryFeedback from "../shared/QueryFeedback";
 import CampaignStatsSection from "./components/CampaignStatsSection";
 import CampaignFilterSection from "./components/CampaignFilterSection";
@@ -21,7 +25,9 @@ const ITEMS_PER_PAGE = 10;
 export default function GroupCampaignsModule() {
   const router = useRouter();
 
-  const [activeDetailCampaign, setActiveDetailCampaign] = useState(null);
+  const [activeJob, setActiveJob] = useState(null);
+  const [busyCampaignId, setBusyCampaignId] = useState(null);
+  const invalidateGroupResults = useInvalidateGroupResults();
 
   // Bộ lọc
   const [searchQuery, setSearchQuery] = useState("");
@@ -58,6 +64,22 @@ export default function GroupCampaignsModule() {
     setter(value);
     setCurrentPage(1);
   };
+
+  const refreshActiveJob = useCallback(async () => {
+    try {
+      const job = await getCurrentGroupCampaign();
+      const status = String(job?.status || "").toUpperCase();
+      setActiveJob(["QUEUED", "RUNNING", "PAUSED", "STOPPING", "SCHEDULED"].includes(status) ? job : null);
+    } catch {
+      // Keep the last known state when the brief status poll fails.
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshActiveJob();
+    const timer = window.setInterval(() => void refreshActiveJob(), 2000);
+    return () => window.clearInterval(timer);
+  }, [refreshActiveJob]);
 
   const stats = useMemo(() => {
     const total = campaigns.length;
@@ -126,9 +148,9 @@ export default function GroupCampaignsModule() {
     }
   };
 
-  const handleRerun = async (campaign) => {
+  const handleEdit = async (campaign) => {
     try {
-      toast.info(`Đang nạp cấu hình chạy lại cho "${campaign.name}"...`, "CHẠY LẠI CHIẾN DỊCH");
+      toast.info(`Đang mở cấu hình chiến dịch "${campaign.name}"...`, "CHỈNH SỬA CHIẾN DỊCH");
       const rerunData = await getGroupCampaignRerunConfig(campaign.id);
       sessionStorage.setItem("fb_rerun_campaign", JSON.stringify(rerunData));
 
@@ -138,7 +160,63 @@ export default function GroupCampaignsModule() {
         router.push("/groups/post");
       }
     } catch (err) {
-      toast.error(err.message || "Không thể nạp cấu hình chạy lại", "LỖI CHẠY LẠI");
+      toast.error(err.message || "Không thể mở cấu hình chiến dịch", "LỖI CHỈNH SỬA");
+    }
+  };
+
+  const handleStart = async (campaign) => {
+    setBusyCampaignId(campaign.id);
+    try {
+      const saved = await getGroupCampaignRerunConfig(campaign.id);
+      const config = saved?.config || {};
+      const settings = { ...(config.settings || {}), schedule_times: [] };
+      delete settings.schedule_at;
+      delete settings.schedule_date;
+      const started = await runGroupCampaign({
+        ...config,
+        campaign_id: campaign.id,
+        name: campaign.name,
+        description: campaign.description || "",
+        action_type: campaign.action_type,
+        settings,
+      });
+      if (started?.job_id) setActiveJob(started);
+      toast.success(`Đã bắt đầu chiến dịch "${campaign.name}".`, "CHIẾN DỊCH ĐANG CHẠY");
+      await Promise.all([campaignQuery.refetch(), refreshActiveJob()]);
+      invalidateGroupResults();
+    } catch (err) {
+      toast.error(err.message || "Không thể bắt đầu chiến dịch", "LỖI BẮT ĐẦU");
+    } finally {
+      setBusyCampaignId(null);
+    }
+  };
+
+  const handleTogglePause = async (campaign, job) => {
+    setBusyCampaignId(campaign.id);
+    try {
+      const updated = job.status === "PAUSED"
+        ? await resumeGroupCampaign(job.job_id)
+        : await pauseGroupCampaign(job.job_id);
+      setActiveJob(updated);
+      toast.success(updated.status === "PAUSED" ? "Chiến dịch đã tạm dừng." : "Chiến dịch đã tiếp tục chạy.", updated.status === "PAUSED" ? "ĐÃ TẠM DỪNG" : "ĐANG CHẠY");
+    } catch (err) {
+      toast.error(err.message || "Không thể cập nhật trạng thái chiến dịch", "LỖI CẬP NHẬT");
+      void refreshActiveJob();
+    } finally {
+      setBusyCampaignId(null);
+    }
+  };
+
+  const handleStop = async (campaign, job) => {
+    setBusyCampaignId(campaign.id);
+    try {
+      const updated = await stopGroupCampaign(job.job_id);
+      setActiveJob(updated);
+      toast.info("Đã gửi yêu cầu dừng. Tác vụ hiện tại sẽ kết thúc trước khi chiến dịch dừng hẳn.", "ĐANG DỪNG CHIẾN DỊCH");
+    } catch (err) {
+      toast.error(err.message || "Không thể dừng chiến dịch", "LỖI DỪNG");
+    } finally {
+      setBusyCampaignId(null);
     }
   };
 
@@ -157,17 +235,9 @@ export default function GroupCampaignsModule() {
 
   return (
     <div className="space-y-3">
-      <CampaignDetailDialog
-        open={Boolean(activeDetailCampaign)}
-        onOpenChange={(open) => {
-          if (!open) setActiveDetailCampaign(null);
-        }}
-        campaignId={activeDetailCampaign?.id}
-      />
-
       <PageHeader
         heading="Quản lý chiến dịch nhóm Facebook"
-        desc="Tra cứu, xem chi tiết kết quả và chạy lại các chiến dịch đã thực hiện."
+        desc="Theo dõi chiến dịch đang chạy, bắt đầu lại, tạm dừng, dừng hẳn hoặc chỉnh sửa cấu hình cho lượt chạy tiếp theo."
         button={{
           label: "Xuất dữ liệu",
           icon: <Download className="size-3.5 text-slate-500" />,
@@ -207,12 +277,17 @@ export default function GroupCampaignsModule() {
         totalPages={totalPages}
         itemsPerPage={ITEMS_PER_PAGE}
         onPageChange={setCurrentPage}
-        onView={(camp) => camp && setActiveDetailCampaign(camp)}
-        onRerun={handleRerun}
+        onView={(camp) => camp && router.push(`/groups/campaigns/detail/?id=${encodeURIComponent(camp.id)}`)}
+        onStart={handleStart}
+        onTogglePause={handleTogglePause}
+        onStop={handleStop}
+        onEdit={handleEdit}
         onDelete={(camp) => {
           setCampaignToDelete(camp);
           setDeleteModalOpen(true);
         }}
+        activeJob={activeJob}
+        busyCampaignId={busyCampaignId}
       />
 
       <CampaignDeleteDialog

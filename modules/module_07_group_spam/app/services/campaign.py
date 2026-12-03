@@ -33,7 +33,7 @@ AccountItem = AccountDTO | dict[str, Any]
 
 
 _SPINTAX_RE = re.compile(r"\{([^{}]+)\}")
-EXECUTING_STATES = {"QUEUED", "RUNNING", "STOPPING"}
+EXECUTING_STATES = {"QUEUED", "RUNNING", "PAUSED", "STOPPING"}
 
 
 def _parse_schedule_datetime(value: Any) -> datetime:
@@ -450,7 +450,11 @@ class CampaignJob:
     campaign_id: str | None = None
     run_number: int = 1
     cancel: threading.Event = field(default_factory=threading.Event, repr=False)
+    resume_event: threading.Event = field(default_factory=threading.Event, repr=False)
     lock: threading.RLock = field(default_factory=threading.RLock, repr=False)
+
+    def __post_init__(self):
+        self.resume_event.set()
 
     def log(self, level: LogLevel | str, message: str) -> None:
         try:
@@ -2908,6 +2912,7 @@ class CampaignManager:
         if job.status not in TERMINAL_STATES:
             was_scheduled = job.status == "SCHEDULED"
             job.cancel.set()
+            job.resume_event.set()
             with job.lock:
                 job.status = "STOPPING"
                 job.next_run_at = None
@@ -2916,6 +2921,34 @@ class CampaignManager:
                 "WARNING",
                 "Đang hủy lịch hẹn chiến dịch" if was_scheduled else "Đang dừng chiến dịch sau thao tác hiện tại",
             )
+        return job.public()
+
+    def pause(self, job_id: str, owner: str | None) -> dict[str, Any] | None:
+        with self.lock:
+            job = self.jobs.get(job_id)
+        if not job or job.owner != owner:
+            return None
+        with job.lock:
+            if job.status != "RUNNING":
+                return job.public()
+            job.status = "PAUSED"
+            job.resume_event.clear()
+        job.log("WARNING", "Chiến dịch đã tạm dừng sau thao tác hiện tại")
+        self._sync_run(job)
+        return job.public()
+
+    def resume(self, job_id: str, owner: str | None) -> dict[str, Any] | None:
+        with self.lock:
+            job = self.jobs.get(job_id)
+        if not job or job.owner != owner:
+            return None
+        with job.lock:
+            if job.status != "PAUSED":
+                return job.public()
+            job.status = "RUNNING"
+            job.resume_event.set()
+        job.log("INFO", "Chiến dịch tiếp tục chạy")
+        self._sync_run(job)
         return job.public()
 
     def recover_scheduled_runs(self) -> int:
@@ -3026,6 +3059,25 @@ class CampaignManager:
     def _wait(cancel: threading.Event, seconds: float) -> bool:
         return cancel.wait(max(0, seconds))
 
+    @staticmethod
+    def _wait_for_resume(job: CampaignJob) -> bool:
+        while not job.resume_event.wait(0.25):
+            if job.cancel.is_set():
+                return False
+        return not job.cancel.is_set()
+
+    @classmethod
+    def _wait_job(cls, job: CampaignJob, seconds: float) -> bool:
+        remaining = max(0.0, seconds)
+        while remaining > 0:
+            if not cls._wait_for_resume(job):
+                return True
+            started = time.monotonic()
+            if job.cancel.wait(min(remaining, 0.25)):
+                return True
+            remaining -= time.monotonic() - started
+        return not cls._wait_for_resume(job)
+
     def _initialize_persistence(self, job: CampaignJob) -> None:
 
         action_type = str(job.payload.get("action_type") or "POST").upper()
@@ -3125,14 +3177,14 @@ class CampaignManager:
                     elapsed += random.randint(phase_min, phase_max)
 
             def run_account(uid: str, items: list[dict[str, Any]], slot_started_at: float) -> None:
-                if job.cancel.is_set():
+                if not self._wait_for_resume(job):
                     return
                 phase_delay = phase_delays.get(uid, 0)
                 if phase_delay:
                     remaining_phase = max(0.0, (slot_started_at + phase_delay) - time.monotonic())
                     if remaining_phase >= 0.5:
                         job.log("INFO", f"[{uid}] Khởi chạy sau {int(round(remaining_phase))} giây theo cấu hình lệch pha")
-                        if self._wait(job.cancel, remaining_phase):
+                        if self._wait_job(job, remaining_phase):
                             return
                 job.log("INFO", f"[{uid}] Bắt đầu xử lý {len(items)} nhóm")
                 try:
@@ -3146,7 +3198,7 @@ class CampaignManager:
                         job.log("SUCCESS", f"[{uid}] Đã xử lý xong")
 
             for slot_number, target in enumerate(schedule_times, start=1):
-                if job.cancel.is_set():
+                if not self._wait_for_resume(job):
                     raise InterruptedError()
                 if target is not None:
                     seconds = (target - datetime.now(target.tzinfo)).total_seconds()
@@ -3157,13 +3209,13 @@ class CampaignManager:
                         self._sync_run(job)
                         job.log("INFO", f"Khung giờ {slot_number}/{len(schedule_times)}: chờ đến {target.strftime('%d/%m/%Y %H:%M')}")
                         while seconds > 0:
-                            if self._wait(job.cancel, min(seconds, 60)):
+                            if self._wait_job(job, min(seconds, 60)):
                                 raise InterruptedError()
                             seconds = (target - datetime.now(target.tzinfo)).total_seconds()
 
                 notified_wait = False
                 while True:
-                    if job.cancel.is_set():
+                    if not self._wait_for_resume(job):
                         raise InterruptedError()
                     with self.lock:
                         has_executing = any(
@@ -3171,11 +3223,12 @@ class CampaignManager:
                             for other in self.jobs.values()
                         )
                         if not has_executing:
-                            job.status = "RUNNING"
-                            job.next_run_at = None
-                            if not job.started_at:
-                                job.started_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
-                            self.active_by_owner[job.owner] = job.id
+                            if job.status != "PAUSED":
+                                job.status = "RUNNING"
+                                job.next_run_at = None
+                                if not job.started_at:
+                                    job.started_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+                                self.active_by_owner[job.owner] = job.id
                             break
                     if not notified_wait:
                         job.log(
@@ -3184,7 +3237,7 @@ class CampaignManager:
                         )
                         self._sync_run(job)
                         notified_wait = True
-                    if self._wait(job.cancel, 2):
+                    if self._wait_job(job, 2):
                         raise InterruptedError()
                 self._sync_run(job)
                 per_account = {uid: items for uid, items in slot_plans[slot_number - 1].items() if items}
@@ -3300,7 +3353,7 @@ class CampaignManager:
                     except Exception as warmup_exc:
                         job.log("WARNING", f"[{uid}] Tương tác đệm không hoàn tất ({warmup_exc}), tiếp tục {action_label}")
                 for index, group in enumerate(groups):
-                    if job.cancel.is_set():
+                    if not self._wait_for_resume(job):
                         raise InterruptedError()
                     group_name = _extract_group_field(group, "name") or _group_key(group)
                     group_url = _group_url(group)
@@ -3341,7 +3394,7 @@ class CampaignManager:
                     # COMMENT only reaches this point after confirmed membership.
                     no_more_posts = False
                     for action_index in range(actions_per_group):
-                        if job.cancel.is_set():
+                        if not self._wait_for_resume(job):
                             raise InterruptedError()
                         choices = [i for i in range(len(posts)) if i not in used]
                         if posts and not choices:
@@ -3486,7 +3539,7 @@ class CampaignManager:
                         if (index < len(groups) - 1 or action_index < actions_per_group - 1) and not no_more_posts and not safety_circuit_open and not job.cancel.is_set():
                             delay = random.randint(delay_min, delay_max)
                             job.log("INFO", f"[{uid}] Nghỉ {delay} giây trước lượt tiếp theo")
-                            if self._wait(job.cancel, delay):
+                            if self._wait_job(job, delay):
                                 raise InterruptedError()
         except InterruptedError:
             raise

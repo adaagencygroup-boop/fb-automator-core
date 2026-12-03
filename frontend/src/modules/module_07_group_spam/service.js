@@ -75,6 +75,14 @@ export function stopGroupCampaign(jobId) {
   return api.post(`/api/groups/campaign/${jobId}/stop`);
 }
 
+export function pauseGroupCampaign(jobId) {
+  return api.post(`/api/groups/campaign/${jobId}/pause`);
+}
+
+export function resumeGroupCampaign(jobId) {
+  return api.post(`/api/groups/campaign/${jobId}/resume`);
+}
+
 export function parseGroupFileSource(data) {
   return api.post("/api/groups/source/parse", data, { timeout: 120000 });
 }

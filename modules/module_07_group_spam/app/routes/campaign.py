@@ -58,3 +58,23 @@ async def stop_group_campaign(job_id: str, owner: str | None = Depends(scoped_ow
     if not job:
         raise HTTPException(404, "Không tìm thấy chiến dịch")
     return job
+
+
+@router.post("/{job_id}/pause", response_model=CampaignStatusResponse)
+async def pause_group_campaign(job_id: str, owner: str | None = Depends(scoped_owner)):
+    job = campaign_manager.pause(job_id, owner)
+    if not job:
+        raise HTTPException(404, "Không tìm thấy chiến dịch")
+    if job.get("status") != "PAUSED":
+        raise HTTPException(409, "Chiến dịch không ở trạng thái có thể tạm dừng")
+    return job
+
+
+@router.post("/{job_id}/resume", response_model=CampaignStatusResponse)
+async def resume_group_campaign(job_id: str, owner: str | None = Depends(scoped_owner)):
+    job = campaign_manager.resume(job_id, owner)
+    if not job:
+        raise HTTPException(404, "Không tìm thấy chiến dịch")
+    if job.get("status") != "RUNNING":
+        raise HTTPException(409, "Chiến dịch không ở trạng thái có thể tiếp tục")
+    return job

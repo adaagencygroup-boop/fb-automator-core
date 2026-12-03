@@ -7,7 +7,11 @@ import {
   Eye,
   FileText,
   Layers,
+  Pause,
+  Play,
+  Pencil,
   RotateCcw,
+  Square,
   Trash2,
   Users,
 } from "lucide-react";
@@ -42,6 +46,14 @@ function formatDateTime(timeStr) {
 }
 
 const STATUS_STYLES = {
+  RUNNING: { pill: "bg-blue-50 text-blue-700", dot: "bg-blue-500", label: "Đang chạy" },
+  QUEUED: { pill: "bg-amber-50 text-amber-700", dot: "bg-amber-500", label: "Đang khởi động" },
+  PAUSED: { pill: "bg-orange-50 text-orange-700", dot: "bg-orange-500", label: "Đang tạm dừng" },
+  STOPPING: { pill: "bg-amber-50 text-amber-700", dot: "bg-amber-500", label: "Đang dừng" },
+  SCHEDULED: { pill: "bg-violet-50 text-violet-700", dot: "bg-violet-500", label: "Đã lên lịch" },
+  STOPPED: { pill: "bg-slate-100 text-slate-600", dot: "bg-slate-400", label: "Đã dừng" },
+  CANCELLED: { pill: "bg-slate-100 text-slate-600", dot: "bg-slate-400", label: "Đã hủy" },
+  PARTIAL: { pill: "bg-amber-50 text-amber-700", dot: "bg-amber-500", label: "Hoàn tất một phần" },
   COMPLETED: {
     pill: "bg-emerald-50 text-emerald-600",
     dot: "bg-emerald-500",
@@ -55,8 +67,8 @@ const STATUS_STYLES = {
 };
 
 function StatusPill({ status }) {
-  const normalized = String(status || "").toUpperCase() === "COMPLETED" ? "COMPLETED" : "FAILED";
-  const style = STATUS_STYLES[normalized];
+  const normalized = String(status || "").toUpperCase();
+  const style = STATUS_STYLES[normalized] || STATUS_STYLES.FAILED;
   return (
     <span className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-sm font-medium ${style.pill}`}>
       <span className={`size-1.5 rounded-full ${style.dot}`} />
@@ -74,9 +86,15 @@ export default function CampaignTableSection({
   itemsPerPage,
   onPageChange,
   onView,
-  onRerun,
+  onStart,
+  onTogglePause,
+  onStop,
+  onEdit,
   onDelete,
+  activeJob,
+  busyCampaignId,
 }) {
+  const hasExecutingJob = Boolean(activeJob && ["QUEUED", "RUNNING", "PAUSED", "STOPPING"].includes(String(activeJob.status || "").toUpperCase()));
   return (
     <Card className="overflow-hidden rounded-xl border-slate-200 bg-white shadow-xs">
       <div className="overflow-x-auto">
@@ -131,6 +149,12 @@ export default function CampaignTableSection({
             paginatedCampaigns.map((camp, index) => {
               const codeIndex = (currentPage - 1) * itemsPerPage + index + 1;
               const campaignCode = `CD${String(codeIndex).padStart(3, "0")}`;
+              const liveJob = String(activeJob?.campaign_id || "") === String(camp.id) ? activeJob : null;
+              const liveStatus = String(liveJob?.status || "").toUpperCase();
+              const isRunning = liveStatus === "RUNNING";
+              const isPaused = liveStatus === "PAUSED";
+              const isLive = Boolean(liveJob && ["RUNNING", "PAUSED", "QUEUED", "STOPPING", "SCHEDULED"].includes(liveStatus));
+              const busy = busyCampaignId === camp.id;
 
               return (
                 <TableRow key={camp.id}>
@@ -157,17 +181,31 @@ export default function CampaignTableSection({
                     {formatDateTime(camp.last_run_at)}
                   </TableCell>
                   <TableCell className="whitespace-nowrap">
-                    <StatusPill status={camp.status} />
+                    <StatusPill status={liveJob?.status || camp.status} />
                   </TableCell>
                   <TableCell className="text-right">
                     <div className="inline-flex items-center justify-end gap-1">
                       <Button type="button" variant="ghost" size="icon" onClick={() => onView(camp)} className="size-8 text-slate-500 hover:text-slate-900" aria-label="Xem chi tiết" title="Xem chi tiết">
                         <Eye className="size-4" />
                       </Button>
-                      <Button type="button" variant="ghost" size="icon" onClick={() => onRerun(camp)} className="size-8 text-blue-600 hover:text-blue-700" aria-label="Chạy lại chiến dịch" title="Chạy lại chiến dịch">
-                        <RotateCcw className="size-4" />
+                      {isRunning || isPaused ? (
+                        <Button type="button" variant="ghost" size="icon" disabled={busy} onClick={() => onTogglePause(camp, liveJob)} className={`size-8 ${isPaused ? "text-emerald-600 hover:text-emerald-700" : "text-amber-600 hover:text-amber-700"}`} aria-label={isPaused ? "Tiếp tục chiến dịch" : "Tạm dừng chiến dịch"} title={isPaused ? "Tiếp tục chiến dịch" : "Tạm dừng chiến dịch"}>
+                          {isPaused ? <Play className="size-4" /> : <Pause className="size-4" />}
+                        </Button>
+                      ) : (
+                        <Button type="button" variant="ghost" size="icon" disabled={busy || isLive || hasExecutingJob} onClick={() => onStart(camp)} className="size-8 text-blue-600 hover:text-blue-700" aria-label="Bắt đầu chiến dịch" title={hasExecutingJob ? "Một chiến dịch khác đang chạy" : "Bắt đầu chiến dịch"}>
+                          {busy ? <RotateCcw className="size-4 animate-spin" /> : <Play className="size-4" />}
+                        </Button>
+                      )}
+                      {isLive && liveStatus !== "STOPPING" && (
+                        <Button type="button" variant="ghost" size="icon" disabled={busy} onClick={() => onStop(camp, liveJob)} className="size-8 text-rose-600 hover:text-rose-700" aria-label="Dừng hẳn chiến dịch" title="Dừng hẳn chiến dịch">
+                          <Square className="size-4" />
+                        </Button>
+                      )}
+                      <Button type="button" variant="ghost" size="icon" disabled={busy || isLive || hasExecutingJob} onClick={() => onEdit(camp)} className="size-8 text-slate-600 hover:text-slate-900" aria-label="Chỉnh sửa chiến dịch" title={hasExecutingJob ? "Dừng chiến dịch đang chạy trước khi chỉnh sửa" : "Chỉnh sửa chiến dịch"}>
+                        <Pencil className="size-4" />
                       </Button>
-                      <Button type="button" variant="ghost" size="icon" onClick={() => onDelete(camp)} className="size-8 text-rose-500 hover:text-rose-700" aria-label="Xóa chiến dịch" title="Xóa chiến dịch">
+                      <Button type="button" variant="ghost" size="icon" disabled={busy || isLive} onClick={() => onDelete(camp)} className="size-8 text-rose-500 hover:text-rose-700" aria-label="Xóa chiến dịch" title={isLive ? "Không thể xóa khi chiến dịch còn hoạt động" : "Xóa chiến dịch"}>
                         <Trash2 className="size-4" />
                       </Button>
                     </div>
