@@ -242,9 +242,9 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
             }
             if (cfg.posts?.length) {
               setPosts(cfg.posts);
-              setAiCount(isComment ? String(cfg.posts.length) : cfg.posts.length > 1 ? "multiple" : "1");
-              if (!isComment) setPrompt(cfg.posts.join(`\n${POST_SEPARATOR}\n`));
-              setHasGeneratedContent(isComment);
+              setAiCount(cfg.posts.length > 1 ? "multiple" : "1");
+              setPrompt(cfg.posts.join(`\n${POST_SEPARATOR}\n`));
+              setHasGeneratedContent(false);
             }
             if (Array.isArray(cfg.media) && cfg.media.length > 0) {
               setSavedMedia(cfg.media);
@@ -310,7 +310,10 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
           if (draft.maxMedia !== undefined) setMaxMedia(draft.maxMedia);
           if (draft.isMediaLocked !== undefined) setIsMediaLocked(draft.isMediaLocked);
           if (draft.prompt !== undefined) setPrompt(draft.prompt);
-          if (draft.aiCount !== undefined) setAiCount(draft.aiCount);
+          if (draft.aiCount !== undefined) {
+            const legacyGeneratedCount = isComment && draft.hasGeneratedContent && Number(draft.aiCount) > 1;
+            setAiCount(draft.aiCount === "duplicate" || legacyGeneratedCount ? "1" : draft.aiCount);
+          }
           if (Array.isArray(draft.posts)) setPosts(draft.posts);
           if (draft.activePost !== undefined) setActivePost(draft.activePost);
           if (draft.hasGeneratedContent !== undefined) setHasGeneratedContent(draft.hasGeneratedContent);
@@ -598,11 +601,11 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
 
   const selectedGroups = currentGroupPool.filter((group) => selectedGroupKeys.includes(group.key));
   const activeGroupsCount = selectedGroups.length;
-  const isMultiplePostContent = !isComment && (aiCount === "multiple" || Number(aiCount) > 1);
+  const isMultiplePostContent = aiCount === "multiple" || Number(aiCount) > 1;
   const postContentCount = isMultiplePostContent ? splitPostContent(prompt).length : Number(Boolean(prompt.trim()));
-  const generatedCount = isComment
-    ? hasGeneratedContent ? posts.filter((post) => post.trim()).length : Number(Boolean(prompt.trim()))
-    : hasGeneratedContent && !isMultiplePostContent ? posts.filter((post) => post.trim()).length : postContentCount;
+  const generatedCount = hasGeneratedContent && !isMultiplePostContent
+    ? posts.filter((post) => String(post || "").replace(/<[^>]*>/g, "").trim()).length
+    : postContentCount;
   const effectiveCommentsPerGroup = commentRoutingMode === "recent_first" ? 1 : Math.min(20, Math.max(1, Math.trunc(Number(commentsPerGroup) || 1)));
   const commentAccountMultiplier = isComment && commentRoutingMode === "shared_dedupe" ? selectedAccountCount : 1;
   const totalPlanned = activeGroupsCount * (scheduleEnabled ? scheduleTimes.length : 1) * (isComment ? effectiveCommentsPerGroup * commentAccountMultiplier : 1);
@@ -682,10 +685,8 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
 
   const generatePosts = async (requestedCount) => {
     if (isMultiplePostContent) return;
-    const isDup = isComment ? aiCount === "duplicate" || aiCount === "1" || Number(aiCount) === 1 : Number(requestedCount) === 1;
-    const amount = isDup
-      ? 1
-      : Math.max(1, Math.min(isComment ? 10 : 20, Number(isComment ? aiCount : requestedCount) || 1));
+    const amount = Math.max(1, Math.min(20, Math.trunc(Number(requestedCount)) || 1));
+    const isDup = amount === 1;
     if (!prompt.trim()) {
       setSettingsFeedback({ source: "ai", type: "error", message: "Hãy nhập nội dung gốc hoặc mô tả trước khi tạo nội dung tự động" });
       toast.warning("Hãy nhập nội dung gốc trước khi tạo nội dung tự động!", "THIẾU NỘI DUNG");
@@ -704,8 +705,8 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
       toast.error("Chưa cấu hình kết nối trí tuệ nhân tạo. Bạn vẫn có thể dùng nội dung gốc trực tiếp!", "CHƯA CÓ KẾT NỐI");
       return;
     }
-    const controller = isComment ? null : new AbortController();
-    if (controller) postAiControllerRef.current = controller;
+    const controller = new AbortController();
+    postAiControllerRef.current = controller;
     setIsGenerating(true);
     setSettingsFeedback(null);
     try {
@@ -714,8 +715,8 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
         credential_id: apiSource.selectedId,
         prompt: prompt.trim(),
         count: amount,
-      }, controller?.signal);
-      if (controller?.signal.aborted) return;
+      }, controller.signal);
+      if (controller.signal.aborted) return;
       const generatedContent = result[isComment ? "comments" : "posts"] || [];
       const generatedPosts = isDup ? generatedContent.slice(0, 1) : generatedContent;
       setPosts(generatedPosts);
@@ -729,11 +730,11 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
       );
       setSettingsFeedback({ source: "ai", type: "success", message: `Đã tạo ${generatedPosts.length} ${contentLabel} bằng ${modelDisplayName}` });
     } catch (error) {
-      if (controller?.signal.aborted) return;
+      if (controller.signal.aborted) return;
       toast.error(error.message || "Không thể tạo nội dung tự động", "LỖI TẠO NỘI DUNG");
       setSettingsFeedback({ source: "ai", type: "error", message: error.message || "Không thể tạo nội dung tự động" });
     } finally {
-      if (!controller || postAiControllerRef.current === controller) {
+      if (postAiControllerRef.current === controller) {
         postAiControllerRef.current = null;
         setIsGenerating(false);
       }
@@ -770,9 +771,11 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
         selectedGroupKeys: activeGroups.map((group) => group.key),
       }, draftScope);
     }
-    const hasPostContent = !isComment ? (isMultiplePostContent ? splitPostContent(prompt).length > 0 : hasGeneratedContent ? posts.some((post) => String(post || "").replace(/<[^>]*>/g, "").trim()) : Boolean(prompt.trim())) : hasGeneratedContent
-      ? posts.some((post) => String(post || "").replace(/<[^>]*>/g, "").trim())
-      : Boolean(prompt.trim());
+    const hasPostContent = isMultiplePostContent
+      ? splitPostContent(prompt).length > 0
+      : hasGeneratedContent
+        ? posts.some((post) => String(post || "").replace(/<[^>]*>/g, "").trim())
+        : Boolean(prompt.trim());
     const missingSteps = [];
 
     if (!trimmedCampaignName) missingSteps.push({ step: 1, message: "nhập tên chiến dịch", target: "step-1-campaign" });
@@ -901,15 +904,11 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
         }
       }
 
-      const isDup = aiCount === "duplicate" || aiCount === "1" || Number(aiCount) === 1;
-      const targetCount = isDup ? 1 : Math.max(1, Math.min(10, Number(aiCount) || 1));
-      const contentPool = !hasGeneratedContent && prompt.trim() ? [prompt.trim()] : posts;
-      const validPosts = isDup
-        ? [contentPool[0] || prompt.trim()]
-        : contentPool.slice(0, targetCount).map((p) => p?.trim()).filter(Boolean);
-      const finalPosts = !isComment
-        ? (isMultiplePostContent ? splitPostContent(prompt) : hasGeneratedContent ? posts.map((post) => post?.trim()).filter(Boolean) : [prompt.trim()])
-        : validPosts.length > 0 ? validPosts : [contentPool[0] || prompt.trim()];
+      const finalPosts = isMultiplePostContent
+        ? splitPostContent(prompt)
+        : hasGeneratedContent
+          ? posts.map((post) => post?.trim()).filter(Boolean)
+          : [prompt.trim()];
 
       appendCampaignLog("INFO", `Đang gửi chiến dịch ${selectedAccounts.length} tài khoản trên ${activeGroups.length} nhóm tới hệ thống xử lý...`);
       const campaign = await runGroupCampaign({
@@ -1199,7 +1198,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST" }) {
           totalPlanned={totalPlanned}
           hasApiKey={hasApiKey}
           modelDisplayName={modelDisplayName}
-          postsCount={isComment ? generatedCount : hasGeneratedContent && !isMultiplePostContent ? posts.length : postContentCount}
+          postsCount={generatedCount}
           commentsPerGroup={effectiveCommentsPerGroup}
           commentRoutingMode={commentRoutingMode}
           recentPostMinutes={recentPostMinutes}

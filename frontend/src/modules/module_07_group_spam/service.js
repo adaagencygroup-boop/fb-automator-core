@@ -51,7 +51,9 @@ export function generateGroupPosts(data, signal) {
   return api.post("/api/groups/ai/generate-posts", data, { timeout: 240000, signal });
 }
 
-export const generateGroupComments = (data) => api.post("/api/groups/ai/generate-comments", data);
+export function generateGroupComments(data, signal) {
+  return api.post("/api/groups/ai/generate-comments", data, { timeout: 240000, signal });
+}
 
 export async function runGroupCampaign(data) {
   return api.post("/api/groups/campaign", data);
