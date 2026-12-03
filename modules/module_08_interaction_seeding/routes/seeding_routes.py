@@ -3196,8 +3196,44 @@ def list_seeding_campaigns(
     else:
         items = ordered_q.offset((page - 1) * page_size).limit(page_size).all()
 
+    # Lịch sử hiển thị kết quả theo tài khoản: một tài khoản có thể có nhiều
+    # task (REACT/COMMENT/SHARE), nhưng chỉ được tính một lần trong mỗi cột.
+    account_results_by_campaign: dict[int, list[tuple[int, int, int]]] = {}
+    campaign_ids = [c.id for c in items]
+    if campaign_ids:
+        account_task_rows = (
+            db.query(
+                SeedingTask.campaign_id,
+                SeedingTask.account_uid,
+                func.count(SeedingTask.id),
+                func.sum(case((SeedingTask.status == "SUCCESS", 1), else_=0)),
+                func.sum(case((SeedingTask.status == "FAILED", 1), else_=0)),
+            )
+            .filter(SeedingTask.campaign_id.in_(campaign_ids))
+            .group_by(SeedingTask.campaign_id, SeedingTask.account_uid)
+            .all()
+        )
+        for campaign_id, _uid, task_count, success_count, failed_count in account_task_rows:
+            account_results_by_campaign.setdefault(campaign_id, []).append(
+                (int(task_count or 0), int(success_count or 0), int(failed_count or 0))
+            )
+
     results = []
     for c in items:
+        account_results = account_results_by_campaign.get(c.id)
+        if account_results:
+            successful_accounts = sum(
+                1 for task_count, success_count, failed_count in account_results
+                if task_count > 0 and success_count == task_count and failed_count == 0
+            )
+            failed_accounts = sum(
+                1 for _task_count, _success_count, failed_count in account_results
+                if failed_count > 0
+            )
+        else:
+            # Tương thích các campaign cũ không còn task chi tiết.
+            successful_accounts = c.total_success or 0
+            failed_accounts = c.total_failed or 0
         results.append(
             {
                 "id": c.id,
@@ -3218,8 +3254,8 @@ def list_seeding_campaigns(
                 ],
                 "account_count": c.account_count,
                 "total_planned": c.total_planned,
-                "total_success": c.total_success,
-                "total_failed": c.total_failed,
+                "total_success": successful_accounts,
+                "total_failed": failed_accounts,
                 "status": c.status,
                 "status_display": "Hoàn thành"
                 if c.status == "COMPLETED"
