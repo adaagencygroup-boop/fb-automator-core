@@ -134,7 +134,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST", freshCampa
   const [mediaFiles, setMediaFiles] = useState([]);
   const [savedMedia, setSavedMedia] = useState([]);
   const [minMedia, setMinMedia] = useState("1");
-  const [maxMedia, setMaxMedia] = useState("4");
+  const [maxMedia, setMaxMedia] = useState("2");
   const [isMediaLocked, setIsMediaLocked] = useState(false);
   const selectedMediaCount = mediaFiles.length + savedMedia.length;
 
@@ -1036,16 +1036,92 @@ export default function GroupCampaignWorkspace({ actionType = "POST", freshCampa
   const handleSaveDraft = async () => {
     setSavingDraft(true);
     try {
-      // The workspace autosaves form fields; persist media as well on explicit save.
+      const effectiveCampaignId = campaignId || (typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : `camp-${Date.now()}`);
+      let uploadedMediaPaths = [];
+      if (mediaFiles.length > 0) {
+        const formData = new FormData();
+        mediaFiles.forEach((file) => formData.append("files", file));
+        const uploadRes = await uploadGroupMedia(formData, effectiveCampaignId);
+        uploadedMediaPaths = (uploadRes?.files || []).map((file) => file.path || file.relative_path || file.saved_name).filter(Boolean);
+      }
+
+      const finalPosts = isMultiplePostContent
+        ? splitPostContent(prompt)
+        : hasGeneratedContent
+          ? posts.map((post) => post?.trim()).filter(Boolean)
+          : [prompt.trim()];
+      const totalMediaCount = savedMedia.length + mediaFiles.length;
+      const scheduleAt = scheduleEnabled
+        ? scheduleTimes.map((time) => toScheduledIso(localToday(), time)).filter(Boolean).sort()
+        : [];
+      const runConfig = {
+        campaign_id: effectiveCampaignId,
+        search_keyword: groupSource === "search" ? groupSearch.trim() || null : null,
+        name: campaignName.trim(),
+        description: campaignDescription || undefined,
+        action_type: actionType,
+        account_ids: selectedAccounts.map((account) => account.id),
+        account_uids: selectedAccounts.map((account) => account.uid),
+        groups: selectedGroups,
+        posts: finalPosts.filter(Boolean),
+        media: [...savedMedia, ...uploadedMediaPaths],
+        settings: {
+          model,
+          credential_id: apiSource.selectedId,
+          threads: Number(threads),
+          headless: browserMode === "hidden",
+          rest_minutes: Number(restMinutes),
+          delay_min: Math.round(Number(delayMin) * (delayUnit === "minutes" ? 60 : 1)),
+          delay_max: Math.round(Number(delayMax) * (delayUnit === "minutes" ? 60 : 1)),
+          delay_unit: delayUnit,
+          delay_input_min: Number(delayMin),
+          delay_input_max: Number(delayMax),
+          min_media: totalMediaCount > 0 ? (Number(minMedia) || 0) : 0,
+          max_media: totalMediaCount > 0 ? (Number(maxMedia) || 0) : 0,
+          avoid_duplicate: false,
+          shuffle_content: true,
+          comments_per_group: isComment ? effectiveCommentsPerGroup : 1,
+          ...(isComment ? {
+            comment_routing_mode: commentRoutingMode,
+            recent_post_minutes: commentRoutingMode === "recent_first" ? Number(recentPostMinutes) : 30,
+            comment_phase_min: Number(postPhaseMin),
+            comment_phase_max: Number(postPhaseMax),
+            comment_failure_limit: Number(postFailureLimit),
+            comment_warm_interaction: Boolean(postWarmInteraction),
+            comment_transform_content: Boolean(postTransformContent),
+          } : {
+            post_routing_mode: commentRoutingMode,
+            post_phase_min: Number(postPhaseMin),
+            post_phase_max: Number(postPhaseMax),
+            post_failure_limit: Number(postFailureLimit),
+            post_warm_interaction: Boolean(postWarmInteraction),
+            post_transform_content: Boolean(postTransformContent),
+          }),
+          auto_like: isComment,
+          schedule_times: scheduleAt,
+        },
+      };
+
+      // Keep the local workspace draft and the server-side campaign config in sync.
       writeGroupPostDraft(readGroupPostDraft(draftScope) || {}, draftScope);
       await writeGroupPostDraftMedia(mediaFiles, draftScope);
       const draft = await saveGroupCampaignDraft({
-        campaign_id: campaignId || undefined,
+        campaign_id: effectiveCampaignId,
         name: campaignName.trim(),
         description: campaignDescription,
         action_type: actionType,
+        config: runConfig,
       });
       setCampaignId(draft.campaign.id);
+      if (uploadedMediaPaths.length) {
+        setSavedMedia((current) => [...current, ...uploadedMediaPaths]);
+        setMediaFiles([]);
+      }
+      // A successful save establishes a new clean baseline. Changing campaignId
+      // after the first save must not make the form look unsaved again.
+      draftUserEditedRef.current = false;
+      draftBaselineRef.current = null;
+      setUnsavedChanges(false);
       toast.success("Đã lưu chiến dịch vào Quản lý chiến dịch.", "ĐÃ LƯU CHIẾN DỊCH");
     } catch (error) {
       toast.error(error?.message || "Không thể lưu chiến dịch", "LỖI LƯU CHIẾN DỊCH");

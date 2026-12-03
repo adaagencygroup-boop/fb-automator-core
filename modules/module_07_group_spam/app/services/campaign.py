@@ -70,7 +70,7 @@ def _extract_schedule_times(settings: dict[str, Any] | None, *, today_only: bool
                 raise ValueError("Chỉ hỗ trợ hẹn giờ chạy trong ngày hôm nay")
     return parsed
 _INVISIBLE_CHARS = ("\u200b", "\u200c")
-_IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp"}
+_IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".jfif", ".png", ".webp"}
 
 
 def spin_text(text: str) -> str:

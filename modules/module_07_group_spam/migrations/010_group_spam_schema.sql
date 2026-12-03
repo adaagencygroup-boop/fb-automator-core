@@ -8,6 +8,7 @@ CREATE TABLE IF NOT EXISTS public.group_spam_campaigns (
     description  TEXT,
     action_type  VARCHAR(20)  NOT NULL,
     status       VARCHAR(20)  NOT NULL DEFAULT 'DRAFT',
+    draft_config_json JSONB,
     created_at   TIMESTAMPTZ  NOT NULL DEFAULT now(),
     updated_at   TIMESTAMPTZ  NOT NULL DEFAULT now(),
     CONSTRAINT ck_group_spam_campaigns_action_type
@@ -16,6 +17,9 @@ CREATE TABLE IF NOT EXISTS public.group_spam_campaigns (
 
 ALTER TABLE public.group_spam_campaigns
     ADD COLUMN IF NOT EXISTS status VARCHAR(20) NOT NULL DEFAULT 'DRAFT';
+
+ALTER TABLE public.group_spam_campaigns
+    ADD COLUMN IF NOT EXISTS draft_config_json JSONB;
 
 DO $$
 BEGIN

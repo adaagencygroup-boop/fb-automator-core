@@ -72,19 +72,25 @@ def save_campaign_draft(payload: dict[str, Any], owner: str | None = Depends(sco
         raise HTTPException(422, "Loại chiến dịch không hợp lệ")
     campaign_id = str(payload.get("campaign_id") or "").strip() or str(uuid.uuid4())
     description = str(payload.get("description") or "").strip() or None
+    config = payload.get("config")
+    if config is not None and not isinstance(config, dict):
+        raise HTTPException(422, "Cấu hình chiến dịch không hợp lệ")
+    config_json = json.dumps(config, ensure_ascii=False) if config is not None else None
     row = db.fetch_one(
         """
-        INSERT INTO group_spam_campaigns (campaign_id, owner_key, name, description, action_type, status)
-        VALUES (?, ?, ?, ?, ?, 'DRAFT')
+        INSERT INTO group_spam_campaigns
+            (campaign_id, owner_key, name, description, action_type, status, draft_config_json)
+        VALUES (?, ?, ?, ?, ?, 'DRAFT', ?::jsonb)
         ON CONFLICT (campaign_id) DO UPDATE SET
             name = EXCLUDED.name,
             description = EXCLUDED.description,
             action_type = EXCLUDED.action_type,
+            draft_config_json = COALESCE(EXCLUDED.draft_config_json, group_spam_campaigns.draft_config_json),
             updated_at = now()
         WHERE group_spam_campaigns.owner_key = EXCLUDED.owner_key
         RETURNING campaign_id AS id, name, description, action_type, created_at
         """,
-        (campaign_id, owner or "", name, description, action_type),
+        (campaign_id, owner or "", name, description, action_type, config_json),
     )
     if not row:
         raise HTTPException(409, "Không thể lưu chiến dịch này")
@@ -191,7 +197,7 @@ def list_campaigns(
             COALESCE(lr.started_at, lr.finished_at, lr.synced_at) AS last_run_at,
             lr.status AS latest_status,
             COALESCE(rc.total_runs, 0) AS total_runs,
-            COALESCE(ac.total_accounts_run, 0) AS total_accounts_run,
+            COALESCE(NULLIF(ac.total_accounts_run, 0), jsonb_array_length(c.draft_config_json->'account_ids'), 0) AS total_accounts_run,
             COALESCE(ac.total_interactions, 0) AS total_interactions
         FROM group_spam_campaigns c
         LEFT JOIN LATERAL (
@@ -339,7 +345,7 @@ def get_campaign_rerun_config(
         where += " AND owner_key = ?"
         params.append(owner)
     campaign = db.fetch_one(
-        f"SELECT campaign_id AS id, name, description, action_type "
+        f"SELECT campaign_id AS id, name, description, action_type, draft_config_json "
         f"FROM group_spam_campaigns WHERE {where}",
         tuple(params),
     )
@@ -352,11 +358,11 @@ def get_campaign_rerun_config(
         "ORDER BY run_number DESC LIMIT 1",
         (campaign_id,),
     )
-    if not run or not run.get("config_json"):
+    raw_config = run.get("config_json") if run and run.get("config_json") else campaign.get("draft_config_json")
+    if not raw_config:
         raise HTTPException(404, "Không tìm thấy cấu hình lượt chạy trước")
 
     try:
-        raw_config = run["config_json"]
         config = raw_config if isinstance(raw_config, dict) else json.loads(raw_config)
     except Exception as exc:
         raise HTTPException(500, f"Không thể giải mã cấu hình chạy lại: {exc}") from exc
@@ -366,7 +372,7 @@ def get_campaign_rerun_config(
         "name": campaign["name"],
         "description": campaign.get("description") or "",
         "action_type": campaign["action_type"],
-        "run_number": run.get("run_number") or 1,
+        "run_number": (run.get("run_number") if run else None) or 0,
         "config": config,
     }
 
