@@ -153,6 +153,10 @@ class ScheduledCampaignsResponse(BaseModel):
     items: list[CampaignStatusResponse]
 
 
+class ActiveCampaignsResponse(BaseModel):
+    items: list[CampaignStatusResponse]
+
+
 class CampaignStartedResponse(BaseModel):
     campaign_id: str = ""
     run_number: int = 1
@@ -183,6 +187,7 @@ class CampaignStartedResponse(BaseModel):
 __all__ = [
     "CampaignStartedResponse",
     "CampaignStatusResponse",
+    "ActiveCampaignsResponse",
     "GeneratedPostsResponse",
     "GeminiModelListResponse",
     "GroupHistoryResponse",

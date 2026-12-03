@@ -34,6 +34,7 @@ AccountItem = AccountDTO | dict[str, Any]
 
 _SPINTAX_RE = re.compile(r"\{([^{}]+)\}")
 EXECUTING_STATES = {"QUEUED", "RUNNING", "PAUSED", "STOPPING"}
+MAX_CONCURRENT_GROUP_CAMPAIGNS = 3
 
 
 def _parse_schedule_datetime(value: Any) -> datetime:
@@ -2838,12 +2839,12 @@ class CampaignManager:
             terminal_ids = [job_id for job_id, item in self.jobs.items() if item.status in TERMINAL_STATES]
             for stale_id in terminal_ids[:-100]:
                 self.jobs.pop(stale_id, None)
-            has_executing = any(
-                item.owner == owner and item.status in EXECUTING_STATES
-                for item in self.jobs.values()
+            executing_count = sum(
+                1 for item in self.jobs.values()
+                if item.owner == owner and item.status in EXECUTING_STATES
             )
-            if has_executing and not is_future_scheduled:
-                raise RuntimeError("Đang có một chiến dịch nhóm chạy cho tài khoản này")
+            if not is_future_scheduled and executing_count >= MAX_CONCURRENT_GROUP_CAMPAIGNS:
+                raise RuntimeError(f"Mỗi tài khoản chỉ được chạy tối đa {MAX_CONCURRENT_GROUP_CAMPAIGNS} chiến dịch nhóm đồng thời")
             job = CampaignJob(
                 id=str(uuid.uuid4()),
                 owner=owner,
@@ -2892,6 +2893,15 @@ class CampaignManager:
                 if item.owner == owner and item.status == "SCHEDULED":
                     return item.public()
         return None
+
+    def active(self, owner: str | None) -> list[dict[str, Any]]:
+        with self.lock:
+            items = [
+                item for item in self.jobs.values()
+                if item.owner == owner and (item.status in EXECUTING_STATES or item.status == "SCHEDULED")
+            ]
+        items.sort(key=lambda item: item.started_at or "")
+        return [item.public() for item in items]
 
     def list_scheduled(self, owner: str | None) -> list[dict[str, Any]]:
         with self.lock:

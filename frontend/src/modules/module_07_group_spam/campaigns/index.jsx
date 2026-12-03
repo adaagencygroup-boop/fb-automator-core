@@ -7,7 +7,7 @@ import { toast } from "@/lib/toast";
 import { PageHeader } from "../shared/components";
 import {
   getGroupCampaignRerunConfig,
-  getCurrentGroupCampaign,
+  getActiveGroupCampaigns,
   runGroupCampaign,
   pauseGroupCampaign,
   resumeGroupCampaign,
@@ -25,8 +25,8 @@ const ITEMS_PER_PAGE = 10;
 export default function GroupCampaignsModule() {
   const router = useRouter();
 
-  const [activeJob, setActiveJob] = useState(null);
-  const [busyCampaignId, setBusyCampaignId] = useState(null);
+  const [activeJobs, setActiveJobs] = useState([]);
+  const [busyCampaignIds, setBusyCampaignIds] = useState(() => new Set());
   const invalidateGroupResults = useInvalidateGroupResults();
 
   // Bộ lọc
@@ -65,21 +65,20 @@ export default function GroupCampaignsModule() {
     setCurrentPage(1);
   };
 
-  const refreshActiveJob = useCallback(async () => {
+  const refreshActiveJobs = useCallback(async () => {
     try {
-      const job = await getCurrentGroupCampaign();
-      const status = String(job?.status || "").toUpperCase();
-      setActiveJob(["QUEUED", "RUNNING", "PAUSED", "STOPPING", "SCHEDULED"].includes(status) ? job : null);
+      const response = await getActiveGroupCampaigns();
+      setActiveJobs(Array.isArray(response?.items) ? response.items : []);
     } catch {
       // Keep the last known state when the brief status poll fails.
     }
   }, []);
 
   useEffect(() => {
-    void refreshActiveJob();
-    const timer = window.setInterval(() => void refreshActiveJob(), 2000);
+    void refreshActiveJobs();
+    const timer = window.setInterval(() => void refreshActiveJobs(), 2000);
     return () => window.clearInterval(timer);
-  }, [refreshActiveJob]);
+  }, [refreshActiveJobs]);
 
   const stats = useMemo(() => {
     const total = campaigns.length;
@@ -165,7 +164,7 @@ export default function GroupCampaignsModule() {
   };
 
   const handleStart = async (campaign) => {
-    setBusyCampaignId(campaign.id);
+    setBusyCampaignIds((current) => new Set(current).add(String(campaign.id)));
     try {
       const saved = await getGroupCampaignRerunConfig(campaign.id);
       const config = saved?.config || {};
@@ -180,69 +179,87 @@ export default function GroupCampaignsModule() {
         action_type: campaign.action_type,
         settings,
       });
-      if (started?.job_id) setActiveJob(started);
+      if (started?.job_id) setActiveJobs((current) => [...current.filter((job) => String(job.campaign_id) !== String(campaign.id)), started]);
       toast.success(`Đã bắt đầu chiến dịch "${campaign.name}".`, "CHIẾN DỊCH ĐANG CHẠY");
-      await Promise.all([campaignQuery.refetch(), refreshActiveJob()]);
+      await Promise.all([campaignQuery.refetch(), refreshActiveJobs()]);
       invalidateGroupResults();
     } catch (err) {
       toast.error(err.message || "Không thể bắt đầu chiến dịch", "LỖI BẮT ĐẦU");
     } finally {
-      setBusyCampaignId(null);
+      setBusyCampaignIds((current) => { const next = new Set(current); next.delete(String(campaign.id)); return next; });
     }
   };
 
-  const activeStatus = String(activeJob?.status || "").toUpperCase();
+  const executingJobs = activeJobs.filter((job) => ["QUEUED", "RUNNING", "PAUSED", "STOPPING"].includes(String(job.status || "").toUpperCase()));
   const bulkCounts = {
-    // The campaign service permits one active group campaign per account owner.
-    start: !activeJob && campaigns.length > 0 ? 1 : 0,
-    pause: activeStatus === "RUNNING" ? 1 : 0,
-    resume: activeStatus === "PAUSED" ? 1 : 0,
-    stop: ["QUEUED", "RUNNING", "PAUSED", "SCHEDULED"].includes(activeStatus) ? 1 : 0,
+    capacity: Math.max(0, 3 - executingJobs.length),
   };
 
-  const handleBulkStart = (targetCampaigns = campaigns) => {
-    if (activeJob || !targetCampaigns.length) return;
-    void handleStart(targetCampaigns[0]);
+  const handleBulkStart = async (targetCampaigns = campaigns) => {
+    const runningIds = new Set(activeJobs.map((job) => String(job.campaign_id)));
+    const eligible = targetCampaigns.filter((campaign) => !runningIds.has(String(campaign.id)));
+    const selected = eligible.slice(0, bulkCounts.capacity);
+    if (!selected.length) return;
+    if (eligible.length > selected.length) {
+      toast.info(`Đang bắt đầu ${selected.length} chiến dịch. Có thể chạy tối đa 3 chiến dịch đồng thời; các chiến dịch còn lại có thể bắt đầu khi còn chỗ.`, "GIỚI HẠN CHẠY ĐỒNG THỜI");
+    }
+    await Promise.all(selected.map((campaign) => handleStart(campaign)));
   };
 
-  const handleBulkPause = (targetCampaigns = campaigns) => {
-    const campaign = targetCampaigns.find((item) => String(item.id) === String(activeJob?.campaign_id));
-    if (campaign && activeJob) void handleTogglePause(campaign, activeJob);
+  const handleBulkPause = async (targetCampaigns = campaigns) => {
+    const selectedIds = new Set(targetCampaigns.map((campaign) => String(campaign.id)));
+    const running = activeJobs.filter((job) => selectedIds.has(String(job.campaign_id)) && String(job.status).toUpperCase() === "RUNNING");
+    await Promise.all(running.map((job) => {
+      const campaign = targetCampaigns.find((item) => String(item.id) === String(job.campaign_id));
+      return campaign ? handleTogglePause(campaign, job) : null;
+    }));
   };
 
-  const handleBulkResume = handleBulkPause;
+  const handleBulkResume = async (targetCampaigns = campaigns) => {
+    const selectedIds = new Set(targetCampaigns.map((campaign) => String(campaign.id)));
+    const paused = activeJobs.filter((job) => selectedIds.has(String(job.campaign_id)) && String(job.status).toUpperCase() === "PAUSED");
+    await Promise.all(paused.map((job) => {
+      const campaign = targetCampaigns.find((item) => String(item.id) === String(job.campaign_id));
+      return campaign ? handleTogglePause(campaign, job) : null;
+    }));
+  };
 
-  const handleBulkStop = (targetCampaigns = campaigns) => {
-    const campaign = targetCampaigns.find((item) => String(item.id) === String(activeJob?.campaign_id));
-    if (campaign && activeJob) void handleStop(campaign, activeJob);
+  const handleBulkStop = async (targetCampaigns = campaigns) => {
+    const selectedIds = new Set(targetCampaigns.map((campaign) => String(campaign.id)));
+    const jobs = activeJobs.filter((job) => selectedIds.has(String(job.campaign_id)) && ["QUEUED", "RUNNING", "PAUSED", "SCHEDULED"].includes(String(job.status).toUpperCase()));
+    await Promise.all(jobs.map((job) => {
+      const campaign = targetCampaigns.find((item) => String(item.id) === String(job.campaign_id));
+      return campaign ? handleStop(campaign, job) : null;
+    }));
   };
 
   const handleTogglePause = async (campaign, job) => {
-    setBusyCampaignId(campaign.id);
+    setBusyCampaignIds((current) => new Set(current).add(String(campaign.id)));
     try {
       const updated = job.status === "PAUSED"
         ? await resumeGroupCampaign(job.job_id)
         : await pauseGroupCampaign(job.job_id);
-      setActiveJob(updated);
+      setActiveJobs((current) => current.map((item) => item.job_id === updated.job_id ? updated : item));
       toast.success(updated.status === "PAUSED" ? "Chiến dịch đã tạm dừng." : "Chiến dịch đã tiếp tục chạy.", updated.status === "PAUSED" ? "ĐÃ TẠM DỪNG" : "ĐANG CHẠY");
     } catch (err) {
       toast.error(err.message || "Không thể cập nhật trạng thái chiến dịch", "LỖI CẬP NHẬT");
-      void refreshActiveJob();
+      void refreshActiveJobs();
     } finally {
-      setBusyCampaignId(null);
+      setBusyCampaignIds((current) => { const next = new Set(current); next.delete(String(campaign.id)); return next; });
     }
   };
 
   const handleStop = async (campaign, job) => {
-    setBusyCampaignId(campaign.id);
+    setBusyCampaignIds((current) => new Set(current).add(String(campaign.id)));
     try {
       const updated = await stopGroupCampaign(job.job_id);
-      setActiveJob(updated);
+      setActiveJobs((current) => current.map((item) => item.job_id === updated.job_id ? updated : item));
+      void refreshActiveJobs();
       toast.info("Đã gửi yêu cầu dừng. Tác vụ hiện tại sẽ kết thúc trước khi chiến dịch dừng hẳn.", "ĐANG DỪNG CHIẾN DỊCH");
     } catch (err) {
       toast.error(err.message || "Không thể dừng chiến dịch", "LỖI DỪNG");
     } finally {
-      setBusyCampaignId(null);
+      setBusyCampaignIds((current) => { const next = new Set(current); next.delete(String(campaign.id)); return next; });
     }
   };
 
@@ -318,8 +335,8 @@ export default function GroupCampaignsModule() {
           setCampaignToDelete(camp);
           setDeleteModalOpen(true);
         }}
-        activeJob={activeJob}
-        busyCampaignId={busyCampaignId}
+        activeJobs={activeJobs}
+        busyCampaignIds={busyCampaignIds}
         bulkCounts={bulkCounts}
         onBulkStart={handleBulkStart}
         onBulkPause={handleBulkPause}

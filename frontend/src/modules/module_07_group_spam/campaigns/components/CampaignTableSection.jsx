@@ -91,8 +91,8 @@ export default function CampaignTableSection({
   onStop,
   onEdit,
   onDelete,
-  activeJob,
-  busyCampaignId,
+  activeJobs = [],
+  busyCampaignIds = new Set(),
   onBulkStart,
   onBulkPause,
   onBulkResume,
@@ -105,12 +105,12 @@ export default function CampaignTableSection({
     () => selectedIds.size ? campaigns.filter((campaign) => selectedIds.has(String(campaign.id))) : campaigns,
     [campaigns, selectedIds],
   );
-  const selectedActiveJob = selectedCampaigns.some((campaign) => String(campaign.id) === String(activeJob?.campaign_id));
+  const selectedLiveJobs = activeJobs.filter((job) => selectedCampaigns.some((campaign) => String(campaign.id) === String(job.campaign_id)));
   const actionCounts = {
-    start: bulkCounts?.start && selectedCampaigns.length ? 1 : 0,
-    pause: selectedActiveJob ? bulkCounts?.pause || 0 : 0,
-    resume: selectedActiveJob ? bulkCounts?.resume || 0 : 0,
-    stop: selectedActiveJob ? bulkCounts?.stop || 0 : 0,
+    start: Math.min(bulkCounts?.capacity || 0, selectedCampaigns.filter((campaign) => !activeJobs.some((job) => String(job.campaign_id) === String(campaign.id))).length),
+    pause: selectedLiveJobs.filter((job) => String(job.status).toUpperCase() === "RUNNING").length,
+    resume: selectedLiveJobs.filter((job) => String(job.status).toUpperCase() === "PAUSED").length,
+    stop: selectedLiveJobs.filter((job) => ["QUEUED", "RUNNING", "PAUSED", "SCHEDULED"].includes(String(job.status).toUpperCase())).length,
   };
   const togglePageSelection = (checked) => setSelectedIds((current) => {
     const next = new Set(current);
@@ -123,22 +123,22 @@ export default function CampaignTableSection({
     else next.delete(String(id));
     return next;
   });
-  const hasExecutingJob = Boolean(activeJob && ["QUEUED", "RUNNING", "PAUSED", "STOPPING"].includes(String(activeJob.status || "").toUpperCase()));
+  const hasExecutingJob = activeJobs.filter((job) => ["QUEUED", "RUNNING", "PAUSED", "STOPPING"].includes(String(job.status || "").toUpperCase())).length >= 3;
   return (
     <Card className="overflow-hidden rounded-xl border-slate-200 bg-white shadow-xs">
       <div className="flex flex-col gap-3 border-b border-slate-100 bg-white px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-5">
         <p className="text-xs font-medium text-slate-600">Thao tác hàng loạt trên {selectedIds.size ? <><strong className="text-slate-900">{selectedIds.size}</strong> chiến dịch đã chọn</> : <>tất cả <strong className="text-slate-900">{campaigns.length}</strong> chiến dịch</>}</p>
         <div className="flex flex-wrap items-center gap-2">
-          <Button type="button" size="sm" variant="success" disabled={!actionCounts.start || loading || Boolean(busyCampaignId)} onClick={() => onBulkStart(selectedCampaigns)} className="h-8 gap-1.5 px-3 text-xs">
+          <Button type="button" size="sm" variant="success" disabled={!actionCounts.start || loading || busyCampaignIds.size > 0} onClick={() => onBulkStart(selectedCampaigns)} className="h-8 gap-1.5 px-3 text-xs">
             <Play className="size-3.5 fill-current" /> Chạy tất cả ({actionCounts.start})
           </Button>
-          <Button type="button" size="sm" variant="outline" disabled={!actionCounts.pause || Boolean(busyCampaignId)} onClick={() => onBulkPause(selectedCampaigns)} className="h-8 gap-1.5 border-amber-200 bg-amber-50 px-3 text-xs text-amber-700 hover:bg-amber-100">
+          <Button type="button" size="sm" variant="outline" disabled={!actionCounts.pause || busyCampaignIds.size > 0} onClick={() => onBulkPause(selectedCampaigns)} className="h-8 gap-1.5 border-amber-200 bg-amber-50 px-3 text-xs text-amber-700 hover:bg-amber-100">
             <Pause className="size-3.5" /> Tạm dừng tất cả ({actionCounts.pause})
           </Button>
-          <Button type="button" size="sm" variant="outline" disabled={!actionCounts.resume || Boolean(busyCampaignId)} onClick={() => onBulkResume(selectedCampaigns)} className="h-8 gap-1.5 border-blue-200 bg-blue-50 px-3 text-xs text-blue-700 hover:bg-blue-100">
+          <Button type="button" size="sm" variant="outline" disabled={!actionCounts.resume || busyCampaignIds.size > 0} onClick={() => onBulkResume(selectedCampaigns)} className="h-8 gap-1.5 border-blue-200 bg-blue-50 px-3 text-xs text-blue-700 hover:bg-blue-100">
             <RotateCcw className="size-3.5" /> Tiếp tục tất cả ({actionCounts.resume})
           </Button>
-          <Button type="button" size="sm" variant="outline" disabled={!actionCounts.stop || Boolean(busyCampaignId)} onClick={() => onBulkStop(selectedCampaigns)} className="h-8 gap-1.5 border-rose-200 bg-rose-50 px-3 text-xs text-rose-700 hover:bg-rose-100">
+          <Button type="button" size="sm" variant="outline" disabled={!actionCounts.stop || busyCampaignIds.size > 0} onClick={() => onBulkStop(selectedCampaigns)} className="h-8 gap-1.5 border-rose-200 bg-rose-50 px-3 text-xs text-rose-700 hover:bg-rose-100">
             <Square className="size-3.5 fill-current" /> Dừng tất cả ({actionCounts.stop})
           </Button>
         </div>
@@ -196,12 +196,12 @@ export default function CampaignTableSection({
             paginatedCampaigns.map((camp, index) => {
               const codeIndex = (currentPage - 1) * itemsPerPage + index + 1;
               const campaignCode = `CD${String(codeIndex).padStart(3, "0")}`;
-              const liveJob = String(activeJob?.campaign_id || "") === String(camp.id) ? activeJob : null;
+              const liveJob = activeJobs.find((job) => String(job.campaign_id || "") === String(camp.id)) || null;
               const liveStatus = String(liveJob?.status || "").toUpperCase();
               const isRunning = liveStatus === "RUNNING";
               const isPaused = liveStatus === "PAUSED";
               const isLive = Boolean(liveJob && ["RUNNING", "PAUSED", "QUEUED", "STOPPING", "SCHEDULED"].includes(liveStatus));
-              const busy = busyCampaignId === camp.id;
+              const busy = busyCampaignIds.has(String(camp.id));
 
               return (
                 <TableRow key={camp.id}>
