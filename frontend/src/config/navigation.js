@@ -473,5 +473,5 @@ export function findNavItemByPath(pathname) {
 /** metadata (tiêu đề tab trình duyệt) cho trang của một mục menu — dùng trong các file src/app/.../page.js */
 export function pageMetadata(navId) {
   const { item } = findNavItem(navId);
-  return { title: `${item.title || item.label} | Facebook Automator Pro` };
+  return { title: `${item.title || item.label} | ADA Facebook Automator` };
 }
