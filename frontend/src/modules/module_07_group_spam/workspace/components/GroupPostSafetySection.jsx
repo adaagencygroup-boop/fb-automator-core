@@ -4,7 +4,7 @@ import React from "react";
 import { Input } from "@/components/ui/input";
 import { CheckLabel, SectionCard } from "../../shared/components";
 
-function NumericSetting({ label, value, onChange, min = 0, max, disabled, id, hideLabel = false }) {
+function NumericSetting({ label, value, onChange, onAfterBlur, min = 0, max, disabled, id, hideLabel = false }) {
   return (
     <label htmlFor={id} className="block min-w-0 text-sm font-semibold text-slate-600">
       <span className={hideLabel ? "sr-only" : "mb-1.5 block"}>{label}</span>
@@ -15,7 +15,11 @@ function NumericSetting({ label, value, onChange, min = 0, max, disabled, id, hi
         max={max}
         value={value}
         onChange={(event) => onChange(event.target.value)}
-        onBlur={() => onChange(String(Math.min(max, Math.max(min, Math.trunc(Number(value) || min)))))}
+        onBlur={() => {
+          const clamped = String(Math.min(max, Math.max(min, Math.trunc(Number(value) || min))));
+          onChange(clamped);
+          onAfterBlur?.(clamped);
+        }}
         disabled={disabled}
         className="h-9 bg-white text-center text-sm font-medium"
       />
@@ -56,6 +60,12 @@ export default function GroupPostSafetySection({
               hideLabel
               value={phaseMin}
               onChange={setPhaseMin}
+              onAfterBlur={(clamped) => {
+                const curMax = Number(phaseMax);
+                if (!Number.isNaN(curMax) && Number(clamped) > curMax) {
+                  setPhaseMax(clamped);
+                }
+              }}
               min={0}
               max={3600}
               disabled={isLocked}
@@ -67,6 +77,12 @@ export default function GroupPostSafetySection({
               hideLabel
               value={phaseMax}
               onChange={setPhaseMax}
+              onAfterBlur={(clamped) => {
+                const curMin = Number(phaseMin);
+                if (!Number.isNaN(curMin) && Number(clamped) < curMin) {
+                  setPhaseMin(clamped);
+                }
+              }}
               min={0}
               max={3600}
               disabled={isLocked}

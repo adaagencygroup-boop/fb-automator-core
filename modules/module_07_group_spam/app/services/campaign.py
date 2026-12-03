@@ -121,30 +121,70 @@ def plan_group_rotations(uids: list[str], groups: list[GroupItem], slot_count: i
     ]
 
 
+_CONTAINER_HTML_TAGS = {"p", "div", "h1", "h2", "h3", "blockquote", "li"}
+
+
 class _TextExtractor(HTMLParser):
-    """
-    Helper class to extract text from HTML, preserving line breaks between block-level elements.
-    """
-    block_tags = BLOCK_TAGS
+    """Extract plain text from HTML while preserving line breaks and paragraph spacing."""
 
     def __init__(self):
         super().__init__()
         self.parts: list[str] = []
+        self._open_blocks: list[dict[str, Any]] = []
 
     def handle_starttag(self, tag: str, attrs):
-        if tag.lower() in self.block_tags and self.parts and not self.parts[-1].endswith("\n"):
+        tag_name = tag.lower()
+        if tag_name in _CONTAINER_HTML_TAGS:
+            if self._open_blocks:
+                self._open_blocks[-1]["has_child_block"] = True
+            if self.parts and not self.parts[-1].endswith("\n"):
+                self.parts.append("\n")
+            self._open_blocks.append({"tag": tag_name, "has_child_block": False, "pending_br": 0})
+        elif tag_name == "br":
+            if self._open_blocks:
+                self._open_blocks[-1]["pending_br"] += 1
+            else:
+                self.parts.append("\n")
+        elif tag_name == "hr":
+            if self.parts and not self.parts[-1].endswith("\n"):
+                self.parts.append("\n")
             self.parts.append("\n")
 
     def handle_data(self, data: str):
+        if self._open_blocks and data:
+            block = self._open_blocks[-1]
+            if block["pending_br"]:
+                self.parts.append("\n" * block["pending_br"])
+                block["pending_br"] = 0
         self.parts.append(data)
 
+    def handle_endtag(self, tag: str):
+        tag_name = tag.lower()
+        if tag_name not in _CONTAINER_HTML_TAGS or not self._open_blocks:
+            return
+        match_idx = None
+        for idx in range(len(self._open_blocks) - 1, -1, -1):
+            if self._open_blocks[idx]["tag"] == tag_name:
+                match_idx = idx
+                break
+        if match_idx is None:
+            return
+        while len(self._open_blocks) > match_idx:
+            block = self._open_blocks.pop()
+            if not block["has_child_block"]:
+                if block["pending_br"] > 1:
+                    self.parts.append("\n" * (block["pending_br"] - 1))
+                self.parts.append("\n")
+
     def text(self) -> str:
-        return "".join(self.parts).replace("\xa0", " ").strip()
+        raw = "".join(self.parts).replace("\r\n", "\n").replace("\r", "\n").replace("\xa0", " ")
+        return raw.strip()
 
 
 def html_to_facebook_text(value: str) -> str:
     parser = _TextExtractor()
     parser.feed(value or "")
+    parser.close()
     return "\n".join(line.rstrip() for line in parser.text().splitlines()).strip()
 
 def _extract_group_field(group: GroupItem, *arg: str) -> str:
@@ -762,10 +802,16 @@ class FacebookGroupPoster:
             raise RuntimeError("Tài khoản bị đăng xuất hoặc checkpoint")
 
         liked = 0
+        clicked_buttons: set[str] = set()
         end_time = time.monotonic() + duration
         like_xpath = (
-            "//div[@role='button' and (@aria-label='Thích' or @aria-label='Like')"
-            " and not(@aria-pressed='true')]"
+            "//div[@role='button' and ("
+            "starts-with(@aria-label,'Bày tỏ cảm xúc Thích') or "
+            "contains(@aria-label,'Thích về bài viết') or "
+            "@aria-label='Thích' or @aria-label='Like'"
+            ") and not(contains(@aria-label,'Gỡ')) "
+            "and not(contains(@aria-label,'Remove')) "
+            "and not(@aria-pressed='true')]"
         )
         while time.monotonic() < end_time:
             self._raise_if_cancelled()
@@ -776,14 +822,19 @@ class FacebookGroupPoster:
                 pass
             if liked < target_likes:
                 try:
-                    for btn in driver.find_elements(By.XPATH, like_xpath)[:6]:
-                        if btn.is_displayed():
-                            driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", btn)
-                            if self.cancel.wait(random.uniform(0.4, 1.0)):
-                                self._raise_if_cancelled()
-                            driver.execute_script("arguments[0].click();", btn)
-                            liked += 1
-                            break
+                    for idx, btn in enumerate(driver.find_elements(By.XPATH, like_xpath)[:8]):
+                        if not btn.is_displayed():
+                            continue
+                        btn_key = str(getattr(btn, "id", "") or f"{btn.get_attribute('aria-label') or ''}|{idx}")
+                        if btn_key in clicked_buttons:
+                            continue
+                        driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", btn)
+                        if self.cancel.wait(random.uniform(0.4, 1.0)):
+                            self._raise_if_cancelled()
+                        driver.execute_script("arguments[0].click();", btn)
+                        clicked_buttons.add(btn_key)
+                        liked += 1
+                        break
                 except InterruptedError:
                     raise
                 except Exception:
@@ -796,6 +847,105 @@ class FacebookGroupPoster:
 
         self.log("SUCCESS", f"[{uid}] Hoàn tất tương tác đệm ({duration}s, đã thả like {liked}/{target_likes} bài)")
         return {"duration": duration, "liked": liked, "target_likes": target_likes}
+
+    @staticmethod
+    def _matches_composer_text(actual: str, expected: str) -> bool:
+        actual_norm = str(actual or "").replace("\r\n", "\n").replace("\r", "\n").replace("\xa0", " ").strip()
+        expected_norm = str(expected or "").replace("\r\n", "\n").replace("\r", "\n").replace("\xa0", " ").strip()
+        norm_lines = lambda value: [" ".join(line.split()) for line in value.split("\n") if line.strip()]
+        expected_lines = norm_lines(expected_norm)
+        if norm_lines(actual_norm) != expected_lines:
+            return False
+        if len(expected_lines) > 1 and "\n" not in actual_norm:
+            return False
+        return True
+
+    def _insert_composer_text(self, textbox, content: str) -> bool:
+        from selenium.webdriver.common.keys import Keys
+
+        driver = self.driver
+        normalized = str(content or "").replace("\r\n", "\n").replace("\r", "\n")
+
+        def read_textbox_text() -> str:
+            return str(
+                driver.execute_script(
+                    "return arguments[0].innerText || arguments[0].textContent || '';",
+                    textbox,
+                )
+                or ""
+            )
+
+        def clear_textbox() -> None:
+            try:
+                textbox.click()
+            except Exception:
+                pass
+            self._raise_if_cancelled()
+            driver.execute_script(
+                """
+                arguments[0].focus();
+                const selection = window.getSelection();
+                const range = document.createRange();
+                range.selectNodeContents(arguments[0]);
+                selection.removeAllRanges();
+                selection.addRange(range);
+                document.execCommand('delete', false, null);
+                range.selectNodeContents(arguments[0]);
+                range.collapse(true);
+                selection.removeAllRanges();
+                selection.addRange(range);
+                """,
+                textbox,
+            )
+
+        def insert_chunk(chunk: str) -> None:
+            if not chunk:
+                return
+            driver.execute_script(
+                """
+                arguments[0].focus();
+                document.execCommand('insertText', false, arguments[1]);
+                """,
+                textbox,
+                chunk,
+            )
+
+        if self._matches_composer_text(read_textbox_text(), normalized):
+            return True
+
+        if "\n" not in normalized:
+            clear_textbox()
+            insert_chunk(normalized)
+            return self._matches_composer_text(read_textbox_text(), normalized)
+
+        lines = normalized.split("\n")
+        for key_combo in ((Keys.SHIFT, Keys.ENTER), (Keys.ENTER,)):
+            clear_textbox()
+            for idx, line in enumerate(lines):
+                self._raise_if_cancelled()
+                insert_chunk(line)
+                if idx < len(lines) - 1:
+                    textbox.send_keys(*key_combo)
+            if self._matches_composer_text(read_textbox_text(), normalized):
+                return True
+
+        clear_textbox()
+        driver.execute_script(
+            """
+            arguments[0].focus();
+            const dt = new DataTransfer();
+            dt.setData('text/plain', arguments[1]);
+            const evt = new ClipboardEvent('paste', {
+              bubbles: true,
+              cancelable: true,
+              clipboardData: dt,
+            });
+            arguments[0].dispatchEvent(evt);
+            """,
+            textbox,
+            normalized,
+        )
+        return self._matches_composer_text(read_textbox_text(), normalized)
 
     def post(self, group: GroupItem, content: str, media: list[str]) -> dict[str, Any]:
         from selenium.webdriver.common.by import By
@@ -862,33 +1012,9 @@ class FacebookGroupPoster:
                                 if self._is_visible(element)), None)
                 if textbox is None:
                     return False
-                current_text = driver.execute_script(
-                    "return arguments[0].innerText || arguments[0].textContent || '';",
-                    textbox,
-                )
-                normalize = lambda value: " ".join(str(value or "").split())
-                if normalize(current_text) == normalize(content):
-                    return True
-                textbox.click()
-                self._raise_if_cancelled()
-                driver.execute_script(
-                    """
-                    arguments[0].focus();
-                    const selection = window.getSelection();
-                    const range = document.createRange();
-                    range.selectNodeContents(arguments[0]);
-                    selection.removeAllRanges();
-                    selection.addRange(range);
-                    document.execCommand('delete', false, null);
-                    range.selectNodeContents(arguments[0]);
-                    range.collapse(true);
-                    selection.removeAllRanges();
-                    selection.addRange(range);
-                    document.execCommand('insertText', false, arguments[1]);
-                    """,
-                    textbox, content,
-                )
-                return True
+                return self._insert_composer_text(textbox, content)
+            except InterruptedError:
+                raise
             except Exception:
                 return False
 
@@ -2428,14 +2554,16 @@ class CampaignManager:
                     phase_delays[uid] = elapsed
                     elapsed += random.randint(phase_min, phase_max)
 
-            def run_account(uid: str, items: list[dict[str, Any]]) -> None:
+            def run_account(uid: str, items: list[dict[str, Any]], slot_started_at: float) -> None:
                 if job.cancel.is_set():
                     return
                 phase_delay = phase_delays.get(uid, 0)
                 if phase_delay:
-                    job.log("INFO", f"[{uid}] Khởi chạy sau {phase_delay} giây theo cấu hình lệch pha")
-                    if self._wait(job.cancel, phase_delay):
-                        return
+                    remaining_phase = max(0.0, (slot_started_at + phase_delay) - time.monotonic())
+                    if remaining_phase >= 0.5:
+                        job.log("INFO", f"[{uid}] Khởi chạy sau {int(round(remaining_phase))} giây theo cấu hình lệch pha")
+                        if self._wait(job.cancel, remaining_phase):
+                            return
                 job.log("INFO", f"[{uid}] Bắt đầu xử lý {len(items)} nhóm")
                 try:
                     self._run_account(job, accounts[uid], items)
@@ -2485,12 +2613,13 @@ class CampaignManager:
                         "recent_first": "chia nhóm để phủ nhanh, tối đa một bài mới hợp lệ mỗi nhóm",
                     })[routing_mode]),
                 )
+                slot_started_at = time.monotonic()
                 with ThreadPoolExecutor(
                     max_workers=worker_count,
                     thread_name_prefix=f"group-chrome-{job.id[:8]}",
                 ) as executor:
                     futures = [
-                        executor.submit(run_account, uid, items)
+                        executor.submit(run_account, uid, items, slot_started_at)
                         for uid, items in per_account.items()
                     ]
                     for future in as_completed(futures):
@@ -2721,7 +2850,7 @@ class CampaignManager:
                                 })
                             completed_actions[index] = actions_per_group
                             break
-                        if (index < len(groups) - 1 or action_index < actions_per_group - 1) and not no_more_posts and not job.cancel.is_set():
+                        if (index < len(groups) - 1 or action_index < actions_per_group - 1) and not no_more_posts and not post_circuit_open and not job.cancel.is_set():
                             delay = random.randint(delay_min, delay_max)
                             job.log("INFO", f"[{uid}] Nghỉ {delay} giây trước lượt tiếp theo")
                             if self._wait(job.cancel, delay):

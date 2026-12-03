@@ -116,8 +116,14 @@ class _FakeDriver:
                 elif target.text == "Đăng":
                     self._dialog_open = False
                     self._submitted = True
+        if "execCommand('insertText'" in script and len(args) >= 2:
+            args[0].text = str(args[1])
+            return None
+        if "execCommand('delete'" in script and args:
+            args[0].text = ""
+            return None
         if "innerText || arguments[0].textContent" in script:
-            return ""
+            return getattr(args[0], "text", "") if args else ""
         return None
 
 

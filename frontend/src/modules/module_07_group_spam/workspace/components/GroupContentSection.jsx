@@ -43,6 +43,7 @@ export function editorHtml(value = "") {
   const content = String(value);
   if (!/<\/?(?:p|div|h[23]|blockquote|ul|ol|li|br|hr|b|strong|i|em|u|a|img)\b/i.test(content)) {
     return content
+      .replace(/\r\n?/g, "\n")
       .split("\n")
       .map((line) => line.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;"))
       .join("<br>");
