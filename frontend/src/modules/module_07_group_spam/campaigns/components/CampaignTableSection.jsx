@@ -46,6 +46,7 @@ function formatDateTime(timeStr) {
 }
 
 const STATUS_STYLES = {
+  DRAFT: { pill: "bg-slate-100 text-slate-600", dot: "bg-slate-400", label: "Bản nháp" },
   RUNNING: { pill: "bg-blue-50 text-blue-700", dot: "bg-blue-500", label: "Đang chạy" },
   QUEUED: { pill: "bg-amber-50 text-amber-700", dot: "bg-amber-500", label: "Đang khởi động" },
   PAUSED: { pill: "bg-orange-50 text-orange-700", dot: "bg-orange-500", label: "Đang tạm dừng" },

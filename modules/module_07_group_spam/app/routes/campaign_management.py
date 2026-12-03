@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 import json
 import math
 import re
+import uuid
 from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
@@ -58,6 +59,36 @@ async def scoped_group_owner(request: Request):
 
     with owner_scope(authenticated_owner):
         yield authenticated_owner
+
+
+@router.post("/campaigns/draft")
+def save_campaign_draft(payload: dict[str, Any], owner: str | None = Depends(scoped_group_owner)):
+    """Persist a campaign from the workspace so it appears in campaign management."""
+    name = str(payload.get("name") or "").strip()
+    if not name:
+        raise HTTPException(422, "Vui lòng nhập tên chiến dịch")
+    action_type = str(payload.get("action_type") or "POST").upper()
+    if action_type not in {"POST", "COMMENT"}:
+        raise HTTPException(422, "Loại chiến dịch không hợp lệ")
+    campaign_id = str(payload.get("campaign_id") or "").strip() or str(uuid.uuid4())
+    description = str(payload.get("description") or "").strip() or None
+    row = db.fetch_one(
+        """
+        INSERT INTO group_spam_campaigns (campaign_id, owner_key, name, description, action_type, status)
+        VALUES (?, ?, ?, ?, ?, 'DRAFT')
+        ON CONFLICT (campaign_id) DO UPDATE SET
+            name = EXCLUDED.name,
+            description = EXCLUDED.description,
+            action_type = EXCLUDED.action_type,
+            updated_at = now()
+        WHERE group_spam_campaigns.owner_key = EXCLUDED.owner_key
+        RETURNING campaign_id AS id, name, description, action_type, created_at
+        """,
+        (campaign_id, owner or "", name, description, action_type),
+    )
+    if not row:
+        raise HTTPException(409, "Không thể lưu chiến dịch này")
+    return {"campaign": row, "success": True}
 
 
 def _history_result_message(status: str | None, message: str | None) -> str:
@@ -144,19 +175,18 @@ def list_campaigns(
     elif time_filter == "custom":
         _append_utc_date_range(where_clauses, params, "c.created_at", from_date, to_date)
 
-    where_sql = " AND ".join(where_clauses)
     normalized_status = str(status or "ALL").upper()
-    status_sql = ""
-    if normalized_status in {"COMPLETED", "SUCCESS"}:
-        status_sql = "AND lr.status = 'COMPLETED'"
-    elif normalized_status != "ALL":
-        status_sql = "AND COALESCE(lr.status, '') <> 'COMPLETED'"
+    if normalized_status != "ALL":
+        where_clauses.append("c.status = ?")
+        params.append(normalized_status)
+    where_sql = " AND ".join(where_clauses)
     query = f"""
         SELECT
             c.campaign_id AS id,
             c.name,
             c.description,
             c.action_type,
+            c.status AS campaign_status,
             c.created_at,
             COALESCE(lr.started_at, lr.finished_at, lr.synced_at) AS last_run_at,
             lr.status AS latest_status,
@@ -186,7 +216,6 @@ def list_campaigns(
             {log_owner_clause}
         ) ac ON TRUE
         WHERE {where_sql}
-        {status_sql}
         ORDER BY COALESCE(lr.started_at, lr.finished_at, lr.synced_at, c.created_at) DESC
     """
 
@@ -194,8 +223,7 @@ def list_campaigns(
 
     items = []
     for row in rows:
-        raw_status = str(row.get("latest_status") or "").upper()
-        st = "COMPLETED" if raw_status == "COMPLETED" else "FAILED"
+        st = str(row.get("campaign_status") or "DRAFT").upper()
 
         items.append({
             "id": row["id"],

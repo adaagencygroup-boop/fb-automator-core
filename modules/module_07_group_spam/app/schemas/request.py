@@ -79,6 +79,7 @@ class ParseFileInput(BaseModel):
     content: str
     filter_posted: bool = False
     account_uid: str | None = None
+    account_uids: list[str] = Field(default_factory=list)
 
 
 class SearchGroupInput(BaseModel):

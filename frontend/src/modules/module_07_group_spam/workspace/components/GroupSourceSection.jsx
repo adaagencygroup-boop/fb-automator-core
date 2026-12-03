@@ -328,10 +328,11 @@ export default function GroupSourceSection({
     setSelectedGroupKeys([]);
     setImportProgress(null);
     try {
-      // Chỉ kiểm tra tính hợp lệ và khử trùng lặp danh sách link nhóm (không mở Chrome cào chậm).
       const res = await parseGroupFileSource({
         content: lines.join("\n"),
         filter_posted: false,
+        account_uid: activeScrapingAccount?.uid || undefined,
+        account_uids: selectedScrapingAccounts.map((account) => account.uid).filter(Boolean),
       });
       if (!Array.isArray(res?.groups)) {
         throw new Error("Máy chủ không trả về danh sách nhóm hợp lệ.");
@@ -348,7 +349,7 @@ export default function GroupSourceSection({
         status: "valid",
         dedupCount,
         invalidCount,
-        unverifiedCount: 0,
+        unverifiedCount: res.unverified_count ?? groups.filter((group) => !group.verified).length,
         validGroupsCount: groups.length,
         alreadyPostedCount,
         groups,
@@ -356,8 +357,9 @@ export default function GroupSourceSection({
       setSelectedGroupKeys(groups.map((group) => group.key));
 
       if (groups.length) {
+        const unverifiedCount = res.unverified_count ?? groups.filter((group) => !group.verified).length;
         toast.success(
-          `Đã quét xong: ${groups.length} nhóm hợp lệ${invalidCount ? `, ${invalidCount} không hợp lệ` : ""}${dedupCount ? `, ${dedupCount} trùng lặp` : ""}.`,
+          `Đã kiểm tra ${groups.length} nhóm: lấy được thông tin ${groups.length - unverifiedCount} nhóm${unverifiedCount ? `, chưa lấy được thông tin ${unverifiedCount} nhóm` : ""}${invalidCount ? `, ${invalidCount} đường dẫn không hợp lệ` : ""}${dedupCount ? `, ${dedupCount} đường dẫn trùng` : ""}.`,
           "QUÉT NHÓM THÀNH CÔNG"
         );
       } else {
@@ -806,23 +808,26 @@ export default function GroupSourceSection({
                           }
                         />
                       </TableHead>
-                      <TableHead className="w-24 px-2">Số thứ tự</TableHead>
-                      <TableHead className="px-3">Nhóm hợp lệ</TableHead>
-                      <TableHead className="w-32 px-3">Trạng thái</TableHead>
+                      <TableHead className="w-16 px-2">#</TableHead>
+                      <TableHead className="px-3">Nhóm Facebook</TableHead>
+                      <TableHead className="w-28 px-3">Loại</TableHead>
+                      <TableHead className="w-32 px-3">Hoạt động</TableHead>
+                      <TableHead className="w-28 px-3">Thành viên</TableHead>
+                      <TableHead className="w-36 px-3">Trạng thái</TableHead>
                       <TableHead className="w-14 px-2 text-center" />
                     </TableRow>
                   </TableHeader>
                   <TableBody>
                     {isFileProcessing ? (
                       <TableRow>
-                        <TableCell colSpan={5} className="py-10 text-center text-slate-500">
+                        <TableCell colSpan={8} className="py-10 text-center text-slate-500">
                           <Loader2 className="mx-auto mb-2 animate-spin text-primary" size={20} />
-                          <p className="text-sm">Đang kiểm tra danh sách đường dẫn nhóm hợp lệ...</p>
+                          <p className="text-sm">Đang kiểm tra đường dẫn và lấy tên, loại nhóm, hoạt động, số thành viên...</p>
                         </TableCell>
                       </TableRow>
                     ) : filteredGroups.length === 0 ? (
                       <TableRow>
-                        <TableCell colSpan={5} className="py-10 text-center">
+                        <TableCell colSpan={8} className="py-10 text-center">
                           <div className="mx-auto mb-2 flex size-8 items-center justify-center rounded-full bg-slate-100 text-slate-400">
                             <AlertCircle className="size-4" />
                           </div>
@@ -833,6 +838,9 @@ export default function GroupSourceSection({
                       filteredGroups.map((group, idx) => {
                         const isSelected = selectedGroupKeys.includes(group.key);
                         const groupUrl = group.url || "";
+                        const privacy = String(group.privacy || "unknown").trim().toLowerCase();
+                        const isPublic = ["public", "công khai"].includes(privacy);
+                        const isPrivate = ["private", "closed", "rieng tu", "riêng tư"].includes(privacy);
                         return (
                           <TableRow
                             key={group.key}
@@ -870,9 +878,19 @@ export default function GroupSourceSection({
                               </div>
                             </TableCell>
                             <TableCell className="px-3 py-2.5">
-                              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-700">
-                                <Check className="size-3.5" /> Hợp lệ
+                              <span className={`inline-flex items-center gap-1 text-sm ${isPublic ? "text-emerald-600" : isPrivate ? "text-amber-600" : "text-slate-500"}`}>
+                                {isPublic ? <Globe size={15} /> : isPrivate ? <Lock size={15} /> : <AlertCircle size={15} />}
+                                {isPublic ? "Công khai" : isPrivate ? "Riêng tư" : "Chưa rõ"}
                               </span>
+                            </TableCell>
+                            <TableCell className="whitespace-nowrap px-3 py-2.5 text-slate-500">{group.frequency || "—"}</TableCell>
+                            <TableCell className="whitespace-nowrap px-3 py-2.5 font-medium text-slate-600">{group.members || "—"}</TableCell>
+                            <TableCell className="px-3 py-2.5">
+                              {group.verified ? (
+                                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-700"><Check className="size-3.5" /> Đã lấy thông tin</span>
+                              ) : (
+                                <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2.5 py-0.5 text-xs font-semibold text-amber-700"><AlertCircle className="size-3.5" /> Chưa xác minh</span>
+                              )}
                             </TableCell>
                             <TableCell className="px-2 py-2.5 text-center">
                               <button

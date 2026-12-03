@@ -20,6 +20,7 @@ import {
   pauseGroupCampaign,
   resumeGroupCampaign,
   saveGroupSettings,
+  saveGroupCampaignDraft,
   stopGroupCampaign,
   uploadGroupMedia,
 } from "../service";
@@ -1038,7 +1039,14 @@ export default function GroupCampaignWorkspace({ actionType = "POST", freshCampa
       // The workspace autosaves form fields; persist media as well on explicit save.
       writeGroupPostDraft(readGroupPostDraft(draftScope) || {}, draftScope);
       await writeGroupPostDraftMedia(mediaFiles, draftScope);
-      toast.success("Đã lưu chiến dịch vào bản nháp.", "ĐÃ LƯU CHIẾN DỊCH");
+      const draft = await saveGroupCampaignDraft({
+        campaign_id: campaignId || undefined,
+        name: campaignName.trim(),
+        description: campaignDescription,
+        action_type: actionType,
+      });
+      setCampaignId(draft.campaign.id);
+      toast.success("Đã lưu chiến dịch vào Quản lý chiến dịch.", "ĐÃ LƯU CHIẾN DỊCH");
     } catch (error) {
       toast.error(error?.message || "Không thể lưu chiến dịch", "LỖI LƯU CHIẾN DỊCH");
     } finally {

@@ -7,11 +7,26 @@ CREATE TABLE IF NOT EXISTS public.group_spam_campaigns (
     name         VARCHAR(255) NOT NULL,
     description  TEXT,
     action_type  VARCHAR(20)  NOT NULL,
+    status       VARCHAR(20)  NOT NULL DEFAULT 'DRAFT',
     created_at   TIMESTAMPTZ  NOT NULL DEFAULT now(),
     updated_at   TIMESTAMPTZ  NOT NULL DEFAULT now(),
     CONSTRAINT ck_group_spam_campaigns_action_type
         CHECK (action_type IN ('POST', 'COMMENT'))
 );
+
+ALTER TABLE public.group_spam_campaigns
+    ADD COLUMN IF NOT EXISTS status VARCHAR(20) NOT NULL DEFAULT 'DRAFT';
+
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint WHERE conname = 'ck_group_spam_campaigns_status'
+    ) THEN
+        ALTER TABLE public.group_spam_campaigns
+            ADD CONSTRAINT ck_group_spam_campaigns_status
+            CHECK (status IN ('DRAFT', 'QUEUED', 'RUNNING', 'PAUSED', 'STOPPING', 'STOPPED', 'SCHEDULED', 'COMPLETED', 'FAILED'));
+    END IF;
+END $$;
 
 CREATE INDEX IF NOT EXISTS idx_group_spam_campaigns_owner_created
     ON public.group_spam_campaigns (owner_key, created_at DESC);
@@ -54,6 +69,19 @@ CREATE TABLE IF NOT EXISTS public.group_spam_runs (
 
 CREATE INDEX IF NOT EXISTS idx_group_spam_runs_owner_type
     ON public.group_spam_runs (owner_key, action_type, campaign_id);
+
+UPDATE public.group_spam_campaigns c
+SET status = COALESCE((
+    SELECT r.status
+    FROM public.group_spam_runs r
+    WHERE r.campaign_id = c.campaign_id
+    ORDER BY r.run_number DESC
+    LIMIT 1
+), 'DRAFT')
+WHERE c.status = 'DRAFT'
+  AND EXISTS (
+      SELECT 1 FROM public.group_spam_runs r WHERE r.campaign_id = c.campaign_id
+  );
 
 ALTER TABLE public.group_spam_runs DISABLE ROW LEVEL SECURITY;
 

@@ -522,18 +522,18 @@ def scrape_real_groups_via_browser(
                     continue
 
                 if scraped_name and scraped_name.lower() not in forbidden:
-                    privacy = "private" if data.get("is_private") else ("public" if data.get("is_public") else "public")
+                    privacy = "private" if data.get("is_private") else ("public" if data.get("is_public") else "unknown")
                     members_label = data.get("members") or ""
                     if members_label and not any(members_label.endswith(x) for x in ["K", "M", "B", "k", "m", "b"]):
                         members_label = f"{members_label} thành viên"
                     
                     status = "joined" if data.get("is_joined") else ("not_joined" if data.get("is_not_joined") else "unknown")
-                    frequency = data.get("frequency") or "Hoạt động"
+                    frequency = data.get("frequency") or "—"
 
                     entry_result = {
                         "name": scraped_name,
                         "privacy": privacy,
-                        "members": members_label or "Công khai",
+                        "members": members_label or "—",
                         "frequency": frequency,
                         "membership_status": status,
                     }
@@ -584,6 +584,7 @@ def parse_group_file_content(
     filter_posted: bool = False,
     owner: str | None = None,
     account_uid: str | None = None,
+    account_uids: list[str] | None = None,
 ) -> Dict[str, Any]:
     """
     Phân tích nội dung file link nhóm (.txt, .csv) và quét thông tin nhóm thật:
@@ -665,10 +666,24 @@ def parse_group_file_content(
 
     # 4. Nếu có nhóm chưa có thông tin thật và có tài khoản được chỉ định, thực hiện quét thật qua trình duyệt
     scraped_groups = {}
-    if uncached_groups and account_uid:
-        scraped_groups = scrape_real_groups_via_browser(
-            uncached_groups, account_uid=account_uid, owner=owner
+    scraping_accounts = list(dict.fromkeys(
+        str(uid).strip() for uid in [account_uid, *(account_uids or [])] if str(uid or "").strip()
+    ))
+    unresolved_groups = uncached_groups
+    for scraping_uid in scraping_accounts:
+        if not unresolved_groups:
+            break
+        latest_scrape = scrape_real_groups_via_browser(
+            unresolved_groups, account_uid=scraping_uid, owner=owner
         )
+        scraped_groups.update(latest_scrape)
+        unresolved_groups = [
+            group for group in unresolved_groups
+            if not (
+                (latest_scrape.get(str(group.get("uid") or "").lower()) or {}).get("name")
+                or (latest_scrape.get(str(group.get("url") or "").lower()) or {}).get("name")
+            )
+        ]
     # 5. Tổng hợp dữ liệu thật vào kết quả trả về
     parsed_groups: List[Dict[str, Any]] = []
     unverified_count = 0
@@ -708,9 +723,9 @@ def parse_group_file_content(
                 invalid_count += 1
                 continue
             group_name = real_data["name"]
-            privacy = real_data.get("privacy") or "public"
-            members = real_data.get("members") or "Công khai"
-            frequency = real_data.get("frequency") or "Hoạt động"
+            privacy = real_data.get("privacy") or "unknown"
+            members = real_data.get("members") or "—"
+            frequency = real_data.get("frequency") or "—"
             membership_status = real_data.get("membership_status") or "unknown"
         else:
             # URL hợp lệ vẫn được giữ khi tài khoản quét không xem được nhóm.

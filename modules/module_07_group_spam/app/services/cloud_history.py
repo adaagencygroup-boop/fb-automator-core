@@ -57,12 +57,13 @@ class CloudHistoryStore:
                 cursor.execute(
                     """
                     INSERT INTO group_spam_campaigns
-                        (campaign_id, owner_key, name, description, action_type)
-                    VALUES (%s, %s, %s, %s, %s)
+                        (campaign_id, owner_key, name, description, action_type, status)
+                    VALUES (%s, %s, %s, %s, %s, 'QUEUED')
                     ON CONFLICT (campaign_id) DO UPDATE SET
                         name = EXCLUDED.name,
                         description = EXCLUDED.description,
                         action_type = EXCLUDED.action_type,
+                        status = EXCLUDED.status,
                         updated_at = now()
                     WHERE group_spam_campaigns.owner_key = EXCLUDED.owner_key
                     """,
@@ -121,12 +122,13 @@ class CloudHistoryStore:
             row = self._db().fetch_one(
                 """
                 INSERT INTO group_spam_campaigns
-                    (campaign_id, owner_key, name, description, action_type)
-                VALUES (?, ?, ?, ?, ?)
+                    (campaign_id, owner_key, name, description, action_type, status)
+                VALUES (?, ?, ?, ?, ?, ?)
                 ON CONFLICT (campaign_id) DO UPDATE SET
                     name = EXCLUDED.name,
                     description = EXCLUDED.description,
                     action_type = EXCLUDED.action_type,
+                    status = EXCLUDED.status,
                     updated_at = now()
                 WHERE group_spam_campaigns.owner_key = EXCLUDED.owner_key
                 RETURNING campaign_id
@@ -134,7 +136,7 @@ class CloudHistoryStore:
                 (
                     metadata["campaign_id"], metadata["owner_key"],
                     metadata["campaign_name"], metadata.get("description"),
-                    metadata["action_type"],
+                    metadata["action_type"], self._campaign_status(metadata.get("status")),
                 ),
             )
             return bool(row)
@@ -220,6 +222,15 @@ class CloudHistoryStore:
             return False
         return self._upsert_cloud_run(metadata)
 
+    @staticmethod
+    def _campaign_status(value: Any) -> str:
+        status = str(value or "QUEUED").upper()
+        allowed = {
+            "DRAFT", "QUEUED", "RUNNING", "PAUSED", "STOPPING", "STOPPED",
+            "SCHEDULED", "COMPLETED", "FAILED",
+        }
+        return status if status in allowed else "FAILED"
+
     def update_run(
         self,
         run_id: str,
@@ -252,6 +263,14 @@ class CloudHistoryStore:
                 self._runs[run_id] = metadata
 
         if metadata:
+            try:
+                self._db().execute(
+                    "UPDATE group_spam_campaigns SET status = ?, updated_at = now() "
+                    "WHERE campaign_id = ? AND owner_key = ?",
+                    (self._campaign_status(status), metadata["campaign_id"], metadata["owner_key"]),
+                )
+            except Exception:
+                logger.warning("Cannot update Module 7 campaign status in PostgreSQL", exc_info=True)
             if cloud_ready:
                 if config is not None:
                     self._upsert_cloud_run(metadata)

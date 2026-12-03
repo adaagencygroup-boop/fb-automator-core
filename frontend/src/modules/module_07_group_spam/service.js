@@ -146,6 +146,10 @@ export function getGroupCampaigns(params, signal) {
   return api.get("/api/groups/campaigns", { params, signal, cache: false });
 }
 
+export function saveGroupCampaignDraft(data) {
+  return api.post("/api/groups/campaigns/draft", data);
+}
+
 export function getGroupCampaignDetails(campaignId, signal) {
   return api.get(`/api/groups/campaigns/${encodeURIComponent(campaignId)}/details`, { signal, cache: false });
 }
