@@ -233,6 +233,12 @@ export default function GroupCampaignsModule() {
     }
   };
 
+  const handleViewCampaign = (campaign) => {
+    if (!campaign?.id) return;
+    sessionStorage.setItem("module07-campaign-list-return", JSON.stringify({ campaignId: String(campaign.id), savedAt: Date.now() }));
+    router.push(`/groups/campaigns/detail/?id=${encodeURIComponent(campaign.id)}`);
+  };
+
   return (
     <div className="space-y-3">
       <PageHeader
@@ -277,7 +283,7 @@ export default function GroupCampaignsModule() {
         totalPages={totalPages}
         itemsPerPage={ITEMS_PER_PAGE}
         onPageChange={setCurrentPage}
-        onView={(camp) => camp && router.push(`/groups/campaigns/detail/?id=${encodeURIComponent(camp.id)}`)}
+        onView={handleViewCampaign}
         onStart={handleStart}
         onTogglePause={handleTogglePause}
         onStop={handleStop}
