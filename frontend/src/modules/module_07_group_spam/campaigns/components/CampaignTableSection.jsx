@@ -1,6 +1,6 @@
 "use client";
 
-import React from "react";
+import React, { useMemo, useState } from "react";
 import {
   ChevronLeft,
   ChevronRight,
@@ -93,14 +93,61 @@ export default function CampaignTableSection({
   onDelete,
   activeJob,
   busyCampaignId,
+  onBulkStart,
+  onBulkPause,
+  onBulkResume,
+  onBulkStop,
+  bulkCounts,
 }) {
+  const [selectedIds, setSelectedIds] = useState(() => new Set());
+  const visibleIds = paginatedCampaigns.map((campaign) => String(campaign.id));
+  const selectedCampaigns = useMemo(
+    () => selectedIds.size ? campaigns.filter((campaign) => selectedIds.has(String(campaign.id))) : campaigns,
+    [campaigns, selectedIds],
+  );
+  const selectedActiveJob = selectedCampaigns.some((campaign) => String(campaign.id) === String(activeJob?.campaign_id));
+  const actionCounts = {
+    start: bulkCounts?.start && selectedCampaigns.length ? 1 : 0,
+    pause: selectedActiveJob ? bulkCounts?.pause || 0 : 0,
+    resume: selectedActiveJob ? bulkCounts?.resume || 0 : 0,
+    stop: selectedActiveJob ? bulkCounts?.stop || 0 : 0,
+  };
+  const togglePageSelection = (checked) => setSelectedIds((current) => {
+    const next = new Set(current);
+    visibleIds.forEach((id) => checked ? next.add(id) : next.delete(id));
+    return next;
+  });
+  const toggleCampaignSelection = (id, checked) => setSelectedIds((current) => {
+    const next = new Set(current);
+    if (checked) next.add(String(id));
+    else next.delete(String(id));
+    return next;
+  });
   const hasExecutingJob = Boolean(activeJob && ["QUEUED", "RUNNING", "PAUSED", "STOPPING"].includes(String(activeJob.status || "").toUpperCase()));
   return (
     <Card className="overflow-hidden rounded-xl border-slate-200 bg-white shadow-xs">
+      <div className="flex flex-col gap-3 border-b border-slate-100 bg-white px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-5">
+        <p className="text-xs font-medium text-slate-600">Thao tác hàng loạt trên {selectedIds.size ? <><strong className="text-slate-900">{selectedIds.size}</strong> chiến dịch đã chọn</> : <>tất cả <strong className="text-slate-900">{campaigns.length}</strong> chiến dịch</>}</p>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button type="button" size="sm" variant="success" disabled={!actionCounts.start || loading || Boolean(busyCampaignId)} onClick={() => onBulkStart(selectedCampaigns)} className="h-8 gap-1.5 px-3 text-xs">
+            <Play className="size-3.5 fill-current" /> Chạy tất cả ({actionCounts.start})
+          </Button>
+          <Button type="button" size="sm" variant="outline" disabled={!actionCounts.pause || Boolean(busyCampaignId)} onClick={() => onBulkPause(selectedCampaigns)} className="h-8 gap-1.5 border-amber-200 bg-amber-50 px-3 text-xs text-amber-700 hover:bg-amber-100">
+            <Pause className="size-3.5" /> Tạm dừng tất cả ({actionCounts.pause})
+          </Button>
+          <Button type="button" size="sm" variant="outline" disabled={!actionCounts.resume || Boolean(busyCampaignId)} onClick={() => onBulkResume(selectedCampaigns)} className="h-8 gap-1.5 border-blue-200 bg-blue-50 px-3 text-xs text-blue-700 hover:bg-blue-100">
+            <RotateCcw className="size-3.5" /> Tiếp tục tất cả ({actionCounts.resume})
+          </Button>
+          <Button type="button" size="sm" variant="outline" disabled={!actionCounts.stop || Boolean(busyCampaignId)} onClick={() => onBulkStop(selectedCampaigns)} className="h-8 gap-1.5 border-rose-200 bg-rose-50 px-3 text-xs text-rose-700 hover:bg-rose-100">
+            <Square className="size-3.5 fill-current" /> Dừng tất cả ({actionCounts.stop})
+          </Button>
+        </div>
+      </div>
       <div className="overflow-x-auto">
       <Table>
         <TableHeader>
-          <TableRow className="hover:bg-transparent">
+          <TableRow className="bg-slate-50/80 hover:bg-slate-50/80">
+            <TableHead className="w-10 px-3"><input type="checkbox" aria-label="Chọn chiến dịch trong trang" checked={visibleIds.length > 0 && visibleIds.every((id) => selectedIds.has(id))} onChange={(event) => togglePageSelection(event.target.checked)} className="size-4 rounded border-slate-300 accent-blue-600" /></TableHead>
             <TableHead className="w-[88px]">Mã</TableHead>
             <TableHead className="min-w-[200px]">Tên chiến dịch</TableHead>
             <TableHead>Loại</TableHead>
@@ -133,7 +180,7 @@ export default function CampaignTableSection({
             ))
           ) : campaigns.length === 0 ? (
             <TableRow>
-              <TableCell colSpan={8} className="py-12 text-center">
+              <TableCell colSpan={9} className="py-12 text-center">
                 <div className="flex flex-col items-center justify-center">
                   <FileText className="size-10 text-slate-300" />
                   <p className="mt-3 text-sm font-semibold text-slate-700">
@@ -158,6 +205,7 @@ export default function CampaignTableSection({
 
               return (
                 <TableRow key={camp.id}>
+                  <TableCell className="px-3"><input type="checkbox" aria-label={`Chọn chiến dịch ${camp.name}`} checked={selectedIds.has(String(camp.id))} onChange={(event) => toggleCampaignSelection(camp.id, event.target.checked)} className="size-4 rounded border-slate-300 accent-blue-600" /></TableCell>
                   <TableCell className="font-mono font-bold text-blue-600">
                     {campaignCode}
                   </TableCell>
@@ -185,9 +233,6 @@ export default function CampaignTableSection({
                   </TableCell>
                   <TableCell className="text-right">
                     <div className="inline-flex items-center justify-end gap-1">
-                      <Button type="button" variant="ghost" size="icon" onClick={() => onView(camp)} className="size-8 text-slate-500 hover:text-slate-900" aria-label="Xem chi tiết" title="Xem chi tiết">
-                        <Eye className="size-4" />
-                      </Button>
                       {isRunning || isPaused ? (
                         <Button type="button" variant="ghost" size="icon" disabled={busy} onClick={() => onTogglePause(camp, liveJob)} className={`size-8 ${isPaused ? "text-emerald-600 hover:text-emerald-700" : "text-amber-600 hover:text-amber-700"}`} aria-label={isPaused ? "Tiếp tục chiến dịch" : "Tạm dừng chiến dịch"} title={isPaused ? "Tiếp tục chiến dịch" : "Tạm dừng chiến dịch"}>
                           {isPaused ? <Play className="size-4" /> : <Pause className="size-4" />}
@@ -202,6 +247,9 @@ export default function CampaignTableSection({
                           <Square className="size-4" />
                         </Button>
                       )}
+                      <Button type="button" variant="ghost" size="icon" onClick={() => onView(camp)} className="size-8 text-slate-500 hover:text-slate-900" aria-label="Xem chi tiết" title="Xem chi tiết">
+                        <Eye className="size-4" />
+                      </Button>
                       <Button type="button" variant="ghost" size="icon" disabled={busy || isLive || hasExecutingJob} onClick={() => onEdit(camp)} className="size-8 text-slate-600 hover:text-slate-900" aria-label="Chỉnh sửa chiến dịch" title={hasExecutingJob ? "Dừng chiến dịch đang chạy trước khi chỉnh sửa" : "Chỉnh sửa chiến dịch"}>
                         <Pencil className="size-4" />
                       </Button>

@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState, useEffect, useRef, useMemo, useCallback } from "react";
-import { PlusCircle } from "lucide-react";
+import { Plus } from "lucide-react";
 import { useRouter } from "next/navigation";
 
 import { toast } from "@/lib/toast";
@@ -17,6 +17,8 @@ import {
   getGroupSettings,
   getScheduledGroupCampaigns,
   runGroupCampaign,
+  pauseGroupCampaign,
+  resumeGroupCampaign,
   saveGroupSettings,
   stopGroupCampaign,
   uploadGroupMedia,
@@ -524,7 +526,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST", freshCampa
         setJobId(job.job_id);
         setCampaignId(job.campaign_id);
         window.localStorage.setItem("fb-group-campaign-active", job.job_id);
-        setRunState(job.status === "SCHEDULED" ? "pending" : job.status === "QUEUED" ? "starting" : "running");
+        setRunState(job.status === "SCHEDULED" ? "pending" : job.status === "QUEUED" ? "starting" : job.status === "PAUSED" ? "paused" : "running");
       })
       .catch(() => { });
     return () => { cancelled = true; };
@@ -571,7 +573,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST", freshCampa
           }
           return;
         }
-        setRunState(job.status === "SCHEDULED" ? "pending" : job.status === "QUEUED" ? "starting" : "running");
+        setRunState(job.status === "SCHEDULED" ? "pending" : job.status === "QUEUED" ? "starting" : job.status === "PAUSED" ? "paused" : "running");
         timer = window.setTimeout(poll, 1000);
       } catch (error) {
         if (!cancelled) {
@@ -1016,6 +1018,34 @@ export default function GroupCampaignWorkspace({ actionType = "POST", freshCampa
     }
   };
 
+  const handleTogglePause = async () => {
+    if (!jobId || !["running", "paused"].includes(runState)) return;
+    const wasPaused = runState === "paused";
+    try {
+      const job = wasPaused ? await resumeGroupCampaign(jobId) : await pauseGroupCampaign(jobId);
+      setCampaignProgress(job);
+      setRunState(wasPaused ? "running" : "paused");
+      toast.info(wasPaused ? "Đã tiếp tục chiến dịch." : "Đã tạm dừng chiến dịch.", wasPaused ? "TIẾP TỤC CHIẾN DỊCH" : "TẠM DỪNG CHIẾN DỊCH");
+    } catch (error) {
+      setSettingsFeedback({ type: "error", message: error.message || "Không thể cập nhật trạng thái chiến dịch" });
+    }
+  };
+
+  const [savingDraft, setSavingDraft] = useState(false);
+  const handleSaveDraft = async () => {
+    setSavingDraft(true);
+    try {
+      // The workspace autosaves form fields; persist media as well on explicit save.
+      writeGroupPostDraft(readGroupPostDraft(draftScope) || {}, draftScope);
+      await writeGroupPostDraftMedia(mediaFiles, draftScope);
+      toast.success("Đã lưu chiến dịch vào bản nháp.", "ĐÃ LƯU CHIẾN DỊCH");
+    } catch (error) {
+      toast.error(error?.message || "Không thể lưu chiến dịch", "LỖI LƯU CHIẾN DỊCH");
+    } finally {
+      setSavingDraft(false);
+    }
+  };
+
   const handleToggleSchedule = (checked) => {
     const nextEnabled = Boolean(checked);
     setScheduleEnabled(nextEnabled);
@@ -1116,8 +1146,8 @@ export default function GroupCampaignWorkspace({ actionType = "POST", freshCampa
             Chiến dịch đã lưu
           </Button>
         ) : runState === "idle" ? (
-          <Button type="button" variant="outline" onClick={handleCreateAnother}>
-            <PlusCircle className="mr-2 size-4" /> Thêm chiến dịch
+          <Button type="button" variant="primary" onClick={handleCreateAnother} className="h-8 rounded-md px-4 text-xs">
+            <Plus className="mr-2 size-4" /> Tạo chiến dịch mới
           </Button>
         ) : null}
         desc={
@@ -1345,6 +1375,10 @@ export default function GroupCampaignWorkspace({ actionType = "POST", freshCampa
         canStart={canStart}
         onStart={handleStart}
         onStop={handleStop}
+        onPause={handleTogglePause}
+        onSave={handleSaveDraft}
+        isSaving={savingDraft}
+        isPaused={runState === "paused"}
         onCreateAnother={handleCreateAnother}
       />
     </div>

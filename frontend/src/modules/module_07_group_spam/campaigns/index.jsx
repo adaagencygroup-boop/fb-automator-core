@@ -191,6 +191,32 @@ export default function GroupCampaignsModule() {
     }
   };
 
+  const activeStatus = String(activeJob?.status || "").toUpperCase();
+  const bulkCounts = {
+    // The campaign service permits one active group campaign per account owner.
+    start: !activeJob && campaigns.length > 0 ? 1 : 0,
+    pause: activeStatus === "RUNNING" ? 1 : 0,
+    resume: activeStatus === "PAUSED" ? 1 : 0,
+    stop: ["QUEUED", "RUNNING", "PAUSED", "SCHEDULED"].includes(activeStatus) ? 1 : 0,
+  };
+
+  const handleBulkStart = (targetCampaigns = campaigns) => {
+    if (activeJob || !targetCampaigns.length) return;
+    void handleStart(targetCampaigns[0]);
+  };
+
+  const handleBulkPause = (targetCampaigns = campaigns) => {
+    const campaign = targetCampaigns.find((item) => String(item.id) === String(activeJob?.campaign_id));
+    if (campaign && activeJob) void handleTogglePause(campaign, activeJob);
+  };
+
+  const handleBulkResume = handleBulkPause;
+
+  const handleBulkStop = (targetCampaigns = campaigns) => {
+    const campaign = targetCampaigns.find((item) => String(item.id) === String(activeJob?.campaign_id));
+    if (campaign && activeJob) void handleStop(campaign, activeJob);
+  };
+
   const handleTogglePause = async (campaign, job) => {
     setBusyCampaignId(campaign.id);
     try {
@@ -294,6 +320,11 @@ export default function GroupCampaignsModule() {
         }}
         activeJob={activeJob}
         busyCampaignId={busyCampaignId}
+        bulkCounts={bulkCounts}
+        onBulkStart={handleBulkStart}
+        onBulkPause={handleBulkPause}
+        onBulkResume={handleBulkResume}
+        onBulkStop={handleBulkStop}
       />
 
       <CampaignDeleteDialog
