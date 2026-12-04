@@ -1,6 +1,6 @@
 """
 gemini_client.py
-Gọi Google Gemini 2.5 Flash API để sinh nội dung cho Page Facebook.
+Gọi Google Gemini API để sinh nội dung cho Page Facebook.
 Trả về JSON thuần túy gồm: category, bio, post_content, avatar_prompt, cover_prompt.
 """
 import json
@@ -10,7 +10,22 @@ from typing import Optional
 
 import httpx
 
+from modules.module_05_page_manager.ai_generator import MODEL_FALLBACK_CHAIN, models_to_try
+
 logger = logging.getLogger(__name__)
+
+DEFAULT_MODEL = "gemini-3-flash-preview"
+
+
+def gemini_candidate_models(preferred_model: Optional[str]) -> list:
+    """Model người dùng chọn trước, rồi cả chuỗi dự phòng của Module 5 (bỏ trùng)."""
+    selected = (preferred_model or DEFAULT_MODEL).strip().split("/")[-1]
+    candidates = []
+    for name in [selected, *models_to_try(selected), *MODEL_FALLBACK_CHAIN]:
+        if name and name not in candidates:
+            candidates.append(name)
+    return candidates
+
 
 SYSTEM_PROMPT = """Bạn là chuyên gia marketing và xây dựng thương hiệu số chuyên nghiệp.
 Nhiệm vụ của bạn là tạo nội dung hoàn chỉnh cho Fanpage Facebook dựa trên tên thương hiệu được cung cấp.
@@ -106,34 +121,8 @@ class GeminiClient:
         tag = page_name.replace(" ", "").replace("-", "")
         prompt = USER_PROMPT_TEMPLATE.format(page_name=page_name, tag=tag)
 
-        # Danh sách các model chính thức từ cao đến thấp (xịn -> nhẹ chống 429)
-        official_defaults = [
-            "gemini-3.8-flash",
-            "gemini-3.6-flash",
-            "gemini-3.5-flash",
-            "gemini-2.5-flash",
-            "gemini-3.5-flash-lite",
-            "gemini-3.1-flash-lite",
-            "gemini-2.5-flash-lite",
-        ]
-
-        # Xây dựng danh sách ưu tiên: Gọi đúng model đã chọn trước, sau đó fall back lần lượt XUỐNG DƯỚI
-        candidate_models = []
-        if preferred_model:
-            candidate_models.append(preferred_model)
-
-        clean_pref = preferred_model.replace("models/", "") if preferred_model else ""
-        if clean_pref in official_defaults:
-            idx = official_defaults.index(clean_pref)
-            # Lần lượt đi xuống các model nhẹ hơn phía sau
-            for m in official_defaults[idx + 1:]:
-                if m not in candidate_models:
-                    candidate_models.append(m)
-        else:
-            # Nếu là model khác ngoài danh sách chuẩn, duyệt lần lượt từ cao xuống thấp
-            for m in official_defaults:
-                if m not in candidate_models:
-                    candidate_models.append(m)
+        # Dùng chung chuỗi model dự phòng với Module 5: model chọn trước, quá tải/hết hạn ngạch thì xuống model nhẹ hơn.
+        candidate_models = gemini_candidate_models(preferred_model)
 
         last_error = None
         for model_name in candidate_models:
