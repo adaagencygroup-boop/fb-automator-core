@@ -36,7 +36,7 @@ xác nhận mật khẩu, hiện/ẩn cả hai mật khẩu, số điện thoạ
 đồng ý điều khoản và kiểm tra lỗi ngay khi nhập.
 
 Đăng ký gọi `POST /api/v1/auth/register`. Username gồm chữ/số, bắt đầu bằng
-chữ và dài 3–25 ký tự. Mật khẩu từ 8–12 ký tự, có chữ hoa, chữ thường, số
+chữ và dài 3–25 ký tự. Mật khẩu tối thiểu 8 ký tự, có chữ hoa, chữ thường, số
 và ký tự đặc biệt, theo đúng quy tắc đăng ký của dự án cũ. Số điện thoại gồm
 10 chữ số và bắt đầu bằng 0. Xác nhận mật khẩu và đồng ý điều khoản được
 kiểm tra trên form như dự án cũ; không gửi các trường này vào API.
