@@ -1,3 +1,4 @@
+opentelemetry-api==1.45.3
 uvicorn[standard]
 python-multipart
 psycopg2-binary

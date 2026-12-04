@@ -1,4 +1,4 @@
-prometheus-fastapi-instrumentator
+opentelemetry-api==1.45.3
 duckduckgo_search
 uvicorn[standard]
 webdriver-manager
