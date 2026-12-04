@@ -76,6 +76,9 @@ export default function PageList({
   accountOptions = [],
   selectedAccount = "ALL",
   onSelectAccount,
+  pushEnabled = false,
+  pushBusy = false,
+  onTogglePush,
   loading = false,
   chatStatus = null,
   className,
@@ -142,9 +145,32 @@ export default function PageList({
           Tất cả các trang
         </button>
 
-        <h3 className="font-sans text-xs leading-4 font-bold tracking-[0.6px] text-slate-800 uppercase flex items-center justify-between">
-          <span>Danh sách Page {loading ? "" : `(${pages.length}${selectedAccount !== "ALL" ? `/${total}` : ""})`}</span>
-          {loading && <span className="text-[11px] font-normal lowercase text-slate-400">Đang tải...</span>}
+        <h3 className="font-sans text-xs leading-4 font-bold tracking-[0.6px] text-slate-800 uppercase flex items-center justify-between gap-2">
+          <span className="truncate">Danh sách Page {loading ? "" : `(${pages.length}${selectedAccount !== "ALL" ? `/${total}` : ""})`}</span>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {loading && <span className="text-[11px] font-normal lowercase text-slate-400">Đang tải...</span>}
+            {onTogglePush && (
+              <button
+                type="button"
+                onClick={onTogglePush}
+                disabled={pushBusy}
+                title={pushEnabled ? "Thông báo đẩy đang BẬT (bấm để tắt)" : "Bật thông báo đẩy khi có tin nhắn/bình luận mới"}
+                className={cn(
+                  "inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-semibold normal-case tracking-normal border transition-colors disabled:opacity-50",
+                  pushEnabled
+                    ? "bg-emerald-50 border-emerald-200 text-emerald-700 hover:bg-emerald-100"
+                    : "bg-slate-50 border-slate-200 text-slate-500 hover:bg-slate-100 hover:text-slate-700",
+                  FOCUS,
+                )}
+              >
+                <svg width="11" height="11" viewBox="0 0 24 24" fill={pushEnabled ? "currentColor" : "none"} stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9" />
+                  <path d="M10.3 21a1.94 1.94 0 0 0 3.4 0" />
+                </svg>
+                <span>{pushEnabled ? "Đang bật" : "Đẩy TB"}</span>
+              </button>
+            )}
+          </div>
         </h3>
 
         {accountOptions.length > 0 && onSelectAccount && (

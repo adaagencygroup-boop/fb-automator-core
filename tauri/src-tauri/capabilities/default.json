@@ -31,6 +31,7 @@
     "shell:allow-kill",
     "updater:default",
     "process:default",
+    "notification:default",
     "allow-prepare-for-update",
     "allow-get-machine-hwid"
   ]

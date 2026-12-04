@@ -200,7 +200,9 @@ const shortId = (id) => (String(id).length > 8 ? `${String(id).slice(0, 8)}...` 
 
 const previewOf = (m) =>
   m.text ||
-  (m.attachment?.type === "image"
+  (m.attachment?.isSticker
+    ? "[Nhãn dán]"
+    : m.attachment?.type === "image"
     ? "[Hình ảnh]"
     : m.attachment?.type === "audio"
     ? "[Tin nhắn thoại]"
@@ -326,11 +328,42 @@ function MenuItem({ children, onClick, danger }) {
   );
 }
 
-function Avatar({ src, name, size }) {
+function Avatar({ src, fallbackSrc, name, size }) {
+  const [stage, setStage] = useState(0); // 0: src, 1: fallbackSrc (ảnh Page), 2: chữ cái đầu
+  const imgRef = useRef(null);
   const style = { width: size, height: size };
-  if (src) {
+
+  useEffect(() => {
+    setStage(0);
+  }, [src, fallbackSrc]);
+
+  const activeSrc =
+    stage === 0 ? (src || fallbackSrc || null) : stage === 1 && fallbackSrc && fallbackSrc !== src ? fallbackSrc : null;
+
+  const advanceFallback = () => {
+    setStage((s) => (s === 0 && src && fallbackSrc && fallbackSrc !== src ? 1 : 2));
+  };
+
+  useEffect(() => {
+    const el = imgRef.current;
+    if (el && el.complete && el.naturalWidth === 0) {
+      advanceFallback();
+    }
+  });
+
+  if (activeSrc) {
     // eslint-disable-next-line @next/next/no-img-element -- ảnh ngoài (Facebook / placehold.co), app dùng static export
-    return <img src={src} alt="" style={style} className="shrink-0 rounded-full object-cover bg-[#E5E7EB]" />;
+    return (
+      <img
+        ref={imgRef}
+        src={activeSrc}
+        alt=""
+        referrerPolicy="no-referrer"
+        onError={advanceFallback}
+        style={style}
+        className="shrink-0 rounded-full object-cover bg-[#E5E7EB]"
+      />
+    );
   }
   const initials = String(name || "KH")
     .split(/\s+/)
@@ -343,7 +376,7 @@ function Avatar({ src, name, size }) {
       style={style}
       className={cn(
         "shrink-0 rounded-full bg-[#E5E7EB] text-slate-500 font-bold flex items-center justify-center",
-        size >= 40 ? "text-sm" : "text-[10px]",
+        size >= 40 ? "text-sm" : size <= 16 ? "text-[8px]" : "text-[10px]",
       )}
       aria-hidden="true"
     >
@@ -376,7 +409,16 @@ function ChatHeader({ conversation, pageName, onToggleStar, onToggleTag, onMarkU
         )}
         <span className="relative shrink-0">
           <span className="block rounded-full border border-slate-200">
-            <Avatar src={conversation.avatar} name={conversation.customerName} size={38} />
+            <Avatar
+              src={conversation.avatar}
+              fallbackSrc={
+                conversation?.pageId
+                  ? `https://graph.facebook.com/v19.0/${conversation.pageId}/picture?type=large`
+                  : null
+              }
+              name={conversation.customerName}
+              size={38}
+            />
           </span>
           <span
             className="absolute -right-0.5 -bottom-0.5 size-4 rounded-full bg-blue-600 ring-2 ring-white flex items-center justify-center"
@@ -657,7 +699,7 @@ function MessageBody({ message, outgoing, radius }) {
   );
 }
 
-function MessageRow({ message, outgoing, radius, showAvatar, avatar, customerName, onReply, onReact, onRetry, isLastOutgoing }) {
+function MessageRow({ message, outgoing, radius, showAvatar, avatar, fallbackAvatar, customerName, onReply, onReact, onRetry, isLastOutgoing }) {
   return (
     <div className={cn("group/msg flex items-center w-full", outgoing ? "justify-end" : "justify-start")}>
       {outgoing && <MessageActions message={message} outgoing onReply={onReply} onReact={onReact} />}
@@ -665,7 +707,7 @@ function MessageRow({ message, outgoing, radius, showAvatar, avatar, customerNam
       {!outgoing && (
         // Có cảm xúc -> bong bóng thêm mb-3, avatar phải lệch cùng mức để không bị tụt xuống
         <span className={cn("self-end shrink-0 w-7 mr-2", message.reaction && "mb-3")}>
-          {showAvatar && <Avatar src={avatar} name={customerName} size={28} />}
+          {showAvatar && <Avatar src={avatar} fallbackSrc={fallbackAvatar} name={customerName} size={28} />}
         </span>
       )}
 
@@ -708,17 +750,9 @@ function MessageRow({ message, outgoing, radius, showAvatar, avatar, customerNam
               <span className="text-[11px] leading-4 text-slate-400 pr-0.5">Đang gửi…</span>
             ) : message.status === "seen" || message.isRead ? (
               <div title="Đã xem" className="pr-0.5 pt-0.5 flex justify-end">
-                {avatar ? (
-                  <img
-                    src={avatar}
-                    alt="Đã xem"
-                    className="size-3.5 rounded-full object-cover ring-1 ring-white shrink-0"
-                  />
-                ) : (
-                  <span className="size-3.5 rounded-full bg-slate-200 text-[9px] text-slate-600 font-bold flex items-center justify-center ring-1 ring-white shrink-0">
-                    {String(customerName || "KH").slice(0, 1).toUpperCase()}
-                  </span>
-                )}
+                <span className="rounded-full ring-1 ring-white inline-flex">
+                  <Avatar src={avatar} fallbackSrc={fallbackAvatar} name={customerName} size={14} />
+                </span>
               </div>
             ) : (
               <span className="inline-flex items-center gap-1 text-[11px] leading-4 text-slate-400 pr-0.5">
@@ -744,6 +778,7 @@ function ImageGridRow({
   radius,
   showAvatar,
   avatar,
+  fallbackAvatar,
   customerName,
   onReply,
   onReact,
@@ -775,7 +810,7 @@ function ImageGridRow({
 
       {!outgoing && (
         <span className="self-end shrink-0 w-7 mr-2">
-          {showAvatar && <Avatar src={avatar} name={customerName} size={28} />}
+          {showAvatar && <Avatar src={avatar} fallbackSrc={fallbackAvatar} name={customerName} size={28} />}
         </span>
       )}
 
@@ -833,17 +868,9 @@ function ImageGridRow({
               <span className="text-[11px] leading-4 text-slate-400 pr-0.5">Đang gửi…</span>
             ) : lastMsg.status === "seen" || lastMsg.isRead ? (
               <div title="Đã xem" className="pr-0.5 pt-0.5 flex justify-end">
-                {avatar ? (
-                  <img
-                    src={avatar}
-                    alt="Đã xem"
-                    className="size-3.5 rounded-full object-cover ring-1 ring-white shrink-0"
-                  />
-                ) : (
-                  <span className="size-3.5 rounded-full bg-slate-200 text-[9px] text-slate-600 font-bold flex items-center justify-center ring-1 ring-white shrink-0">
-                    {String(customerName || "KH").slice(0, 1).toUpperCase()}
-                  </span>
-                )}
+                <span className="rounded-full ring-1 ring-white inline-flex">
+                  <Avatar src={avatar} fallbackSrc={fallbackAvatar} name={customerName} size={14} />
+                </span>
               </div>
             ) : (
               <span className="inline-flex items-center gap-1 text-[11px] leading-4 text-slate-400 pr-0.5">
@@ -887,6 +914,11 @@ function MessageGroup({ group, conversation, onReply, onReact, onRetry, lastOutg
               radius={radius}
               showAvatar={isLastItem}
               avatar={conversation.avatar}
+              fallbackAvatar={
+                conversation?.pageId
+                  ? `https://graph.facebook.com/v19.0/${conversation.pageId}/picture?type=large`
+                  : null
+              }
               customerName={conversation.customerName}
               onReply={() => onReply(item.messages[item.messages.length - 1])}
               onReact={(r) => onReact(item.messages[item.messages.length - 1].id, r)}
@@ -905,6 +937,11 @@ function MessageGroup({ group, conversation, onReply, onReact, onRetry, lastOutg
             radius={radius}
             showAvatar={isLastItem}
             avatar={conversation.avatar}
+            fallbackAvatar={
+              conversation?.pageId
+                ? `https://graph.facebook.com/v19.0/${conversation.pageId}/picture?type=large`
+                : null
+            }
             customerName={conversation.customerName}
             onReply={() => onReply(m)}
             onReact={(r) => onReact(m.id, r)}

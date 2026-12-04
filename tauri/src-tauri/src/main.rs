@@ -7,13 +7,18 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, RunEvent, Url, WindowEvent};
 use tauri_plugin_deep_link::DeepLinkExt;
+use tauri_plugin_notification::NotificationExt;
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 struct SidecarState {
   child: Arc<Mutex<Option<Child>>>,
   shutting_down: Arc<AtomicBool>,
+  allow_exit: Arc<AtomicBool>,
+  notified_tray: Arc<AtomicBool>,
 }
 fn request_engine_shutdown_http() {
   let _ = Command::new("curl")
@@ -59,6 +64,7 @@ fn stop_local_engine(state: &SidecarState) {
 }
 #[tauri::command]
 fn prepare_for_update(state: tauri::State<'_, SidecarState>) -> Result<(), String> {
+  state.allow_exit.store(true, Ordering::SeqCst);
   stop_local_engine(&state);
   Ok(())
 }
@@ -112,6 +118,20 @@ fn focus_main_window(app: &AppHandle) {
     let _ = window.show();
     let _ = window.unminimize();
     let _ = window.set_focus();
+  }
+}
+fn open_chat_window(app: &AppHandle) {
+  focus_main_window(app);
+  if let Some(window) = app.get_webview_window("main") {
+    if let Ok(mut destination) = window.url() {
+      let current_path = destination.path();
+      if current_path != "/chat" && current_path != "/chat/" {
+        destination.set_path("/chat");
+        destination.set_query(None);
+        destination.set_fragment(None);
+        let _ = window.navigate(destination);
+      }
+    }
   }
 }
 fn handle_module5_deep_link(app: &AppHandle, urls: Vec<Url>) {
@@ -429,6 +449,8 @@ fn start_engine_watchdog(child_arc: Arc<Mutex<Option<Child>>>, shutting_down: Ar
 fn main() {
   let sidecar_child: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(None));
   let shutting_down = Arc::new(AtomicBool::new(false));
+  let allow_exit = Arc::new(AtomicBool::new(false));
+  let notified_tray = Arc::new(AtomicBool::new(false));
   let child_for_setup = Arc::clone(&sidecar_child);
   let child_for_watch = Arc::clone(&sidecar_child);
   let shutting_for_watch = Arc::clone(&shutting_down);
@@ -438,11 +460,14 @@ fn main() {
     }))
     .plugin(tauri_plugin_deep_link::init())
     .plugin(tauri_plugin_shell::init())
+    .plugin(tauri_plugin_notification::init())
     .plugin(tauri_plugin_process::init())
     .plugin(tauri_plugin_updater::Builder::new().build())
     .manage(SidecarState {
       child: Arc::clone(&sidecar_child),
       shutting_down: Arc::clone(&shutting_down),
+      allow_exit: Arc::clone(&allow_exit),
+      notified_tray: Arc::clone(&notified_tray),
     })
     .invoke_handler(tauri::generate_handler![prepare_for_update, get_machine_hwid])
     .setup(move |_app| {
@@ -459,6 +484,54 @@ fn main() {
       if let Ok(Some(urls)) = _app.deep_link().get_current() {
         handle_module5_deep_link(_app.handle(), urls);
       }
+
+      // Khay hệ thống (System Tray) kiểu Zalo PC: đóng cửa sổ sẽ chạy ngầm để nhận thông báo đẩy
+      let show_item = MenuItem::with_id(_app, "tray_show", "Mở ứng dụng", true, None::<&str>)?;
+      let chat_item = MenuItem::with_id(_app, "tray_chat", "Mở Quản lý Chat Page", true, None::<&str>)?;
+      let sep_item = PredefinedMenuItem::separator(_app)?;
+      let quit_item = MenuItem::with_id(_app, "tray_quit", "Thoát hoàn toàn", true, None::<&str>)?;
+      let tray_menu = Menu::with_items(_app, &[&show_item, &chat_item, &sep_item, &quit_item])?;
+
+      let mut tray_builder = TrayIconBuilder::with_id("main-tray")
+        .menu(&tray_menu)
+        .tooltip("Facebook Automator Pro — Đang chạy ngầm nhận thông báo")
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id.as_ref() {
+          "tray_show" => {
+            focus_main_window(app);
+          }
+          "tray_chat" => {
+            open_chat_window(app);
+          }
+          "tray_quit" => {
+            if let Some(state) = app.try_state::<SidecarState>() {
+              state.allow_exit.store(true, Ordering::SeqCst);
+              if !state.shutting_down.swap(true, Ordering::SeqCst) {
+                stop_local_engine(state.inner());
+              }
+            }
+            app.exit(0);
+          }
+          _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+          if let TrayIconEvent::Click {
+            button: MouseButton::Left,
+            button_state: MouseButtonState::Up,
+            ..
+          } = event
+          {
+            focus_main_window(tray.app_handle());
+          }
+        });
+
+      if let Some(icon) = _app.default_window_icon() {
+        tray_builder = tray_builder.icon(icon.clone());
+      }
+      if let Err(err) = tray_builder.build(_app) {
+        log_line(&format!("Could not create system tray icon: {err}"));
+      }
+
       log_line("==== App setup: start local_engine ====");
       if let Some(child) = spawn_local_engine() {
         let mut state_lock = child_for_setup.lock().unwrap();
@@ -474,16 +547,53 @@ fn main() {
     .expect("Error while building Tauri application");
   app.run(move |app_handle, event| match event {
     RunEvent::WindowEvent {
-      event: WindowEvent::CloseRequested { .. },
+      label,
+      event: WindowEvent::CloseRequested { api, .. },
       ..
-    }
-    | RunEvent::ExitRequested { .. }
-    | RunEvent::Exit => {
-      if let Some(state) = app_handle.try_state::<SidecarState>() {
-        if state.shutting_down.swap(true, Ordering::SeqCst) {
-          return;
+    } => {
+      let should_exit = app_handle
+        .try_state::<SidecarState>()
+        .map(|s| s.allow_exit.load(Ordering::SeqCst))
+        .unwrap_or(false);
+      if !should_exit && label == "main" {
+        api.prevent_close();
+        if let Some(window) = app_handle.get_webview_window("main") {
+          let _ = window.hide();
         }
-        stop_local_engine(state.inner());
+        if let Some(state) = app_handle.try_state::<SidecarState>() {
+          if !state.notified_tray.swap(true, Ordering::SeqCst) {
+            let _ = app_handle
+              .notification()
+              .builder()
+              .title("Facebook Automator Pro đang chạy ngầm")
+              .body("Ứng dụng đã thu gọn xuống khay hệ thống để tiếp tục nhận thông báo tin nhắn mới. Nhấp chuột phải vào biểu tượng khay để thoát hoàn toàn.")
+              .show();
+          }
+        }
+      } else if let Some(state) = app_handle.try_state::<SidecarState>() {
+        if !state.shutting_down.swap(true, Ordering::SeqCst) {
+          stop_local_engine(state.inner());
+        }
+      }
+    }
+    RunEvent::ExitRequested { api, .. } => {
+      let should_exit = app_handle
+        .try_state::<SidecarState>()
+        .map(|s| s.allow_exit.load(Ordering::SeqCst))
+        .unwrap_or(false);
+      if !should_exit {
+        api.prevent_exit();
+      } else if let Some(state) = app_handle.try_state::<SidecarState>() {
+        if !state.shutting_down.swap(true, Ordering::SeqCst) {
+          stop_local_engine(state.inner());
+        }
+      }
+    }
+    RunEvent::Exit => {
+      if let Some(state) = app_handle.try_state::<SidecarState>() {
+        if !state.shutting_down.swap(true, Ordering::SeqCst) {
+          stop_local_engine(state.inner());
+        }
       }
     }
     _ => {}

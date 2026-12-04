@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { cn } from "@/lib/utils";
 
 /** Mấy mảnh nhỏ dùng chung giữa NotificationDetail và CommentThread */
@@ -43,15 +43,29 @@ export function Initial({ name, size = 32, className }) {
  */
 export function Avatar({ src, name, size = 32, className }) {
   const [failed, setFailed] = useState(false);
+  const imgRef = useRef(null);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [src]);
+
+  useEffect(() => {
+    const el = imgRef.current;
+    if (el && el.complete && el.naturalWidth === 0) {
+      setFailed(true);
+    }
+  }, [src, failed]);
 
   if (!src || failed) return <Initial name={name} size={size} className={className} />;
 
   return (
     // eslint-disable-next-line @next/next/no-img-element
     <img
+      ref={imgRef}
       src={src}
       alt=""
       loading="lazy"
+      referrerPolicy="no-referrer"
       onError={() => setFailed(true)}
       style={{ width: size, height: size }}
       className={cn("shrink-0 rounded-full bg-slate-100 object-cover", className)}
