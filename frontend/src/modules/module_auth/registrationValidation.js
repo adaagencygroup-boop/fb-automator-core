@@ -9,9 +9,8 @@ export function validateRegistrationField(field, value, password = "") {
   }
   if (field === "password") {
     if (!value.trim()) return "Mật khẩu không được để trống hoặc chỉ chứa khoảng trắng.";
-    if (value.length > 12) return "Mật khẩu không được vượt quá 12 ký tự.";
     if (value.length < 8 || !/[A-Z]/.test(value) || !/[a-z]/.test(value) || !/[0-9]/.test(value) || !/[^a-zA-Z0-9]/.test(value))
-      return "Mật khẩu phải từ 8 đến 12 ký tự, bao gồm ít nhất 1 chữ hoa, 1 chữ thường, 1 chữ số và 1 ký tự đặc biệt.";
+      return "Mật khẩu phải từ 8 ký tự trở lên, bao gồm ít nhất 1 chữ hoa, 1 chữ thường, 1 chữ số và 1 ký tự đặc biệt.";
   }
   if (field === "confirmPassword") {
     if (!value) return "Vui lòng xác nhận lại mật khẩu.";
