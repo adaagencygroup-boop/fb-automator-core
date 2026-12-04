@@ -2479,12 +2479,16 @@ class FacebookGroupPoster:
                     supports_multiple = media_input.get_attribute("multiple") is not None
                 except Exception:
                     supports_multiple = False
-                selected_paths = media_paths if supports_multiple else media_paths[:1]
+                # Some Facebook comment editors accept exactly one attachment even
+                # when the campaign selected several. Keep the comment running and
+                # choose one of this turn's randomized media instead of always
+                # favoring the first file in the campaign list.
+                selected_paths = media_paths if supports_multiple else [random.choice(media_paths)]
                 media_input.send_keys("\n".join(selected_paths))
                 if len(selected_paths) < len(media_paths):
                     self.log(
                         "WARNING",
-                        f"[{self.account['uid']}] Ô ảnh bình luận chỉ nhận một tệp; đã dùng {Path(selected_paths[0]).name}",
+                        f"[{self.account['uid']}] Ô ảnh bình luận chỉ nhận một tệp; đã chọn ngẫu nhiên 1/{len(media_paths)} tệp: {Path(selected_paths[0]).name}. Bình luận vẫn tiếp tục.",
                     )
                 return True
 

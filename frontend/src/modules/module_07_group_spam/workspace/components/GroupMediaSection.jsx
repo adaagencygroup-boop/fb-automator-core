@@ -159,7 +159,7 @@ function CloudMediaPreviewItem({ item, index, onRemove, isLocked }) {
           </button>
         )}
 
-        <span className="absolute bottom-1 left-1 flex items-center gap-0.5 rounded bg-emerald-700/85 px-1 py-0.5 text-[8px] font-medium text-white backdrop-blur-xs">
+        <span className="absolute bottom-1 left-1 flex items-center gap-1 rounded bg-emerald-700/85 px-1.5 py-0.5 text-xs font-medium text-white backdrop-blur-xs">
           <Cloud className="size-2.5" /> {isRemote ? "Máy chủ" : "Trên máy"} #{index + 1}
         </span>
       </div>
@@ -168,7 +168,7 @@ function CloudMediaPreviewItem({ item, index, onRemove, isLocked }) {
         <p className="truncate text-[10px] font-medium text-slate-700" title={itemName}>
           {itemName}
         </p>
-        <p className="text-[9px] text-emerald-600">
+        <p className="text-xs text-emerald-600">
           {isRemote ? "Đã lưu trên máy chủ" : "Đã lưu trên máy tính"}
         </p>
       </div>

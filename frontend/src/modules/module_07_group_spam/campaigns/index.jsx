@@ -4,7 +4,7 @@ import React, { useState, useMemo, useEffect, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import { Download } from "lucide-react";
 import { toast } from "@/lib/toast";
-import { PageHeader } from "../shared/components";
+import { PageHeader, module7SurfaceClassName } from "../shared/components";
 import {
   getGroupCampaignRerunConfig,
   getActiveGroupCampaigns,
@@ -283,7 +283,7 @@ export default function GroupCampaignsModule() {
   };
 
   return (
-    <div className="space-y-3">
+    <div className={`${module7SurfaceClassName} space-y-3`}>
       <PageHeader
         heading="Quản lý chiến dịch nhóm Facebook"
         desc="Theo dõi chiến dịch đang chạy, bắt đầu lại, tạm dừng, dừng hẳn hoặc chỉnh sửa cấu hình cho lượt chạy tiếp theo."

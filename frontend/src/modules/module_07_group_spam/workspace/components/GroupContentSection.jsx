@@ -278,15 +278,15 @@ export default function GroupContentSection({
         className="min-h-44 resize-y text-sm leading-6"
       />
       {multiple && <p id="group-post-separator-hint" className="text-xs text-slate-500">Đặt ít nhất 3 dấu gạch ngang trên một dòng riêng để ngăn cách các {itemLabel} (ví dụ: <code>{POST_SEPARATOR}</code>).</p>}
-      {!multiple && <div className="flex flex-wrap items-end gap-3 rounded-lg border border-purple-100 bg-purple-50/40 p-3">
-        <label className="space-y-1 text-xs font-semibold text-slate-600">
-          <span className="block">Số {itemLabel} cần tạo tự động (từ 1 đến 20)</span>
-          <Input type="number" min={1} max={20} step={1} value={postAiCount} disabled={isLocked || isGenerating} onChange={(event) => setPostAiCount(event.target.value)} onBlur={() => setPostAiCount(String(Math.max(1, Math.min(20, Math.trunc(Number(postAiCount) || 1)))))} className="h-9 w-24 bg-white text-center" />
-        </label>
-        <Button type="button" variant="outline" disabled={isLocked || isGenerating || !prompt.trim() || prompt.length > 2000} onClick={() => onGeneratePosts(Math.trunc(Number(postAiCount)) || 1)} className="border-purple-200 bg-white text-purple-700 hover:bg-purple-100 hover:text-purple-800">
-          <Sparkles className="mr-2" size={16} />{isGenerating ? "Đang tạo nội dung tự động..." : "Tạo nội dung bằng trí tuệ nhân tạo (Hỗ trợ)"}
-        </Button>
-        <p className="w-full text-xs text-slate-500">Trí tuệ nhân tạo sẽ dựa theo nội dung gốc phía trên làm gợi ý (tối đa 2.000 ký tự). Bạn có thể chỉnh sửa lại từng {itemLabel} trước khi {isComment ? "bình luận" : "đăng"}.</p>
+      {!multiple && <div className="space-y-2 rounded-lg border border-purple-100 bg-purple-50/40 p-3">
+        <label htmlFor="group-ai-content-count" className="block text-sm font-semibold text-slate-600">Số {itemLabel} cần tạo tự động (từ 1 đến 20)</label>
+        <div className="flex flex-wrap items-center gap-3">
+          <Input id="group-ai-content-count" type="number" min={1} max={20} step={1} value={postAiCount} disabled={isLocked || isGenerating} onChange={(event) => setPostAiCount(event.target.value)} onBlur={() => setPostAiCount(String(Math.max(1, Math.min(20, Math.trunc(Number(postAiCount) || 1)))))} className="h-9 w-24 shrink-0 bg-white text-center text-sm" />
+          <Button type="button" variant="outline" disabled={isLocked || isGenerating || !prompt.trim() || prompt.length > 2000} onClick={() => onGeneratePosts(Math.trunc(Number(postAiCount)) || 1)} className="min-h-9 max-w-full gap-2 whitespace-normal border-purple-200 bg-white py-2 text-sm text-purple-700 hover:bg-purple-100 hover:text-purple-800">
+            <Sparkles className="size-4 shrink-0" />{isGenerating ? "Đang tạo nội dung tự động..." : "Tạo nội dung bằng trí tuệ nhân tạo (Hỗ trợ)"}
+          </Button>
+        </div>
+        <p className="text-sm leading-5 text-slate-500">Trí tuệ nhân tạo sẽ dựa theo nội dung gốc phía trên làm gợi ý (tối đa 2.000 ký tự). Bạn có thể chỉnh sửa lại từng {itemLabel} trước khi {isComment ? "bình luận" : "đăng"}.</p>
       </div>}
     </div>
   );

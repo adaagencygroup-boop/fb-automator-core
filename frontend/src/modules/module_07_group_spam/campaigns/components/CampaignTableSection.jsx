@@ -127,8 +127,8 @@ export default function CampaignTableSection({
   const hasExecutingJob = activeJobs.filter((job) => ["QUEUED", "RUNNING", "PAUSED", "STOPPING"].includes(String(job.status || "").toUpperCase())).length >= 3;
   return (
     <Card className="overflow-hidden rounded-xl border-slate-200 bg-white shadow-xs">
-      <div className="flex flex-col gap-3 border-b border-slate-100 bg-white px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-5">
-        <p className="text-xs font-medium text-slate-600">Thao tác hàng loạt trên {selectedIds.size ? <><strong className="text-slate-900">{selectedIds.size}</strong> chiến dịch đã chọn</> : <>tất cả <strong className="text-slate-900">{campaigns.length}</strong> chiến dịch</>}</p>
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 bg-white px-4 py-3 sm:px-5">
+        <p className="text-sm font-medium text-slate-600">Thao tác hàng loạt trên {selectedIds.size ? <><strong className="text-slate-700">{selectedIds.size}</strong> chiến dịch đã chọn</> : <>tất cả <strong className="text-slate-700">{campaigns.length}</strong> chiến dịch</>}</p>
         <div className="flex flex-wrap items-center gap-2">
           <Button type="button" size="sm" variant="success" disabled={!actionCounts.start || loading || busyCampaignIds.size > 0} onClick={() => onBulkStart(selectedCampaigns)} className="h-8 gap-1.5 px-3 text-xs">
             <Play className="size-3.5 fill-current" /> Chạy tất cả ({actionCounts.start})
@@ -145,18 +145,18 @@ export default function CampaignTableSection({
         </div>
       </div>
       <div className="overflow-x-auto">
-      <Table>
+      <Table className="min-w-[1180px] text-sm [&_td]:py-3 [&_th]:px-3">
         <TableHeader>
           <TableRow className="bg-slate-50/80 hover:bg-slate-50/80">
             <TableHead className="w-10 px-3"><input type="checkbox" aria-label="Chọn chiến dịch trong trang" checked={visibleIds.length > 0 && visibleIds.every((id) => selectedIds.has(id))} onChange={(event) => togglePageSelection(event.target.checked)} className="size-4 rounded border-slate-300 accent-blue-600" /></TableHead>
-            <TableHead className="w-[88px]">Mã</TableHead>
-            <TableHead className="min-w-[200px]">Tên chiến dịch</TableHead>
-            <TableHead>Loại</TableHead>
-            <TableHead>Số tài khoản</TableHead>
-            <TableHead>Lần chạy</TableHead>
-            <TableHead>Ngày chạy</TableHead>
-            <TableHead>Trạng thái</TableHead>
-            <TableHead className="text-right">Thao tác</TableHead>
+            <TableHead className="w-20">Mã</TableHead>
+            <TableHead className="min-w-[220px]">Tên chiến dịch</TableHead>
+            <TableHead className="min-w-[110px]">Loại</TableHead>
+            <TableHead className="min-w-[125px]">Số tài khoản</TableHead>
+            <TableHead className="min-w-[95px]">Lần chạy</TableHead>
+            <TableHead className="min-w-[180px]">Ngày chạy</TableHead>
+            <TableHead className="min-w-[140px]">Trạng thái</TableHead>
+            <TableHead className="min-w-[180px] text-right">Thao tác</TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
@@ -207,26 +207,24 @@ export default function CampaignTableSection({
               return (
                 <TableRow key={camp.id}>
                   <TableCell className="px-3"><input type="checkbox" aria-label={`Chọn chiến dịch ${camp.name}`} checked={selectedIds.has(String(camp.id))} onChange={(event) => toggleCampaignSelection(camp.id, event.target.checked)} className="size-4 rounded border-slate-300 accent-blue-600" /></TableCell>
-                  <TableCell className="font-mono font-bold text-blue-600">
+                  <TableCell className="whitespace-nowrap font-medium text-slate-700 tabular-nums">
                     {campaignCode}
                   </TableCell>
                   <TableCell>
-                    <span className="font-heading text-sm font-bold text-slate-900">
+                    <span className="block max-w-[320px] truncate text-sm font-medium text-slate-700" title={camp.name}>
                       {camp.name}
                     </span>
                   </TableCell>
-                  <TableCell className="capitalize">
+                  <TableCell className="whitespace-nowrap text-sm text-slate-700">
                     {camp.action_type === "POST" ? "Đăng bài" : "Bình luận"}
                   </TableCell>
-                  <TableCell className="whitespace-nowrap text-slate-600 ">
-                    <strong className="text-slate-700 ">{camp.total_accounts_run}</strong>
+                  <TableCell className="whitespace-nowrap font-medium text-slate-700 tabular-nums">
+                    {camp.total_accounts_run}
                   </TableCell>
-                  <TableCell className="whitespace-nowrap text-slate-600">
-                    <span className="inline-flex items-center gap-1">
-                      <b>    {camp.total_runs}</b>
-                    </span>
+                  <TableCell className="whitespace-nowrap font-medium text-slate-700 tabular-nums">
+                    {camp.total_runs}
                   </TableCell>
-                  <TableCell className="whitespace-nowrap text-slate-600">
+                  <TableCell className="whitespace-nowrap text-sm text-slate-700 tabular-nums">
                     {formatDateTime(camp.last_run_at)}
                   </TableCell>
                   <TableCell className="whitespace-nowrap">

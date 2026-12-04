@@ -4,7 +4,7 @@ import React, { useState, useCallback } from "react";
 import { Download } from "lucide-react";
 
 import { toast } from "@/lib/toast";
-import { PageHeader } from "../shared/components";
+import { PageHeader, module7SurfaceClassName } from "../shared/components";
 import { openGroupHistoryRecord } from "../service";
 import { useDebouncedSearch, useGroupHistory, useGroupHistoryCampaignOptions } from "../shared/queries";
 import QueryFeedback from "../shared/QueryFeedback";
@@ -146,7 +146,7 @@ export default function GroupHistoryModule() {
   };
 
   return (
-    <div className="space-y-3">
+    <div className={`${module7SurfaceClassName} space-y-3`}>
       <PageHeader
         heading="Lịch sử đăng bài và bình luận nhóm"
         desc="Tra cứu lịch sử đăng bài và bình luận trong các nhóm Facebook, theo dõi kết quả thực hiện và mở lại bài viết đã đăng."

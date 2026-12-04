@@ -25,7 +25,7 @@ import {
   uploadGroupMedia,
 } from "../service";
 import { INITIAL_POST } from "../shared/constants";
-import { PageHeader, normalizeAccount } from "../shared/components";
+import { PageHeader, normalizeAccount, module7SurfaceClassName } from "../shared/components";
 import useSavedApis from "../shared/useSavedApis";
 import { useInvalidateGroupResults } from "../shared/queries";
 import CampaignInfoSection from "./components/CampaignInfoSection";
@@ -1184,7 +1184,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST", freshCampa
 
   if (!draftReady) {
     return (
-      <div className="space-y-3">
+      <div className={`${module7SurfaceClassName} space-y-3`}>
         <PageHeader
           heading={isComment ? "Bình luận vào nhóm Facebook" : "Đăng bài vào nhóm Facebook"}
           desc={
@@ -1215,7 +1215,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST", freshCampa
 
   return (
     <div
-      className="space-y-3"
+      className={`${module7SurfaceClassName} space-y-3`}
       onClickCapture={markDraftButtonEdit}
       onChangeCapture={markDraftUserEdit}
       onInputCapture={markDraftUserEdit}

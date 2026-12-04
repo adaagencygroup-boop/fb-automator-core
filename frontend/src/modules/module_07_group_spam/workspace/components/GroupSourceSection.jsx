@@ -794,7 +794,7 @@ export default function GroupSourceSection({
 
             <div ref={tableContainerRef} className="max-h-[340px] overflow-auto">
               {groupSource !== "search" ? (
-                <Table>
+                <Table className="min-w-[980px]">
                   <TableHeader className="sticky top-0 z-10">
                     <TableRow className="hover:bg-transparent">
                       <TableHead className="w-10 px-3">
@@ -877,7 +877,7 @@ export default function GroupSourceSection({
                                 )}
                               </div>
                             </TableCell>
-                            <TableCell className="px-3 py-2.5">
+                            <TableCell className="whitespace-nowrap px-3 py-2.5">
                               <span className={`inline-flex items-center gap-1 text-sm ${isPublic ? "text-emerald-600" : isPrivate ? "text-amber-600" : "text-slate-500"}`}>
                                 {isPublic ? <Globe size={15} /> : isPrivate ? <Lock size={15} /> : <AlertCircle size={15} />}
                                 {isPublic ? "Công khai" : isPrivate ? "Riêng tư" : "Chưa rõ"}
@@ -885,7 +885,7 @@ export default function GroupSourceSection({
                             </TableCell>
                             <TableCell className="whitespace-nowrap px-3 py-2.5 text-slate-500">{group.frequency || "—"}</TableCell>
                             <TableCell className="whitespace-nowrap px-3 py-2.5 font-medium text-slate-600">{group.members || "—"}</TableCell>
-                            <TableCell className="px-3 py-2.5">
+                            <TableCell className="whitespace-nowrap px-3 py-2.5">
                               {group.verified ? (
                                 <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-700"><Check className="size-3.5" /> Đã lấy thông tin</span>
                               ) : (

@@ -6,6 +6,9 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import CustomSelect from "@/components/ui/custom-select";
+import moduleStyles from "./module7.module.css";
+
+export const module7SurfaceClassName = moduleStyles.surface;
 
 export function PageHeader({
   heading,
@@ -229,7 +232,7 @@ export function SectionCard({ number, title, description, aside, children, class
           )}
           <div className="min-w-0">
             <h3 className="font-heading text-base font-semibold leading-6 text-slate-800">{title}</h3>
-            {description && <p className="mt-0.5 text-xs leading-5 text-slate-500">{description}</p>}
+            {description && <p className="mt-1 text-sm leading-5 text-slate-500">{description}</p>}
           </div>
         </div>
         {aside && <div className="shrink-0">{aside}</div>}

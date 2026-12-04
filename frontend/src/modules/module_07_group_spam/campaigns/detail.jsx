@@ -9,7 +9,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { toast } from "@/lib/toast";
 import { getGroupCampaignRerunConfig, openGroupHistoryRecord } from "../service";
-import { PageHeader } from "../shared/components";
+import { PageHeader, module7SurfaceClassName } from "../shared/components";
 import { useGroupCampaignDetails } from "../shared/queries";
 import QueryFeedback from "../shared/QueryFeedback";
 
@@ -106,7 +106,7 @@ function CampaignDetailContent({ campaignId, onBack }) {
   };
 
   return (
-    <div className="space-y-3">
+    <div className={`${module7SurfaceClassName} space-y-3`}>
       <PageHeader
         heading={campaign?.name || "Chi tiết chiến dịch"}
         desc={campaign?.description || "Xem kết quả thực hiện theo từng tài khoản và nhóm Facebook."}
@@ -158,7 +158,7 @@ function CampaignDetailContent({ campaignId, onBack }) {
               <p className="mt-1 text-xs text-slate-500">Các tác vụ đã lưu của chiến dịch. Mở kết quả bằng trình duyệt của tài khoản đã thực hiện.</p>
             </div>
             <div className="overflow-x-auto">
-              <Table>
+              <Table className="min-w-[1220px] text-sm">
                 <TableHeader><TableRow className="hover:bg-transparent">
                   <TableHead className="w-16">STT</TableHead>
                   <TableHead className="min-w-[210px]">Tài khoản Facebook</TableHead>
