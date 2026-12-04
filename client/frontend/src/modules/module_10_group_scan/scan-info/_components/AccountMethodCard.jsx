@@ -457,7 +457,7 @@ export default function AccountMethodCard({
               <p className="text-xs text-[#0F172A] font-semibold">
                 Kéo thả file vào đây hoặc <span className="text-[#2563EB] hover:underline">Duyệt tìm tệp</span>
               </p>
-              <p className="text-[11px] text-[#64748B]">Hỗ trợ .txt, .csv, .xlsx, .xls — mỗi dòng 1 link nhóm (https:
+              <p className="text-[11px] text-[#64748B]">Hỗ trợ .txt, .csv, .xlsx, .xls — mỗi dòng 1 link nhóm (https://www.facebook.com/groups/...). Chưa rõ định dạng? Tải file mẫu ở trên.</p>
             </div>
           </label>
           {fileData && (

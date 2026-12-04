@@ -619,7 +619,7 @@ export default function ExcelImportModal({
                   </>
                 ) : (
                   <>
-                    Hệ thống tự động nhận diện: <strong className="text-slate-900">Cột A:</strong> Điền danh sách Link Facebook hoặc UID hợp lệ. Hệ thống tự động gán <code className="px-1.5 py-0.5 rounded bg-blue-100/70 text-blue-800 font-mono font-semibold">https:
+                    Hệ thống tự động nhận diện: <strong className="text-slate-900">Cột A:</strong> Điền danh sách Link Facebook hoặc UID hợp lệ. Hệ thống tự động gán <code className="px-1.5 py-0.5 rounded bg-blue-100/70 text-blue-800 font-mono font-semibold">https://web.facebook.com/</code>, kiểm tra toàn diện cấu trúc link, và <strong className="text-emerald-700">tự động đối soát lọc bỏ những link đã có trong database của bạn</strong>.
                   </>
                 )}
               </p>
