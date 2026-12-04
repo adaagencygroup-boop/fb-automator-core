@@ -72,6 +72,10 @@ export default function PageList({
   onSearchChange,
   onReset,
   resetting,
+  onOpenTokenModal,
+  accountOptions = [],
+  selectedAccount = "ALL",
+  onSelectAccount,
   loading = false,
   chatStatus = null,
   className,
@@ -84,24 +88,44 @@ export default function PageList({
     >
       {/* Action Buttons + tiêu đề + ô tìm kiếm */}
       <div className="flex flex-col gap-2.5 px-3 pt-3 pb-2 shrink-0">
-        <button
-          type="button"
-          onClick={onReset}
-          disabled={resetting || loading}
-          className={cn(
-            "w-full flex items-center justify-center gap-2 px-[13px] py-[7px] rounded-md border border-blue-200 bg-blue-50 text-blue-600 text-xs leading-4 transition-colors hover:bg-blue-100 disabled:opacity-60",
-            FOCUS,
+        <div className="flex items-center gap-2">
+          {onOpenTokenModal && (
+            <button
+              type="button"
+              onClick={onOpenTokenModal}
+              className={cn(
+                "flex-1 min-w-0 flex items-center justify-center gap-1.5 px-2.5 py-[7px] rounded-md border border-blue-200 bg-blue-50 text-blue-600 text-xs leading-4 whitespace-nowrap transition-colors hover:bg-blue-100",
+                FOCUS,
+              )}
+            >
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" className="shrink-0" aria-hidden="true">
+                <path d="m15.5 7.5 2.3 2.3a1 1 0 0 0 1.4 0l2.1-2.1a1 1 0 0 0 0-1.4L19 4" />
+                <path d="m21 2-9.6 9.6" />
+                <circle cx="7.5" cy="15.5" r="5.5" />
+              </svg>
+              <span className="truncate">Cấp Token</span>
+            </button>
           )}
-        >
-          <img
-            src="/icons/icon_chat_reset.svg"
-            alt=""
-            width={11.25}
-            height={10.5}
-            className={cn("block", (resetting || loading) && "animate-spin")}
-          />
-          {resetting ? "Đang đồng bộ..." : "Reset dữ liệu"}
-        </button>
+
+          <button
+            type="button"
+            onClick={onReset}
+            disabled={resetting || loading}
+            className={cn(
+              "flex-1 min-w-0 flex items-center justify-center gap-1.5 px-2.5 py-[7px] rounded-md border border-blue-200 bg-blue-50 text-blue-600 text-xs leading-4 whitespace-nowrap transition-colors hover:bg-blue-100 disabled:opacity-60",
+              FOCUS,
+            )}
+          >
+            <img
+              src="/icons/icon_chat_reset.svg"
+              alt=""
+              width={11.25}
+              height={10.5}
+              className={cn("block shrink-0", (resetting || loading) && "animate-spin")}
+            />
+            <span className="truncate">{resetting ? "Đang xóa..." : "Reset dữ liệu"}</span>
+          </button>
+        </div>
 
         <button
           type="button"
@@ -119,9 +143,28 @@ export default function PageList({
         </button>
 
         <h3 className="font-sans text-xs leading-4 font-bold tracking-[0.6px] text-slate-800 uppercase flex items-center justify-between">
-          <span>Danh sách Page {loading ? "" : `(${total})`}</span>
+          <span>Danh sách Page {loading ? "" : `(${pages.length}${selectedAccount !== "ALL" ? `/${total}` : ""})`}</span>
           {loading && <span className="text-[11px] font-normal lowercase text-slate-400">Đang tải...</span>}
         </h3>
+
+        {accountOptions.length > 0 && onSelectAccount && (
+          <select
+            aria-label="Lọc Page theo tài khoản"
+            value={selectedAccount}
+            onChange={(e) => onSelectAccount(e.target.value)}
+            className={cn(
+              "w-full h-8 px-2.5 rounded-md border border-slate-200 bg-slate-50 text-xs font-medium text-slate-700 transition-colors hover:border-slate-300",
+              FOCUS,
+            )}
+          >
+            <option value="ALL">Tất cả tài khoản ({total} Page)</option>
+            {accountOptions.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label} ({opt.count})
+              </option>
+            ))}
+          </select>
+        )}
 
         <label className="relative block">
           <span className="sr-only">Tìm Page</span>

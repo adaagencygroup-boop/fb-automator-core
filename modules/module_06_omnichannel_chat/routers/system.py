@@ -1,12 +1,12 @@
 import time
 from fastapi import APIRouter, Depends, HTTPException, status, Request
 from sqlalchemy.orm import Session
-from sqlalchemy import text
+from sqlalchemy import text, or_
 from typing import Optional, List
 from modules.module_06_omnichannel_chat.database import get_db, SessionLocal
 from modules.module_06_omnichannel_chat.models import Account, Page, Message, Notification, PushSubscription, SystemUser, Conversation, Customer
 from modules.module_06_omnichannel_chat.auth import get_current_user_optional
-from modules.module_06_omnichannel_chat.routers.pages import resolve_current_user_id
+from modules.module_06_omnichannel_chat.routers.pages import resolve_current_user_id, _last_synced_accounts, _last_synced_pages
 from modules.module_06_omnichannel_chat.services import FacebookSyncService
 from modules.module_06_omnichannel_chat.services.sync_service import sync_executor
 
@@ -99,37 +99,14 @@ def reset_database(
                 detail="Phi\u00ean \u0111\u0103ng nh\u1eadp \u0111\u00e3 h\u1ebft h\u1ea1n. Vui l\u00f2ng \u0111\u0103ng nh\u1eadp l\u1ea1i \u0111\u1ec3 th\u1ef1c hi\u1ec7n x\u00f3a d\u1eef li\u1ec7u."
             )
 
-        # 2. Xóa tin nhắn, thông báo, Page theo page_ids.
-        # LƯU Ý QUAN TRỌNG VỀ NHÃN & ĐÁNH DẤU SAO:
-        # Nhãn (tags), đánh dấu sao (is_starred) và nhân viên phân công (assigned_user_id) là dữ liệu
-        # quản lý nội bộ trên hệ thống, Facebook không hề lưu các thông tin này.
-        # Vì vậy khi "Reset dữ liệu", chúng ta TUYỆT ĐỐI KHÔNG xoá Conversation có tags hoặc is_starred!
-        # Với các hội thoại có tags/star, ta chỉ xoá tin nhắn (Message) và reset preview last_message để chờ đồng bộ lại,
-        # chỉ xóa hẳn những Conversation rác không có nhãn/sao.
+        # 2. Xóa trắng tin nhắn, thông báo, hội thoại, Page theo page_ids
         if page_ids:
-            # Xoá tin nhắn và thông báo
             db.query(Message).filter(Message.page_id.in_(page_ids)).delete(synchronize_session=False)
             db.query(Notification).filter(Notification.page_id.in_(page_ids)).delete(synchronize_session=False)
-
-            # Xoá các Conversation không gắn sao, không gắn nhãn
-            db.query(Conversation).filter(
-                Conversation.page_id.in_(page_ids),
-                Conversation.is_starred == False,
-                or_(Conversation.tags == None, Conversation.tags == "")
-            ).delete(synchronize_session=False)
-
-            # Với các Conversation có nhãn hoặc có gắn sao: GIỮ NGUYÊN bản ghi, chỉ xóa preview tạm để đồng bộ lại
-            db.query(Conversation).filter(
-                Conversation.page_id.in_(page_ids)
-            ).update(
-                {Conversation.last_message: ""},
-                synchronize_session=False
-            )
-
-            # Xoá bảng Page để đồng bộ mới lại
+            db.query(Conversation).filter(Conversation.page_id.in_(page_ids)).delete(synchronize_session=False)
             db.query(Page).filter(Page.page_id.in_(page_ids)).delete(synchronize_session=False)
 
-        # 3. Xoa theo fb_user_ids
+        # 3. Xóa trắng theo fb_user_ids và system_user_id
         if fb_user_ids:
             db.query(Page).filter(Page.facebook_user_id.in_(fb_user_ids)).delete(synchronize_session=False)
             db.query(Account).filter(Account.facebook_user_id.in_(fb_user_ids)).delete(synchronize_session=False)
@@ -144,30 +121,11 @@ def reset_database(
 
         db.commit()
 
-        # 4. Tu dong dong bo lai toan bo Page & Du lieu tu Facebook Token cua user (Module 2 accounts)
-        if logged_in_uid:
-            try:
-                user_accs = db.execute(
-                    text("SELECT uid, token FROM accounts WHERE CAST(user_id AS VARCHAR) = :uid AND token IS NOT NULL AND token != ''"),
-                    {"uid": str(logged_in_uid)}
-                ).mappings().all()
+        # Xóa cache cooldown của Module 6
+        _last_synced_accounts.clear()
+        _last_synced_pages.clear()
 
-                sys_uid = int(logged_in_uid) if (logged_in_uid and str(logged_in_uid).isdigit()) else 1
-                for acc in user_accs:
-                    acc_uid = str(acc["uid"])
-                    acc_token = str(acc["token"]).strip()
-                    if acc_token:
-                        def _bg_re_sync(tok, suid, auid):
-                            try:
-                                with SessionLocal() as bg_db:
-                                    FacebookSyncService(bg_db).sync_by_token(tok, system_user_id=suid)
-                            except Exception as tok_err:
-                                print(f"[Reset Auto-Sync Error] Account {auid}: {tok_err}")
-                        sync_executor.submit(_bg_re_sync, acc_token, sys_uid, acc_uid)
-            except Exception as resync_err:
-                print(f"[Reset Auto-Sync Warning] Error triggering sync: {resync_err}")
-
-        return {"success": True, "message": "\u0110\u00e3 reset v\u00e0 b\u1eaft \u0111\u1ea7u \u0111\u1ed3ng b\u1ed9 l\u1ea1i d\u1eef li\u1ec7u th\u00e0nh c\u00f4ng."}
+        return {"success": True, "message": "Đã xóa trắng toàn bộ dữ liệu chat thành công."}
     except HTTPException:
         raise
     except Exception as e:

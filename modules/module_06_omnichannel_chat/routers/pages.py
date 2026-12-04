@@ -6,7 +6,7 @@ from sqlalchemy import text
 from typing import List, Optional, Dict, Union
 from modules.module_06_omnichannel_chat.database import get_db, SessionLocal
 from modules.module_06_omnichannel_chat.config import settings
-from modules.module_06_omnichannel_chat.schemas import PageOut, TokenInput, SyncByTokenResponse, PaginatedPagesOut
+from modules.module_06_omnichannel_chat.schemas import PageOut, TokenInput, AccountSyncInput, SyncByTokenResponse, PaginatedPagesOut
 from modules.module_06_omnichannel_chat.repositories import PageRepository, AccountRepository
 from modules.module_06_omnichannel_chat.services import FacebookSyncService, FacebookAuthError, FacebookAPIError
 from modules.module_06_omnichannel_chat.services.sync_service import sync_executor
@@ -120,33 +120,8 @@ def get_local_pages(
     """
     logged_in_uid = (user_id or "").strip() or resolve_current_user_id(request, current_user)
 
-    # 1. Tự động kiểm tra và đồng bộ Fanpage từ Graph API (chạy ngầm trong executor, không chặn request)
-    if logged_in_uid:
-        try:
-            user_accs = db.execute(
-                text("SELECT uid, token FROM accounts WHERE CAST(user_id AS VARCHAR) = :uid AND token IS NOT NULL AND token != ''"),
-                {"uid": str(logged_in_uid)}
-            ).mappings().all()
-
-            now = time.time()
-            sys_uid = int(logged_in_uid) if (logged_in_uid and str(logged_in_uid).isdigit()) else 1
-            for acc in user_accs:
-                acc_uid = str(acc["uid"])
-                acc_token = acc["token"]
-                # Cooldown 5 phút mỗi tài khoản để tránh gọi Graph API quá nhiều lần
-                if now - _last_synced_accounts.get(acc_uid, 0) > 300:
-                    _last_synced_accounts[acc_uid] = now
-                    def _bg_sync_token(tok, suid, auid):
-                        try:
-                            with SessionLocal() as bg_db:
-                                FacebookSyncService(bg_db).sync_by_token(tok, system_user_id=suid)
-                        except Exception as tok_err:
-                            print(f"[Warning] Auto-sync token error for acc {auid}: {tok_err}")
-                    sync_executor.submit(_bg_sync_token, acc_token, sys_uid, acc_uid)
-        except Exception as e:
-            print(f"[Warning] Auto-sync check error: {e}")
-
-    # 2. Truy vấn danh sách Page từ v_pages kết hợp accounts (Module 2)
+    # 1. Truy vấn danh sách Page từ v_pages kết hợp accounts (Module 2)
+    # Không tự động đồng bộ lại từ Module 2 ở đây; người dùng chủ động bấm "Cấp Token & Lấy Page" để nạp theo tài khoản.
     params = {}
     where_clauses = []
 
@@ -161,7 +136,9 @@ def get_local_pages(
     where_sql = ("WHERE " + " AND ".join(where_clauses)) if where_clauses else ""
     sql = text(f"""
         SELECT p.id, p.page_id, p.page_name, p.page_access_token, p.avatar_url, p.status, p.facebook_user_id,
-               COALESCE(notif.cnt, 0) as notif_count
+               COALESCE(notif.cnt, 0) as notif_count,
+               COALESCE(MAX(NULLIF(a.profile_name, '')), MAX(NULLIF(va.name, '')), '') as account_name,
+               COALESCE(MAX(NULLIF(a.uid, '')), '') as account_uid
         FROM v_pages p
         LEFT JOIN (
             SELECT page_id, COUNT(*) as cnt
@@ -220,7 +197,9 @@ def get_local_pages(
             page_name=p_name,
             avatar_url=avatar,
             status=(r.get("status") or "active").lower(),
-            facebook_user_id=str(r.get("facebook_user_id") or "")
+            facebook_user_id=str(r.get("facebook_user_id") or ""),
+            account_name=r.get("account_name") or None,
+            account_uid=r.get("account_uid") or None,
         ))
 
     total = len(results)
@@ -243,13 +222,15 @@ def get_local_pages(
 
 @router.post("/sync-by-token", response_model=SyncByTokenResponse)
 def sync_by_user_token(
+    request: Request,
     payload: TokenInput,
     db: Session = Depends(get_db),
     current_user: Optional[SystemUser] = Depends(get_current_user_optional)
 ):
     """Sync Facebook Pages using long-lived User Token."""
     sync_service = FacebookSyncService(db)
-    system_user_id = current_user.id if current_user else 1
+    logged_in_uid = resolve_current_user_id(request, current_user)
+    system_user_id = int(logged_in_uid) if (logged_in_uid and str(logged_in_uid).isdigit()) else (current_user.id if current_user else 1)
     try:
         facebook_user_id, pages_count, pages = sync_service.sync_by_token(payload.access_token, system_user_id=system_user_id)
         page_outs = [PageOut.model_validate(p) for p in pages]
@@ -267,3 +248,72 @@ def sync_by_user_token(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Lỗi hệ thống: {str(e)}")
+
+
+@router.post("/sync-by-account", response_model=SyncByTokenResponse)
+def sync_by_module2_account(
+    request: Request,
+    payload: AccountSyncInput,
+    db: Session = Depends(get_db),
+    current_user: Optional[SystemUser] = Depends(get_current_user_optional)
+):
+    """Lấy và đồng bộ toàn bộ Fanpage của một tài khoản cụ thể từ Module 2 (bảng accounts) vào Module 6."""
+    acc_uid = (payload.account_uid or "").strip()
+    if not acc_uid:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Thiếu UID tài khoản Facebook.")
+
+    logged_in_uid = resolve_current_user_id(request, current_user)
+    params = {"acc_uid": acc_uid}
+    owner_filter = ""
+    if logged_in_uid:
+        owner_filter = "AND CAST(user_id AS VARCHAR) = :user_id"
+        params["user_id"] = str(logged_in_uid)
+
+    row = db.execute(
+        text(f"SELECT uid, profile_name, token FROM accounts WHERE uid = :acc_uid {owner_filter} LIMIT 1"),
+        params,
+    ).mappings().first()
+
+    if not row:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Không tìm thấy tài khoản này trong Module 2.")
+
+    acc_token = (row.get("token") or "").strip()
+    if not acc_token:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Tài khoản này chưa có Access Token. Vui lòng bấm 'Cấp Token' trước."
+        )
+
+    system_user_id = int(logged_in_uid) if (logged_in_uid and str(logged_in_uid).isdigit()) else (current_user.id if current_user else 1)
+    sync_service = FacebookSyncService(db)
+    try:
+        facebook_user_id, pages_count, pages = sync_service.sync_by_token(acc_token, system_user_id=system_user_id)
+        _last_synced_accounts[acc_uid] = time.time()
+        page_outs = [
+            PageOut(
+                id=p.id,
+                page_id=str(p.page_id),
+                page_name=p.page_name,
+                avatar_url=p.avatar_url,
+                status=(p.status or "active").lower(),
+                facebook_user_id=str(p.facebook_user_id or ""),
+                account_name=row.get("profile_name") or None,
+                account_uid=acc_uid,
+            )
+            for p in pages
+        ]
+        acc_label = row.get("profile_name") or acc_uid
+        return SyncByTokenResponse(
+            success=True,
+            message=f"Đã lấy thành công {pages_count} Fanpage từ tài khoản {acc_label}!",
+            facebook_user_id=facebook_user_id,
+            synced_count=pages_count,
+            pages_count=pages_count,
+            pages=page_outs,
+        )
+    except FacebookAuthError as e:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(e))
+    except FacebookAPIError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Lỗi đồng bộ Fanpage: {str(e)}")

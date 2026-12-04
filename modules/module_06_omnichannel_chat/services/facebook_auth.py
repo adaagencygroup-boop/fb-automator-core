@@ -118,20 +118,21 @@ class FacebookAuthService:
         )
         self.account_repo.create_or_update_account(account_in)
 
-        synced_pages = []
+        page_inputs = []
         for p in pages_data:
             avatar_url = None
             if "picture" in p and "data" in p["picture"]:
                 avatar_url = p["picture"]["data"].get("url")
 
-            page_in = PageCreate(
-                page_id=p["id"],
-                page_name=p["name"],
-                facebook_user_id=facebook_user_id,
-                page_access_token=p["access_token"],
-                avatar_url=avatar_url
+            page_inputs.append(
+                PageCreate(
+                    page_id=p["id"],
+                    page_name=p["name"],
+                    facebook_user_id=facebook_user_id,
+                    page_access_token=p["access_token"],
+                    avatar_url=avatar_url
+                )
             )
-            saved_page = self.page_repo.upsert(page_in)
-            synced_pages.append(saved_page)
 
+        synced_pages = self.page_repo.upsert_many(page_inputs)
         return facebook_user_id, synced_pages

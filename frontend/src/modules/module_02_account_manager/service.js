@@ -1,4 +1,5 @@
 import api from "@/services/api";
+import { invalidate } from "@/services/api-cache.mjs";
 import { API_BASE } from "@/config/constants";
 import { parseCategoriesResponse } from "./utils/categories.mjs";
 
@@ -138,9 +139,18 @@ export async function getDeletePreview(uids) {
   }
 }
 
+function invalidateChatCaches() {
+  invalidate("/api/facebook/pages");
+  invalidate("/api/facebook/conversations");
+  invalidate("/api/facebook/notifications");
+  invalidate("/api/facebook/status");
+}
+
 export async function deleteAccount(uid, deletePages = false) {
   try {
-    return await api.delete(`/api/accounts/${encodeURIComponent(uid)}`, { params: { delete_pages: deletePages } });
+    const res = await api.delete(`/api/accounts/${encodeURIComponent(uid)}`, { params: { delete_pages: deletePages } });
+    invalidateChatCaches();
+    return res;
   } catch (error) {
     throw new Error(formatApiError(error));
   }
@@ -148,7 +158,9 @@ export async function deleteAccount(uid, deletePages = false) {
 
 export async function bulkDeleteAccounts(uids, deletePages = false) {
   try {
-    return await api.post("/api/accounts/bulk-delete", { uids, delete_pages: deletePages });
+    const res = await api.post("/api/accounts/bulk-delete", { uids, delete_pages: deletePages });
+    invalidateChatCaches();
+    return res;
   } catch (error) {
     throw new Error(formatApiError(error));
   }
