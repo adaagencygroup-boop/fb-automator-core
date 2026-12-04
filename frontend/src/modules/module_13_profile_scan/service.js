@@ -1,6 +1,6 @@
 import api from "@/services/api";
 import { getScanCategories, getScannedGroups } from "@/modules/module_10_group_scan/service";
-import { getPageLists, getPagesWithFollowers, getScannedPages } from "@/modules/module_11_page_scanner/service";
+import { getPageLists, getPagesWithFollowers, getScannedPages, getSearchKeywords } from "@/modules/module_11_page_scanner/service";
 
 const BASE = "/api/profile-scan";
 
@@ -56,8 +56,14 @@ export async function loadGroupSource() {
 }
 
 // ── Nguồn: page (kho Module 11) ──
+export const PAGE_KW_PREFIX = "kw:";
+
 export async function loadPageSource() {
-  const [lists, res] = await Promise.all([getPageLists(), getPagesWithFollowers()]);
+  const [lists, res, kwRes] = await Promise.all([
+    getPageLists(),
+    getPagesWithFollowers(),
+    getSearchKeywords().catch(() => ({ items: [] })),
+  ]);
   const items = (res?.items || []).map((p) => ({
     id: p.page_key,
     name: p.page_name,
@@ -66,14 +72,27 @@ export async function loadPageSource() {
     scanned: p.scanned_uid_count,
     avatar: p.avatar_url,
   }));
-  return { items, categories: lists.map((l) => ({ id: l.id, name: l.name })) };
+  return {
+    items,
+    categories: [
+      ...lists.map((l) => ({ id: l.id, name: l.name, kind: "list" })),
+      // Từ khóa / hashtag đã tìm ở Module 11 — page quét theo hashtag không nằm trong danh mục tự tạo
+      ...(kwRes?.items || [])
+        .filter((k) => String(k.keyword || "").trim())
+        .map((k) => ({ id: `${PAGE_KW_PREFIX}${k.keyword}`, name: k.keyword, kind: "tag" })),
+    ],
+  };
 }
 
-/** page_key thuộc 1 danh mục page */
+/** page_key thuộc 1 danh mục page, hoặc 1 từ khóa / hashtag (id có tiền tố PAGE_KW_PREFIX) */
 export async function loadPageListKeys(listId) {
+  const id = String(listId);
+  const filter = id.startsWith(PAGE_KW_PREFIX)
+    ? { source_keyword: id.slice(PAGE_KW_PREFIX.length) }
+    : { list_id: listId };
   const keys = new Set();
   for (let page = 1; page <= 20; page += 1) {
-    const res = await getScannedPages({ list_id: listId, page, page_size: 1000 });
+    const res = await getScannedPages({ ...filter, page, page_size: 1000 });
     (res?.items || []).forEach((p) => keys.add(p.page_key));
     if ((res?.items || []).length < 1000) break;
   }

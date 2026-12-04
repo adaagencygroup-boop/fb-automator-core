@@ -356,6 +356,9 @@ export function installApiCache(api) {
       return config;
     }
 
+    // Explicit per-request opt-out must also skip our stale-while-revalidate refresh.
+    if (config.cache === false) return config;
+
     // Lượt làm mới nền: đi thẳng ra mạng, không đụng vào entry đang phục vụ.
     if (config.__bg) {
       config.cache = false;

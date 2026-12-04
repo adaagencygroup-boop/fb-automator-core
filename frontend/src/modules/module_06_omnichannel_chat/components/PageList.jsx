@@ -1,5 +1,7 @@
 "use client";
 
+import { useEffect, useState } from "react";
+import { API_BASE } from "@/config/constants";
 import { cn } from "@/lib/utils";
 import { useIncrementalList } from "@/lib/use-incremental-list";
 import { PageListSkeleton } from "./Skeletons";
@@ -10,12 +12,33 @@ const FOCUS = "outline-none focus-visible:ring-2 focus-visible:ring-sky-500";
 
 export function PageAvatar({ page, size = 32 }) {
   const style = { width: size, height: size };
-  if (page.avatar) {
+  // stage 0: link CDN từ DB -> stage 1: tự gọi /api/facebook/pages/{id}/avatar để refresh -> stage 2: icon mặc định
+  const [stage, setStage] = useState(page.avatar ? 0 : page.id ? 1 : 2);
+
+  useEffect(() => {
+    setStage(page.avatar ? 0 : page.id ? 1 : 2);
+  }, [page.id, page.avatar]);
+
+  if (stage === 0 && page.avatar) {
     return (
       <img
         src={page.avatar}
         alt=""
         style={style}
+        referrerPolicy="no-referrer"
+        onError={() => setStage(page.id ? 1 : 2)}
+        className="shrink-0 rounded-full object-cover"
+      />
+    );
+  }
+  if (stage === 1 && page.id) {
+    return (
+      <img
+        src={`${API_BASE}/api/facebook/pages/${encodeURIComponent(page.id)}/avatar`}
+        alt=""
+        style={style}
+        referrerPolicy="no-referrer"
+        onError={() => setStage(2)}
         className="shrink-0 rounded-full object-cover"
       />
     );

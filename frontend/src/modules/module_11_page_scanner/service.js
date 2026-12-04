@@ -138,6 +138,12 @@ export async function deleteSearchKeyword(keyword) {
   return res;
 }
 
+/** Tổng số page hiện có trong kho (không lọc). */
+export async function countAllPages() {
+  const res = await api.get("/api/page-scanner/pages", { params: { page: 1, page_size: 1 } });
+  return Number(res?.total) || 0;
+}
+
 /** Số page chưa thuộc danh mục đã lưu nào. */
 export async function countUnlistedPages() {
   const res = await api.get("/api/page-scanner/pages", { params: { no_list: true, page: 1, page_size: 1 } });
@@ -245,7 +251,9 @@ export async function deleteScannedPosts(payload) {
 }
 
 export async function deletePageFollowers(payload) {
-  return api.delete("/api/page-scanner/followers", { data: payload });
+  const res = await api.delete("/api/page-scanner/followers", { data: payload });
+  notifyFollowerListsChanged();
+  return res;
 }
 
 // ── DANH MỤC PAGE ĐÃ LƯU (DB: page_list_categories) ──

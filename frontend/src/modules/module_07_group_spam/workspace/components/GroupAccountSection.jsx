@@ -121,8 +121,8 @@ export default function GroupAccountSection({
   return (
     <SectionCard
       number={stepNumber}
-      title="Chọn tài khoản"
-      description="Chọn tài khoản Facebook đang Live và đã đăng nhập để thực hiện chiến dịch."
+      title="Chọn tài khoản Facebook"
+      description="Chọn các tài khoản Facebook đang hoạt động và đã đăng nhập để tham gia chạy chiến dịch."
     >
       <div className="mb-4 flex flex-wrap items-center gap-2">
         <div className="relative min-w-0 basis-full flex-1 sm:basis-0">
@@ -130,8 +130,8 @@ export default function GroupAccountSection({
           <Input
             value={accountSearch}
             onChange={(event) => setAccountSearch(event.target.value)}
-            placeholder="Tìm kiếm UID, tên tài khoản Facebook..."
-            aria-label="Tìm tài khoản theo UID, tên hoặc email"
+            placeholder="Tìm kiếm theo tên, mã tài khoản hoặc thư điện tử..."
+            aria-label="Tìm tài khoản theo mã tài khoản, tên hoặc thư điện tử"
             className="pl-9 disabled:cursor-not-allowed disabled:bg-slate-50 disabled:text-slate-500"
           />
         </div>
@@ -163,7 +163,7 @@ export default function GroupAccountSection({
                   />
                 </th>
                 <th className="px-3 py-3 font-semibold">Tài khoản Facebook</th>
-                <th className="px-3 py-3 font-semibold">UID Facebook</th>
+                <th className="px-3 py-3 font-semibold">Mã tài khoản</th>
                 <th className="px-3 py-3 font-semibold">Trạng thái tài khoản</th>
                 <th className="px-3 py-3 font-semibold">Trạng thái đăng nhập</th>
               </tr>
@@ -194,7 +194,7 @@ export default function GroupAccountSection({
                       <div className="flex items-center gap-2.5">
                         <Avatar className="size-8 border-0">
                           {(account.avatar_url || account.avatar) && (
-                            <AvatarImage src={account.avatar_url || account.avatar} alt={account.name || "FB"} />
+                            <AvatarImage src={account.avatar_url || account.avatar} alt={account.name || "Facebook"} />
                           )}
                           <AvatarFallback className={AVATAR_COLORS[index % AVATAR_COLORS.length]}>
                             {initialsOf(account.name)}
@@ -203,7 +203,7 @@ export default function GroupAccountSection({
                         <div>
                           <p className="font-semibold text-slate-700 text-sm">{account.name}</p>
                           <p className="text-xs text-slate-400">
-                            {account.email || "Chưa có email"}
+                            {account.email || "Chưa có thư điện tử"}
                           </p>
                         </div>
                       </div>
@@ -211,9 +211,9 @@ export default function GroupAccountSection({
                     <td className="px-3 py-2.5 font-mono text-slate-500">{account.uid}</td>
                     <td className="px-3 py-2.5">
                       {String(account.status || "").toUpperCase() === "LIVE" ? (
-                        <span className="font-semibold text-emerald-600">● Live</span>
+                        <span className="font-semibold text-emerald-600">● Đang hoạt động</span>
                       ) : String(account.status || "").toUpperCase() === "DIE" ? (
-                        <span className="font-semibold text-red-500">● Die</span>
+                        <span className="font-semibold text-red-500">● Không hoạt động</span>
                       ) : (
                         <span className="font-semibold text-slate-400">
                           ● {account.status || "Chưa kiểm tra"}
@@ -297,7 +297,7 @@ export default function GroupAccountSection({
         </span>
         <span className="flex items-center gap-1.5 text-slate-400">
           <MousePointerClick className=" text-primary/70" size={16} />
-          <span>Giữ & kéo chuột để chọn dải tài khoản</span>
+          <span>Giữ và kéo chuột để chọn nhiều tài khoản cùng lúc</span>
         </span>
       </div>
 

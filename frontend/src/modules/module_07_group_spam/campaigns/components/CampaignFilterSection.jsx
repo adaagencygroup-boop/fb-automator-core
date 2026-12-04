@@ -56,6 +56,9 @@ export default function CampaignFilterSection({
           onChange: setStatusFilter,
           options: [
             { value: "ALL", label: "Tất cả" },
+            { value: "DRAFT", label: "Bản nháp" },
+            { value: "PAUSED", label: "Tạm dừng" },
+            { value: "STOPPED", label: "Đã dừng" },
             { value: "COMPLETED", label: "Thành công" },
             { value: "FAILED", label: "Thất bại" },
           ],

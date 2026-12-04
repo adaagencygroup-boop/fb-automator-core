@@ -23,12 +23,12 @@ export default function GroupSettingsSection({
   return (
     <SectionCard
       number={stepNumber}
-      title="Cấu hình API & thông số chung"
-      description="Thiết lập trình duyệt, số luồng chạy và API khi cần tạo nội dung bằng AI."
+      title="Cấu hình trình duyệt và kết nối trí tuệ nhân tạo"
+      description="Chọn số lượng tài khoản chạy song song, cách hiển thị cửa sổ trình duyệt và kết nối viết nội dung tự động (nếu dùng)."
       className="relative z-20 !overflow-visible"
     >
       <div className="grid gap-3 lg:grid-cols-2">
-        {/* Cột 1: Cấu hình Mô hình & API AI */}
+        {/* Cột 1: Cấu hình Mô hình & Kết nối trí tuệ nhân tạo */}
         <div className="flex flex-col justify-between rounded-lg border border-slate-200 bg-slate-50/50 p-4">
           <div>
             <div className="mb-3 flex items-center gap-2">
@@ -36,8 +36,8 @@ export default function GroupSettingsSection({
                 <Sparkles className="size-4" />
               </span>
               <div className="min-w-0">
-                <p className="text-base font-semibold text-slate-700">Mô hình và API AI</p>
-                <p className="text-xs text-slate-500">Chỉ cần chọn API khi tạo nội dung bằng AI.</p>
+                <p className="text-base font-semibold text-slate-700">Kết nối trí tuệ nhân tạo</p>
+                <p className="text-xs text-slate-500">Chỉ cần chọn khi bạn muốn hệ thống hỗ trợ viết nội dung tự động.</p>
               </div>
             </div>
             <SavedApiSelector source={apiSource} disabled={busy} showActions={false} required={false} />
@@ -52,13 +52,13 @@ export default function GroupSettingsSection({
                 <Layers size={16} />
               </span>
               <div className="min-w-0">
-                <p className="text-base font-semibold text-slate-700">Luồng chạy song song</p>
-                <p className="text-xs text-slate-400">Số tài khoản Chrome vận hành đồng thời</p>
+                <p className="text-base font-semibold text-slate-700">Chạy song song nhiều tài khoản</p>
+                <p className="text-xs text-slate-400">Số tài khoản mở trình duyệt cùng một lúc</p>
               </div>
             </div>
 
             <div className="space-y-3">
-              <Field label={`Số luồng (1–${maxThreads})`} htmlFor="group-thread-count">
+              <Field label={`Số luồng chạy cùng lúc (từ 1 đến ${maxThreads})`} htmlFor="group-thread-count">
                 <Input
                   id="group-thread-count"
                   type="number"
@@ -76,13 +76,18 @@ export default function GroupSettingsSection({
                   }}
                   onBlur={() => setThreads(String(Math.min(maxThreads, Math.max(1, Math.trunc(Number(threads) || 1)))))}
                   disabled={busy}
-                  placeholder={`1 - ${maxThreads}`}
+                  placeholder={`Từ 1 đến ${maxThreads}`}
                   className="h-9 bg-white text-sm font-medium"
                 />
+                {selectedAccountCount > 10 && (
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    Tối đa 10 tài khoản chạy song song; {selectedAccountCount - 10} tài khoản còn lại sẽ tự động xếp vào hàng đợi.
+                  </p>
+                )}
               </Field>
               <div>
-                <p className="mb-2 text-xs font-semibold text-slate-700">Trạng thái trình duyệt</p>
-                <div className="grid grid-cols-2 gap-2" role="group" aria-label="Trạng thái trình duyệt">
+                <p className="mb-2 text-xs font-semibold text-slate-700">Chế độ hiển thị trình duyệt</p>
+                <div className="grid grid-cols-2 gap-2" role="group" aria-label="Chế độ hiển thị trình duyệt">
                   {[
                     { value: "hidden", label: "Ẩn trình duyệt", Icon: EyeOff },
                     { value: "visible", label: "Mở trình duyệt", Icon: Eye },
@@ -104,7 +109,7 @@ export default function GroupSettingsSection({
                   ))}
                 </div>
                 <p className="mt-2 text-[11px] text-slate-500">
-                  {browserMode === "hidden" ? "Chrome chạy nền trong lúc thực hiện chiến dịch." : "Hiển thị Chrome để theo dõi từng tài khoản đang chạy."}
+                  {browserMode === "hidden" ? "Chạy trình duyệt ẩn ở chế độ nền trong lúc thực hiện chiến dịch." : "Hiển thị cửa sổ trình duyệt để theo dõi trực tiếp từng tài khoản đang thao tác."}
                 </p>
               </div>
             </div>

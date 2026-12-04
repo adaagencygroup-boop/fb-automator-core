@@ -124,11 +124,14 @@ class CampaignResultResponse(BaseModel):
 
 class CampaignStatusResponse(BaseModel):
     campaign_id: str | None = None
+    campaign_name: str | None = None
     run_number: int | None = None
     action_type: str | None = None
     job_id: str | None = None
     status: str
     message: str | None = None
+    schedule_times: list[str] | None = None
+    next_run_at: str | None = None
     total: int | None = None
     completed: int | None = None
     total_steps: int | None = None
@@ -146,6 +149,14 @@ class CampaignStatusResponse(BaseModel):
     results: list[CampaignResultResponse] | None = None
 
 
+class ScheduledCampaignsResponse(BaseModel):
+    items: list[CampaignStatusResponse]
+
+
+class ActiveCampaignsResponse(BaseModel):
+    items: list[CampaignStatusResponse]
+
+
 class CampaignStartedResponse(BaseModel):
     campaign_id: str = ""
     run_number: int = 1
@@ -153,6 +164,8 @@ class CampaignStartedResponse(BaseModel):
     job_id: str
     status: str
     message: str
+    schedule_times: list[str] | None = None
+    next_run_at: str | None = None
     total: int
     completed: int
     total_steps: int
@@ -174,6 +187,7 @@ class CampaignStartedResponse(BaseModel):
 __all__ = [
     "CampaignStartedResponse",
     "CampaignStatusResponse",
+    "ActiveCampaignsResponse",
     "GeneratedPostsResponse",
     "GeminiModelListResponse",
     "GroupHistoryResponse",
@@ -182,5 +196,6 @@ __all__ = [
     "MediaUploadResponse",
     "MessageResponse",
     "ParsedGroupsResponse",
+    "ScheduledCampaignsResponse",
     "SettingsResponse",
 ]

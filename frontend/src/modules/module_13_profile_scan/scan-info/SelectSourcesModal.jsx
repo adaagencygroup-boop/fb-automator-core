@@ -265,12 +265,16 @@ function SourceTab({ type, load, draft, updateSource }) {
         <SearchBox value={catSearch} onChange={setCatSearch} placeholder={`Tìm danh mục ${t.noun}...`} />
         <p className="px-1 text-[11px] font-bold uppercase tracking-wide text-[#94A3B8]">Danh mục {t.noun} đã quét ({data.categories.length})</p>
         <div className="max-h-52 min-h-0 flex-1 overflow-y-auto lg:max-h-none">
-          {categories.map((c) => {
+          {categories.map((c, idx) => {
             const on = c.id === cat;
             const n = catCount(c.id);
+            const firstTag = c.kind === "tag" && categories[idx - 1]?.kind !== "tag";
             return (
+              <React.Fragment key={c.id}>
+              {firstTag && (
+                <p className="mt-2 px-2.5 pb-1 text-[10px] font-bold uppercase tracking-wide text-[#94A3B8]">Từ khóa / Hashtag đã tìm</p>
+              )}
               <button
-                key={c.id}
                 type="button"
                 onClick={() => setCat(c.id)}
                 className={`flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left ${on ? "bg-[#EFF6FF] text-[#1E40AF]" : "text-[#334155] hover:bg-slate-50"}`}
@@ -281,6 +285,7 @@ function SourceTab({ type, load, draft, updateSource }) {
                 </span>
                 <ChevronRight className={`size-4 shrink-0 ${on ? "text-[#2563EB]" : "text-[#CBD5E1]"}`} />
               </button>
+              </React.Fragment>
             );
           })}
         </div>

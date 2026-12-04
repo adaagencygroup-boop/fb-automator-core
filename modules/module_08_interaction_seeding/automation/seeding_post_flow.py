@@ -12,9 +12,16 @@ import json
 import logging
 from typing import Optional, Callable
 
+from selenium.common.exceptions import (
+    ElementClickInterceptedException,
+    ElementNotInteractableException,
+    StaleElementReferenceException,
+    TimeoutException,
+)
 from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
 from selenium.webdriver import ActionChains
+from selenium.webdriver.support.ui import WebDriverWait
 
 from modules.module_08_interaction_seeding.automation.base import BaseFacebookBot, perform_robust_click
 from modules.module_08_interaction_seeding.automation.locators import PostLocators
@@ -60,13 +67,13 @@ class PostSeedingFlow:
         # Bài viết đang mở: (link gốc, URL thật sau khi Facebook chuyển hướng)
         self._opened_post = None
 
-    def _open_post(self, target_url: str, callback=None, wait=(4.5, 6.5)):
+    def _open_post(self, target_url: str, callback=None, wait=(4.5, 6.5), *, reload=False):
         """Mở bài viết nếu trình duyệt chưa ở đúng bài đó.
         Link /share/p/... bị Facebook chuyển sang URL khác, nên phải nhớ URL thật sau khi mở.
         Nếu không, bình luận / chia sẻ sau khi thả cảm xúc sẽ tưởng là chưa mở và tải lại bài viết."""
         current = (self.driver.current_url or "").split("#")[0]
         target_clean = target_url.split("?")[0].rstrip("/")
-        if current and (target_clean in current or self._opened_post == (target_url, current)):
+        if not reload and current and (target_clean in current or self._opened_post == (target_url, current)):
             return
         if callback:
             callback(f"🌐 Mở bài viết: {target_url}")
@@ -685,7 +692,8 @@ class PostSeedingFlow:
             if callback:
                 callback("🔄 Chuẩn bị chia sẻ bài viết...")
 
-            self._open_post(target_url, callback, wait=(4.0, 6.0))
+            # Bình luận có thể để lại popup và vị trí cuộn trên cùng URL.
+            self._open_post(target_url, callback, wait=(4.0, 6.0), reload=True)
 
             if "login" in (self.driver.current_url or "").lower():
                 return False, "Chưa đăng nhập Facebook hoặc phiên đăng nhập hết hạn"
@@ -696,23 +704,21 @@ class PostSeedingFlow:
             if callback:
                 callback("🔍 Đang tìm nút Chia sẻ (Share) của bài viết...")
 
-            share_btn = self.driver.execute_script(PostLocators.JS_FIND_SHARE_BUTTON)
-            if not share_btn:
-                for xp in PostLocators.SHARE_BUTTON_XPATHS:
-                    btn = self.bot.safe_find_element(By.XPATH, xp, timeout=2)
-                    if btn and btn.is_displayed():
-                        share_btn = btn
-                        break
+            def click_share_button(driver):
+                button = driver.execute_script(PostLocators.JS_FIND_SHARE_BUTTON)
+                if button is None:
+                    return False
+                button.click()
+                return True
 
-            if not share_btn:
-                return False, "Không tìm thấy nút Chia sẻ (share_button) của bài viết"
-
-            if callback:
-                callback("🚀 Đang bấm nút Chia sẻ (Share) bài viết...")
             try:
-                ActionChains(self.driver).move_to_element(share_btn).click().perform()
-            except Exception:
-                share_btn.click()
+                WebDriverWait(self.driver, 8, ignored_exceptions=(
+                    ElementClickInterceptedException,
+                    ElementNotInteractableException,
+                    StaleElementReferenceException,
+                )).until(click_share_button)
+            except TimeoutException:
+                return False, "Không tìm thấy nút Chia sẻ có thể bấm trên bài viết"
             self.bot.random_sleep(2.5, 3.5)
 
             # Menu 'Share to Feed' nếu có

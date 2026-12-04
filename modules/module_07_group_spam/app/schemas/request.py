@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from ..core.constants import (
     ActionType,
@@ -56,7 +56,7 @@ class GeneratePostsInput(ConnectionTestInput):
 
 
 class GenerateCommentsInput(GeneratePostsInput):
-    count: int = Field(ge=1, le=10)
+    pass
 
 
 class ModelListInput(BaseModel):
@@ -79,6 +79,7 @@ class ParseFileInput(BaseModel):
     content: str
     filter_posted: bool = False
     account_uid: str | None = None
+    account_uids: list[str] = Field(default_factory=list)
 
 
 class SearchGroupInput(BaseModel):
@@ -89,6 +90,7 @@ class SearchGroupInput(BaseModel):
     frequency_filter: str = Field(default="all")
     membership_filter: str = Field(default="all")
     account_uid: str | None = None
+    account_uids: list[str] | None = None
 
 
 class AccountDTO(BaseModel):
@@ -126,6 +128,23 @@ class GroupDTO(BaseModel):
     def get(self, key: str, default: Any = None) -> Any:
         val = getattr(self, key, None)
         return default if val is None else val
+
+
+def _parse_bool(value: Any, default: bool = False) -> bool:
+    """Strictly normalize boolean flags from API payloads without truthy string traps."""
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        if normalized in {"1", "true", "yes", "on"}:
+            return True
+        if normalized in {"0", "false", "no", "off", ""}:
+            return False
+    raise ValueError("Cấu hình bật/tắt bảo vệ tài khoản không hợp lệ")
 
 
 class CampaignInput(BaseModel):
@@ -182,12 +201,58 @@ class CampaignInput(BaseModel):
     def unique_media(cls, value: list[str]) -> list[str]:
         return list(dict.fromkeys(str(path).strip() for path in value if str(path).strip()))
 
-    @field_validator("posts")
-    @classmethod
-    def requires_content(cls, value: list[str]) -> list[str]:
-        if not any(str(post).strip() for post in value):
-            raise ValueError("Chưa có nội dung bài đăng hoặc bình luận")
-        return value
+    @model_validator(mode="after")
+    def requires_content_or_media(self):
+        if not any(str(post).strip() for post in self.posts) and not self.media:
+            raise ValueError("Cần có nội dung hoặc ảnh/video để đăng bài hoặc bình luận")
+        if self.action_type == ActionType.COMMENT.value:
+            from ..services.comment_routing import comment_routing_settings, comment_target_count
+
+            mode, minutes = comment_routing_settings(self.settings)
+            count = comment_target_count(self.settings)
+            phase_min = self.settings.get("comment_phase_min", 0)
+            phase_max = self.settings.get("comment_phase_max", phase_min)
+            failure_limit = self.settings.get("comment_failure_limit", 3)
+            try:
+                phase_min, phase_max, failure_limit = int(phase_min), int(phase_max), int(failure_limit)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("Cấu hình bảo vệ bình luận phải là số nguyên") from exc
+            if not 0 <= phase_min <= phase_max <= 3600 or not 1 <= failure_limit <= 20:
+                raise ValueError("Cấu hình giãn cách hoặc ngưỡng lỗi bình luận nằm ngoài giới hạn")
+            self.settings = {
+                **self.settings,
+                "comment_routing_mode": mode,
+                "recent_post_minutes": minutes,
+                "comments_per_group": count,
+                "comment_phase_min": phase_min,
+                "comment_phase_max": phase_max,
+                "comment_failure_limit": failure_limit,
+                "comment_warm_interaction": _parse_bool(self.settings.get("comment_warm_interaction"), False),
+                "comment_transform_content": _parse_bool(self.settings.get("comment_transform_content"), False),
+            }
+        else:
+            mode = str(self.settings.get("post_routing_mode") or "balanced_rotation")
+            if mode not in {"balanced_rotation", "shared_dedupe"}:
+                raise ValueError("Chế độ điều phối đăng bài không hợp lệ")
+            phase_min = self.settings.get("post_phase_min", 0)
+            phase_max = self.settings.get("post_phase_max", phase_min)
+            failure_limit = self.settings.get("post_failure_limit", 3)
+            try:
+                phase_min, phase_max, failure_limit = int(phase_min), int(phase_max), int(failure_limit)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("Cấu hình bảo vệ đăng bài phải là số nguyên") from exc
+            if not 0 <= phase_min <= phase_max <= 3600 or not 1 <= failure_limit <= 20:
+                raise ValueError("Cấu hình lệch pha hoặc ngưỡng cầu dao nằm ngoài giới hạn")
+            self.settings = {
+                **self.settings,
+                "post_routing_mode": mode,
+                "post_phase_min": phase_min,
+                "post_phase_max": phase_max,
+                "post_failure_limit": failure_limit,
+                "post_warm_interaction": _parse_bool(self.settings.get("post_warm_interaction"), False),
+                "post_transform_content": _parse_bool(self.settings.get("post_transform_content"), False),
+            }
+        return self
 
 
 __all__ = [

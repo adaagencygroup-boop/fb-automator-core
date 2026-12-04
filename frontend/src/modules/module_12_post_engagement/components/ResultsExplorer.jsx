@@ -28,6 +28,11 @@ const TIER_OPTIONS = [
   { value: "1", label: "Mức 1 (Cao)" },
   { value: "2", label: "Mức 2 (Cơ bản)" },
 ];
+// Lọc nội dung bình luận (chỉ hiện ở tab Bình luận)
+const COMMENT_OPTIONS = [
+  { value: "all", label: "Bình luận: Tất cả" },
+  { value: "phone", label: "Có số điện thoại" },
+];
 const POSTS_PAGE = 200; // số bài mỗi lần tải ở cột trái (bấm "Tải thêm" để lấy tiếp)
 const PAGE_SIZES = [
   { value: 20, label: "20 / trang" },
@@ -145,6 +150,7 @@ export default function ResultsExplorer({ title, postKeys = null, live = false, 
   const [tab, setTab] = useState("like");
   const [query, setQuery] = useState("");
   const [tier, setTier] = useState("all");
+  const [commentFilter, setCommentFilter] = useState("all"); // all | phone (bình luận có số điện thoại)
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
   const [data, setData] = useState({ rows: [], total: 0, counts: {} });
@@ -170,6 +176,7 @@ export default function ResultsExplorer({ title, postKeys = null, live = false, 
 
   const debSearch = useDebounced(search);
   const debQuery = useDebounced(query);
+  const hasPhone = tab === "comment" && commentFilter === "phone";
 
   const loadPosts = useCallback(async (silent = false) => {
     if (!silent) setLoadingPosts(true);
@@ -225,6 +232,7 @@ export default function ResultsExplorer({ title, postKeys = null, live = false, 
     try {
       const res = await listEngagements(selectedKey, {
         tab, search: debQuery, tier: tier === "all" ? null : Number(tier), limit: pageSize, offset: (page - 1) * pageSize,
+        hasPhone,
       });
       const rows = res?.rows || [];
       rows.forEach((r) => rowCache.current.set(r.id, { ...r, action: tab }));
@@ -234,7 +242,7 @@ export default function ResultsExplorer({ title, postKeys = null, live = false, 
     } finally {
       if (!silent) setLoadingRows(false);
     }
-  }, [selectedKey, tab, debQuery, tier, page, pageSize]);
+  }, [selectedKey, tab, debQuery, tier, page, pageSize, hasPhone]);
 
   useEffect(() => {
     loadPosts();
@@ -246,7 +254,7 @@ export default function ResultsExplorer({ title, postKeys = null, live = false, 
 
   useEffect(() => {
     setPage(1);
-  }, [selectedKey, tab, debQuery, tier, pageSize]);
+  }, [selectedKey, tab, debQuery, tier, pageSize, hasPhone]);
 
   useEffect(() => {
     setSelected(new Set());
@@ -318,7 +326,9 @@ export default function ResultsExplorer({ title, postKeys = null, live = false, 
   const from = data.total ? (page - 1) * pageSize + 1 : 0;
   const to = Math.min(data.total, page * pageSize);
   const totalPages = Math.max(1, Math.ceil(data.total / pageSize));
-  const emptyRowsText = debQuery || tier !== "all"
+  const emptyRowsText = hasPhone
+    ? "Không có bình luận nào chứa số điện thoại."
+    : debQuery || tier !== "all"
     ? "Không tìm thấy tài khoản tương tác nào khớp với từ khóa / bộ lọc."
     : tab === "like"
       ? post?.source_type && post.source_type !== "group" && post.fb_like_count > 0
@@ -470,6 +480,9 @@ export default function ResultsExplorer({ title, postKeys = null, live = false, 
               ))}
             </div>
             <div className="flex flex-1 flex-wrap items-center justify-end gap-2">
+              {tab === "comment" && (
+                <CustomSelect value={commentFilter} onChange={setCommentFilter} options={COMMENT_OPTIONS} size="sm" className="w-[170px]" />
+              )}
               <CustomSelect value={tier} onChange={setTier} options={TIER_OPTIONS} size="sm" className="w-[150px]" />
               <div className="relative w-full max-w-[280px]">
                 <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-[#94A3B8]" />
@@ -617,6 +630,7 @@ export default function ResultsExplorer({ title, postKeys = null, live = false, 
         tab={tab}
         search={debQuery}
         tier={tier === "all" ? null : Number(tier)}
+        hasPhone={hasPhone}
         selectedRows={selectedRows}
       />
     </section>

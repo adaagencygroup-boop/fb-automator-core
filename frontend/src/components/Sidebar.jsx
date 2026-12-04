@@ -153,18 +153,18 @@ export default function Sidebar({ activeTab, open = true, onNavigate, user, now 
     >
       {/* Brand / Logo Area */}
       <div className="flex items-center px-5 pt-4 pb-[17px] border-b shrink-0">
-        <div className="size-9 rounded-lg bg-primary flex items-center justify-center shrink-0 drop-shadow-[0px_1px_1px_rgba(0,0,0,0.05)]">
+        <div className="size-9 flex items-center justify-center shrink-0">
           <img
-            src="/icons/icon_brand_facebook_f.svg"
-            alt="Facebook Auto Poster AI Pro"
-            width={10.7031}
-            height={20}
-            className="block"
+            src="/icons/app_logo_ada.png"
+            alt="ADA Facebook Automator"
+            width={36}
+            height={36}
+            className="block size-9 object-contain"
           />
         </div>
         <div className="pl-3 min-w-0 flex flex-col">
           <h1 className="font-sans text-[13.5px] leading-[16.88px] font-bold text-slate-800 truncate">
-            Facebook Auto Poster AI Pro
+            ADA Facebook Automator
           </h1>
           <p className="text-[10px] leading-[15px] font-medium tracking-[-0.25px] text-slate-500 truncate">
             Batching &amp; Key Rotation System

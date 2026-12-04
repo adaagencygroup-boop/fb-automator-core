@@ -723,11 +723,56 @@ async def get_scan_session_detail(session_id: int):
     return row
 
 
+# Phiên DISCOVERY thuộc 1 từ khóa/hashtag ("#abc" ≈ "abc", không phân biệt hoa thường) — khớp list_search_keywords
+_KEYWORD_SESSION_COND = """
+    s.owner_key = %s
+    AND COALESCE(s.job_type, 'DISCOVERY') = 'DISCOVERY'
+    AND s.source_type IN ('SEARCH', 'HASHTAG')
+    AND (s.keyword = %s OR LOWER(REGEXP_REPLACE(TRIM(s.keyword), '^#+', '')) = %s)
+"""
+
+
+def _hashtag_token_regex(norm: str) -> str:
+    """Regex biên dấu phân cách an toàn mọi locale (tránh '#học' ăn nhầm '#họctiếngđức' / '#họcơ')."""
+    return r'(^|[\s",;|\[\]])#?' + re.escape(norm) + r'($|[\s",;|\[\]])'
+
+
+def _build_source_keyword_cond(sp_alias: str, owner: str, raw_kw: str) -> tuple:
+    """Điều kiện khớp page theo từ khóa/hashtag dùng chung cho GET /keywords, GET /pages, DELETE /keywords."""
+    kw = raw_kw.strip()
+    norm = kw.lstrip("#").strip().lower()
+    if norm:
+        tag_regex = _hashtag_token_regex(norm)
+        cond = f"""(
+            EXISTS (
+                SELECT 1
+                FROM page_scan_session_pages ssp
+                JOIN page_scan_sessions s ON s.id = ssp.session_id
+                WHERE ssp.page_key = {sp_alias}.page_key
+                  AND {_KEYWORD_SESSION_COND}
+            )
+            OR LOWER(COALESCE({sp_alias}.matched_hashtags, '')) ~ %s
+        )"""
+        return cond, [owner, kw, norm, tag_regex]
+
+    cond = f"""EXISTS (
+        SELECT 1
+        FROM page_scan_session_pages ssp
+        JOIN page_scan_sessions s ON s.id = ssp.session_id
+        WHERE ssp.page_key = {sp_alias}.page_key
+          AND s.owner_key = %s
+          AND COALESCE(s.job_type, 'DISCOVERY') = 'DISCOVERY'
+          AND s.source_type IN ('SEARCH', 'HASHTAG')
+          AND s.keyword = %s
+    )"""
+    return cond, [owner, kw]
+
+
 @router.get("/keywords")
 async def list_search_keywords():
     """
     GET /api/page-scanner/keywords
-    Danh mục từ khóa / hashtag đã tìm (job DISCOVERY), kèm số page unique.
+    Danh mục từ khóa / hashtag đã tìm (job DISCOVERY), kèm số page unique còn trong kho scanned_pages.
     Dùng cho sidebar DS page.
     """
     owner = _get_owner()
@@ -736,14 +781,9 @@ async def list_search_keywords():
         SELECT
             s.keyword,
             COALESCE(MAX(s.source_type), 'SEARCH') AS source_type,
-            COUNT(DISTINCT sp.page_key) AS page_count,
             COUNT(DISTINCT s.id) AS session_count,
             MAX(s.created_at) AS last_at
         FROM page_scan_sessions s
-        LEFT JOIN page_scan_session_pages ssp ON ssp.session_id = s.id
-        -- Chỉ đếm page CÒN trong kho: xoá page khỏi DS page thì số trên tag giảm theo
-        -- (lịch sử phiên page_scan_session_pages vẫn giữ nguyên)
-        LEFT JOIN scanned_pages sp ON sp.owner_key = s.owner_key AND sp.page_key = ssp.page_key
         WHERE s.owner_key = %s
           AND COALESCE(s.job_type, 'DISCOVERY') = 'DISCOVERY'
           AND s.source_type IN ('SEARCH', 'HASHTAG')
@@ -754,27 +794,61 @@ async def list_search_keywords():
         """,
         (owner,),
     )
+    if not rows:
+        return {"items": [], "total": 0}
+
+    kws: List[str] = []
+    norms: List[str] = []
+    regexes: List[str] = []
+    for r in rows:
+        kw = str(r.get("keyword") or "").strip()
+        norm = kw.lstrip("#").strip().lower()
+        kws.append(kw)
+        norms.append(norm)
+        regexes.append(_hashtag_token_regex(norm) if norm else "")
+
+    count_rows = db.fetch_all(
+        """
+        SELECT k.kw, COUNT(DISTINCT sp.page_key) AS page_count
+        FROM UNNEST(%s::text[], %s::text[], %s::text[]) AS k(kw, norm, tag_regex)
+        LEFT JOIN scanned_pages sp
+          ON sp.owner_key = %s
+         AND (
+              EXISTS (
+                  SELECT 1
+                  FROM page_scan_session_pages ssp
+                  JOIN page_scan_sessions s ON s.id = ssp.session_id
+                  WHERE ssp.page_key = sp.page_key
+                    AND s.owner_key = %s
+                    AND COALESCE(s.job_type, 'DISCOVERY') = 'DISCOVERY'
+                    AND s.source_type IN ('SEARCH', 'HASHTAG')
+                    AND (
+                      s.keyword = k.kw
+                      OR (k.norm <> '' AND LOWER(REGEXP_REPLACE(TRIM(s.keyword), '^#+', '')) = k.norm)
+                    )
+              )
+              OR (k.norm <> '' AND LOWER(COALESCE(sp.matched_hashtags, '')) ~ k.tag_regex)
+         )
+        GROUP BY k.kw
+        """,
+        (kws, norms, regexes, owner, owner),
+    )
+    count_map = {str(cr.get("kw") or ""): int(cr.get("page_count") or 0) for cr in (count_rows or [])}
+
     items = []
-    for r in rows or []:
+    for r in rows:
+        kw_raw = r.get("keyword")
+        kw_clean = str(kw_raw or "").strip()
         items.append(
             {
-                "keyword": r.get("keyword"),
+                "keyword": kw_raw,
                 "source_type": r.get("source_type") or "SEARCH",
-                "page_count": int(r.get("page_count") or 0),
+                "page_count": count_map.get(kw_clean, 0),
                 "session_count": int(r.get("session_count") or 0),
                 "last_at": r.get("last_at"),
             }
         )
     return {"items": items, "total": len(items)}
-
-
-# Phiên DISCOVERY thuộc 1 từ khóa/hashtag ("#abc" ≈ "abc", không phân biệt hoa thường) — khớp list_search_keywords
-_KEYWORD_SESSION_COND = """
-    s.owner_key = %s
-    AND COALESCE(s.job_type, 'DISCOVERY') = 'DISCOVERY'
-    AND s.source_type IN ('SEARCH', 'HASHTAG')
-    AND (s.keyword = %s OR LOWER(REGEXP_REPLACE(TRIM(s.keyword), '^#+', '')) = %s)
-"""
 
 
 @router.delete("/keywords")
@@ -793,7 +867,7 @@ def delete_search_keyword(keyword: str = Query(..., min_length=1)):
     if not norm:
         raise HTTPException(status_code=422, detail="Từ khóa không hợp lệ.")
     sess_params = (owner, kw, norm)
-    tag_regex = r"(^|[^[:alnum:]_])#?" + re.escape(norm) + r"([^[:alnum:]_]|$)"
+    kw_cond, kw_params = _build_source_keyword_cond("sp", owner, kw)
 
     busy = db.fetch_one(
         f"SELECT id FROM page_scan_sessions s WHERE {_KEYWORD_SESSION_COND}"
@@ -813,17 +887,9 @@ def delete_search_keyword(keyword: str = Query(..., min_length=1)):
                 SELECT DISTINCT sp.page_key
                 FROM scanned_pages sp
                 WHERE sp.owner_key = %s
-                  AND (
-                    EXISTS (
-                        SELECT 1
-                        FROM page_scan_session_pages ssp
-                        JOIN page_scan_sessions s ON s.id = ssp.session_id
-                        WHERE ssp.page_key = sp.page_key AND {_KEYWORD_SESSION_COND}
-                    )
-                    OR LOWER(COALESCE(sp.matched_hashtags, '')) ~ %s
-                  )
+                  AND {kw_cond}
                 """,
-                (owner, *sess_params, tag_regex),
+                (owner, *kw_params),
             )
             keys = [r["page_key"] for r in (cur.fetchall() or []) if r.get("page_key")]
             deleted_pages = 0
@@ -1066,39 +1132,9 @@ async def list_scanned_pages(
             owner, db.fetch_all(data_query, tuple(query_params + [page_size, offset])) or []
         )
     elif source_kw:
-        # Chuẩn hóa: "#mypham" ≈ "mypham" (không phân biệt hoa thường)
-        source_kw_norm = source_kw.lstrip("#").strip().lower()
-        params: List[Any] = [
-            owner,  # sp.owner_key
-            owner,  # s.owner_key
-            source_kw,  # s.keyword exact
-            source_kw_norm,  # session keyword normalized
-            source_kw_norm,  # matched_hashtags exact normalized
-            f"%{source_kw_norm}%",  # matched_hashtags contains
-        ]
-        where_conds = [
-            "sp.owner_key = %s",
-            """(
-                EXISTS (
-                    SELECT 1
-                    FROM page_scan_session_pages ssp
-                    JOIN page_scan_sessions s ON s.id = ssp.session_id
-                    WHERE ssp.page_key = sp.page_key
-                      AND s.owner_key = %s
-                      AND COALESCE(s.job_type, 'DISCOVERY') = 'DISCOVERY'
-                      AND s.source_type IN ('SEARCH', 'HASHTAG')
-                      AND (
-                        s.keyword = %s
-                        OR LOWER(REGEXP_REPLACE(TRIM(s.keyword), '^#+', '')) = %s
-                      )
-                )
-                OR LOWER(REGEXP_REPLACE(TRIM(COALESCE(sp.matched_hashtags, '')), '^#+', '')) = %s
-                OR (
-                    sp.matched_hashtags IS NOT NULL
-                    AND LOWER(sp.matched_hashtags) LIKE %s
-                )
-            )""",
-        ]
+        kw_cond, kw_params = _build_source_keyword_cond("sp", owner, source_kw)
+        params: List[Any] = [owner, *kw_params]
+        where_conds = ["sp.owner_key = %s", kw_cond]
 
         f_conds, f_params = _build_page_filter_sql("sp", keyword, info_filter, region)
         where_conds.extend(f_conds)
@@ -2358,6 +2394,7 @@ def page_list_memberships(item: PageKeysInput):
         SELECT c.id, c.name, c.color, ARRAY_AGG(cp.page_key ORDER BY cp.page_key) AS page_keys
         FROM page_list_category_pages cp
         JOIN page_list_categories c ON c.id = cp.category_id AND c.owner_key = cp.owner_key
+        JOIN scanned_pages sp ON sp.owner_key = cp.owner_key AND sp.page_key = cp.page_key
         WHERE cp.owner_key = %s AND cp.page_key = ANY(%s)
         GROUP BY c.id, c.name, c.color
         ORDER BY COUNT(*) DESC, c.name

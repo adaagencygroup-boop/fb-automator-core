@@ -56,7 +56,7 @@ MODEL_SPECS: Dict[str, Dict[str, str]] = {
 # =============================================================================
 # 3. GIỚI HẠN & CÀI ĐẶT THIẾT BỊ MẶC ĐỊNH (SYSTEM LIMITS & DEFAULTS)
 # =============================================================================
-DEFAULT_THREADS = 2
+DEFAULT_THREADS = 1
 MIN_THREADS = 1
 MAX_THREADS = 10
 
@@ -91,12 +91,14 @@ class ActionType(str, Enum):
 
 class CampaignStatus(str, Enum):
     COMPLETED = "COMPLETED"
+    STOPPED = "STOPPED"
     FAILED = "FAILED"
 
 
 # Tập hợp các trạng thái kết thúc (không thể tiếp tục chạy)
 TERMINAL_STATES: Set[str] = {
     CampaignStatus.COMPLETED.value,
+    CampaignStatus.STOPPED.value,
     CampaignStatus.FAILED.value,
 }
 
@@ -124,9 +126,10 @@ BLOCK_TAGS: Set[str] = {"p", "div", "h1", "h2", "h3", "blockquote", "li", "br", 
 # =============================================================================
 # 6. DATABASE TABLES V2 (POSTGRESQL)
 # =============================================================================
-TABLE_CLOUD_GROUP_CAMPAIGNS = "cloud_group_campaigns"
-TABLE_CLOUD_GROUP_RUNS = "cloud_group_runs"
-TABLE_CLOUD_GROUP_LOGS = "cloud_group_logs"
+TABLE_GROUP_SPAM_CAMPAIGNS = "group_spam_campaigns"
+TABLE_GROUP_SPAM_RUNS = "group_spam_runs"
+TABLE_GROUP_SPAM_LOGS = "group_spam_logs"
+TABLE_GROUP_SPAM_ACCOUNT_GROUPS = "group_spam_account_groups"
 
 # =============================================================================
 # 7. DEFINE LOG 

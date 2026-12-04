@@ -263,10 +263,16 @@ class LicenseMiddleware:
       return
     path = scope.get("path") or ""
     method = scope.get("method") or ""
+    is_public_page_avatar = (
+      method == "GET"
+      and path.startswith("/api/facebook/pages/")
+      and path.endswith("/avatar")
+    )
     if (
       method != "OPTIONS"
       and path.startswith("/api/")
       and path not in _PUBLIC_API
+      and not is_public_page_avatar
       and not path.startswith("/api/v1/")
     ):
       headers = {
@@ -290,7 +296,9 @@ class LicenseMiddleware:
         if token:
           auth = f"Bearer {token}"
       try:
-        await anyio.to_thread.run_sync(assert_request_module_access, auth, path, method)
+        access_user = await anyio.to_thread.run_sync(assert_request_module_access, auth, path, method)
+        if path.startswith("/api/groups/") and access_user and access_user.get("id") is not None:
+          scope.setdefault("state", {})["module_07_user_id"] = str(access_user["id"])
       except HTTPException as exc:
         body = json.dumps({"detail": exc.detail}).encode()
         await send(

@@ -2,6 +2,6 @@
 
 import GroupCampaignWorkspace from "../workspace";
 
-export default function GroupCommentModule() {
-  return <GroupCampaignWorkspace actionType="COMMENT" />;
+export default function GroupCommentModule({ freshCampaign = false }) {
+  return <GroupCampaignWorkspace actionType="COMMENT" freshCampaign={freshCampaign} />;
 }

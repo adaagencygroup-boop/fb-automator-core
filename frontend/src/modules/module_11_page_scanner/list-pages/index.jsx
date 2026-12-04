@@ -35,6 +35,7 @@ import {
   savePagesToList,
   deleteScannedPages,
   deleteSearchKeyword,
+  countAllPages,
   countUnlistedPages,
 } from "../service";
 import {
@@ -115,7 +116,7 @@ export default function PageScannerListPages() {
   const [selectedKeys, setSelectedKeys] = useState([]);
 
   const [keywords, setKeywords] = useState([]);
-  const { lists } = usePageLists();
+  const { lists, reload: reloadLists } = usePageLists();
   const [moveKeys, setMoveKeys] = useState(null); // != null → mở modal "Chuyển vào danh mục"
   const [createOpen, setCreateOpen] = useState(false);
   const [newListName, setNewListName] = useState("");
@@ -323,6 +324,13 @@ export default function PageScannerListPages() {
           }
         }
 
+        // Xóa / chuyển hết các mục ở trang cuối (p > 1) → tự lùi về trang cuối còn dữ liệu
+        const effPageSize = overrides.pageSize ?? pageSize;
+        if (p > 1 && rows.length === 0 && tot > 0) {
+          const lastPage = Math.max(1, Math.ceil(tot / effPageSize));
+          if (lastPage < p) return load(lastPage, overrides);
+        }
+
         setItems(rows);
         setTotal(tot);
         if (id === ALL_ID && !kw && info === "ALL" && reg === "ALL") {
@@ -407,6 +415,12 @@ export default function PageScannerListPages() {
     setLoading(true);
     setActiveId(id);
   };
+
+  const filteredItems = useMemo(() => {
+    return items.filter(
+      (r) => matchesInfoFilter(r, infoFilter) && matchesRegion(r.address, regionFilter),
+    );
+  }, [items, infoFilter, regionFilter]);
 
   /* Toàn bộ page của danh sách đang xem (mọi trang, đúng bộ lọc) — tải theo lô 1000 */
   const loadAllFiltered = async () => {
@@ -524,8 +538,11 @@ export default function PageScannerListPages() {
       const cat = await createPageList(name, newListColor);
       if (selectedKeys.length) {
         await savePagesToList({ categoryId: cat.id, pageKeys: selectedKeys });
+        setSelectedKeys([]);
       }
-      selectSource(`${LIST_PREFIX}${cat.id}`);
+      const nextId = `${LIST_PREFIX}${cat.id}`;
+      if (nextId === activeId) reload(1);
+      else selectSource(nextId);
       toast.success(cat.created ? `Đã tạo danh mục “${cat.name}”` : `Danh mục “${cat.name}” đã có — đã mở danh mục này.`);
       setCreateOpen(false);
     } catch (err) {
@@ -541,20 +558,22 @@ export default function PageScannerListPages() {
     setMoveKeys([...selectedKeys]);
   };
 
-  const handleMoved = (res) => {
+  const handleMoved = () => {
     setSelectedKeys([]);
+    reloadLists();
     refreshUnlisted();
     if (activeList || activeId === NO_LIST_ID) reload(page);
   };
 
   // Đếm lại "Tất cả page" (bảng đang xem có thể là danh mục / tag / có bộ lọc nên total của bảng không dùng được)
   const refreshAllTotal = useCallback(() => {
-    getScannedPages({ page: 1, page_size: 1 })
-      .then((data) => setAllPagesTotal(Number(data?.total) || 0))
+    countAllPages()
+      .then(setAllPagesTotal)
       .catch(() => {});
   }, []);
 
   const handleRefresh = async () => {
+    reloadLists();
     refreshAllTotal();
     refreshUnlisted();
     await loadKeywords();
@@ -568,13 +587,11 @@ export default function PageScannerListPages() {
       request: () => deleteScannedPages({ page_keys: selectedKeys }),
     });
     if (n == null) return;
-    // Xoá hết các dòng của trang cuối → lùi 1 trang để không hiện trang trống
-    const nextPage = page > 1 && selectedKeys.length >= items.length ? page - 1 : page;
     setSelectedKeys([]);
+    await Promise.all([loadKeywords(), reloadLists()]);
     refreshAllTotal();
-    await loadKeywords();
     refreshUnlisted();
-    reload(nextPage);
+    reload(page);
   };
 
   /* Đang chọn tag (từ khóa / hashtag): xóa tag + toàn bộ page thuộc tag, có modal xác nhận */
@@ -596,11 +613,11 @@ export default function PageScannerListPages() {
     try {
       const res = await deleteSearchKeyword(kw);
       setSelectedKeys([]);
-      if (activeId === `${KW_PREFIX}${kw}`) selectSource(ALL_ID);
-      else reload(1);
+      await Promise.all([loadKeywords(), reloadLists()]);
       refreshAllTotal();
       refreshUnlisted();
-      await loadKeywords();
+      if (activeId === `${KW_PREFIX}${kw}`) selectSource(ALL_ID);
+      else reload(page);
       toast.success(`Đã xóa tag "${kw}" và ${Number(res?.deleted_pages || 0).toLocaleString("vi-VN")} page liên quan.`, {
         key: "m11-delete-keyword",
       });
@@ -620,17 +637,12 @@ export default function PageScannerListPages() {
     try {
       await deletePageList(l.id);
       if (activeId === `${LIST_PREFIX}${l.id}`) selectSource(ALL_ID);
+      else if (activeId === NO_LIST_ID) reload(1);
       toast.success(`Đã xóa danh mục "${l.name}".`);
     } catch (err) {
       toast.error(`Lỗi xóa danh mục: ${err.message}`);
     }
   };
-
-  const filteredItems = useMemo(() => {
-    return items.filter(
-      (r) => matchesInfoFilter(r, infoFilter) && matchesRegion(r.address, regionFilter),
-    );
-  }, [items, infoFilter, regionFilter]);
 
   const hasActiveFilter = Boolean(
     keyword.trim() || infoFilter !== "ALL" || regionFilter !== "ALL",
@@ -700,8 +712,8 @@ export default function PageScannerListPages() {
               badge={
                 allPagesTotal != null
                   ? allPagesTotal.toLocaleString("vi-VN")
-                  : activeId === ALL_ID && !hasActiveFilter && total > 0
-                    ? total.toLocaleString("vi-VN")
+                  : activeId === ALL_ID && !hasActiveFilter
+                    ? Number(total).toLocaleString("vi-VN")
                     : undefined
               }
             />

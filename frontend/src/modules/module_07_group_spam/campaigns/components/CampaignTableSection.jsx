@@ -1,17 +1,22 @@
 "use client";
 
-import React from "react";
+import React, { useMemo, useState } from "react";
 import {
   ChevronLeft,
   ChevronRight,
   Eye,
   FileText,
   Layers,
+  Pause,
+  Play,
+  Pencil,
   RotateCcw,
+  Square,
   Trash2,
   Users,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
   Table,
@@ -41,6 +46,15 @@ function formatDateTime(timeStr) {
 }
 
 const STATUS_STYLES = {
+  DRAFT: { pill: "bg-slate-100 text-slate-600", dot: "bg-slate-400", label: "Bản nháp" },
+  RUNNING: { pill: "bg-blue-50 text-blue-700", dot: "bg-blue-500", label: "Đang chạy" },
+  QUEUED: { pill: "bg-amber-50 text-amber-700", dot: "bg-amber-500", label: "Đang khởi động" },
+  PAUSED: { pill: "bg-orange-50 text-orange-700", dot: "bg-orange-500", label: "Đang tạm dừng" },
+  STOPPING: { pill: "bg-amber-50 text-amber-700", dot: "bg-amber-500", label: "Đang dừng" },
+  SCHEDULED: { pill: "bg-violet-50 text-violet-700", dot: "bg-violet-500", label: "Đã lên lịch" },
+  STOPPED: { pill: "bg-slate-100 text-slate-600", dot: "bg-slate-400", label: "Đã dừng" },
+  CANCELLED: { pill: "bg-slate-100 text-slate-600", dot: "bg-slate-400", label: "Đã hủy" },
+  PARTIAL: { pill: "bg-amber-50 text-amber-700", dot: "bg-amber-500", label: "Hoàn tất một phần" },
   COMPLETED: {
     pill: "bg-emerald-50 text-emerald-600",
     dot: "bg-emerald-500",
@@ -54,8 +68,8 @@ const STATUS_STYLES = {
 };
 
 function StatusPill({ status }) {
-  const normalized = String(status || "").toUpperCase() === "COMPLETED" ? "COMPLETED" : "FAILED";
-  const style = STATUS_STYLES[normalized];
+  const normalized = String(status || "").toUpperCase();
+  const style = STATUS_STYLES[normalized] || STATUS_STYLES.FAILED;
   return (
     <span className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-sm font-medium ${style.pill}`}>
       <span className={`size-1.5 rounded-full ${style.dot}`} />
@@ -73,22 +87,76 @@ export default function CampaignTableSection({
   itemsPerPage,
   onPageChange,
   onView,
-  onRerun,
+  onStart,
+  onTogglePause,
+  onStop,
+  onEdit,
   onDelete,
+  activeJobs = [],
+  busyCampaignIds = new Set(),
+  onBulkStart,
+  onBulkPause,
+  onBulkResume,
+  onBulkStop,
+  bulkCounts,
 }) {
+  const [selectedIds, setSelectedIds] = useState(() => new Set());
+  const visibleIds = paginatedCampaigns.map((campaign) => String(campaign.id));
+  const selectedCampaigns = useMemo(
+    () => selectedIds.size ? campaigns.filter((campaign) => selectedIds.has(String(campaign.id))) : campaigns,
+    [campaigns, selectedIds],
+  );
+  const selectedLiveJobs = activeJobs.filter((job) => selectedCampaigns.some((campaign) => String(campaign.id) === String(job.campaign_id)));
+  const actionCounts = {
+    start: Math.min(bulkCounts?.capacity || 0, selectedCampaigns.filter((campaign) => !activeJobs.some((job) => String(job.campaign_id) === String(campaign.id))).length),
+    pause: selectedLiveJobs.filter((job) => String(job.status).toUpperCase() === "RUNNING").length,
+    resume: selectedLiveJobs.filter((job) => String(job.status).toUpperCase() === "PAUSED").length,
+    stop: selectedLiveJobs.filter((job) => ["QUEUED", "RUNNING", "PAUSED", "SCHEDULED"].includes(String(job.status).toUpperCase())).length,
+  };
+  const togglePageSelection = (checked) => setSelectedIds((current) => {
+    const next = new Set(current);
+    visibleIds.forEach((id) => checked ? next.add(id) : next.delete(id));
+    return next;
+  });
+  const toggleCampaignSelection = (id, checked) => setSelectedIds((current) => {
+    const next = new Set(current);
+    if (checked) next.add(String(id));
+    else next.delete(String(id));
+    return next;
+  });
+  const hasExecutingJob = activeJobs.filter((job) => ["QUEUED", "RUNNING", "PAUSED", "STOPPING"].includes(String(job.status || "").toUpperCase())).length >= 3;
   return (
-    <div className="space-y-3.5">
-      <Table>
+    <Card className="overflow-hidden rounded-xl border-slate-200 bg-white shadow-xs">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 bg-white px-4 py-3 sm:px-5">
+        <p className="text-sm font-medium text-slate-600">Thao tác hàng loạt trên {selectedIds.size ? <><strong className="text-slate-700">{selectedIds.size}</strong> chiến dịch đã chọn</> : <>tất cả <strong className="text-slate-700">{campaigns.length}</strong> chiến dịch</>}</p>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button type="button" size="sm" variant="success" disabled={!actionCounts.start || loading || busyCampaignIds.size > 0} onClick={() => onBulkStart(selectedCampaigns)} className="h-8 gap-1.5 px-3 text-xs">
+            <Play className="size-3.5 fill-current" /> Chạy tất cả ({actionCounts.start})
+          </Button>
+          <Button type="button" size="sm" variant="outline" disabled={!actionCounts.pause || busyCampaignIds.size > 0} onClick={() => onBulkPause(selectedCampaigns)} className="h-8 gap-1.5 border-amber-200 bg-amber-50 px-3 text-xs text-amber-700 hover:bg-amber-100">
+            <Pause className="size-3.5" /> Tạm dừng tất cả ({actionCounts.pause})
+          </Button>
+          <Button type="button" size="sm" variant="outline" disabled={!actionCounts.resume || busyCampaignIds.size > 0} onClick={() => onBulkResume(selectedCampaigns)} className="h-8 gap-1.5 border-blue-200 bg-blue-50 px-3 text-xs text-blue-700 hover:bg-blue-100">
+            <RotateCcw className="size-3.5" /> Tiếp tục tất cả ({actionCounts.resume})
+          </Button>
+          <Button type="button" size="sm" variant="outline" disabled={!actionCounts.stop || busyCampaignIds.size > 0} onClick={() => onBulkStop(selectedCampaigns)} className="h-8 gap-1.5 border-rose-200 bg-rose-50 px-3 text-xs text-rose-700 hover:bg-rose-100">
+            <Square className="size-3.5 fill-current" /> Dừng tất cả ({actionCounts.stop})
+          </Button>
+        </div>
+      </div>
+      <div className="overflow-x-auto">
+      <Table className="min-w-[1180px] text-sm [&_td]:py-3 [&_th]:px-3">
         <TableHeader>
-          <TableRow className="hover:bg-transparent">
-            <TableHead className="w-[88px]">Mã</TableHead>
-            <TableHead className="min-w-[200px]">Tên chiến dịch</TableHead>
-            <TableHead>Loại</TableHead>
-            <TableHead>Số Tài khoản</TableHead>
-            <TableHead>Lần chạy</TableHead>
-            <TableHead>Ngày chạy</TableHead>
-            <TableHead>Trạng thái</TableHead>
-            <TableHead className="text-right">Thao tác</TableHead>
+          <TableRow className="bg-slate-50/80 hover:bg-slate-50/80">
+            <TableHead className="w-10 px-3"><input type="checkbox" aria-label="Chọn chiến dịch trong trang" checked={visibleIds.length > 0 && visibleIds.every((id) => selectedIds.has(id))} onChange={(event) => togglePageSelection(event.target.checked)} className="size-4 rounded border-slate-300 accent-blue-600" /></TableHead>
+            <TableHead className="w-20">Mã</TableHead>
+            <TableHead className="min-w-[220px]">Tên chiến dịch</TableHead>
+            <TableHead className="min-w-[110px]">Loại</TableHead>
+            <TableHead className="min-w-[125px]">Số tài khoản</TableHead>
+            <TableHead className="min-w-[95px]">Lần chạy</TableHead>
+            <TableHead className="min-w-[180px]">Ngày chạy</TableHead>
+            <TableHead className="min-w-[140px]">Trạng thái</TableHead>
+            <TableHead className="min-w-[180px] text-right">Thao tác</TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
@@ -113,7 +181,7 @@ export default function CampaignTableSection({
             ))
           ) : campaigns.length === 0 ? (
             <TableRow>
-              <TableCell colSpan={8} className="py-12 text-center">
+              <TableCell colSpan={9} className="py-12 text-center">
                 <div className="flex flex-col items-center justify-center">
                   <FileText className="size-10 text-slate-300" />
                   <p className="mt-3 text-sm font-semibold text-slate-700">
@@ -129,54 +197,64 @@ export default function CampaignTableSection({
             paginatedCampaigns.map((camp, index) => {
               const codeIndex = (currentPage - 1) * itemsPerPage + index + 1;
               const campaignCode = `CD${String(codeIndex).padStart(3, "0")}`;
+              const liveJob = activeJobs.find((job) => String(job.campaign_id || "") === String(camp.id)) || null;
+              const liveStatus = String(liveJob?.status || "").toUpperCase();
+              const isRunning = liveStatus === "RUNNING";
+              const isPaused = liveStatus === "PAUSED";
+              const isLive = Boolean(liveJob && ["RUNNING", "PAUSED", "QUEUED", "STOPPING", "SCHEDULED"].includes(liveStatus));
+              const busy = busyCampaignIds.has(String(camp.id));
 
               return (
                 <TableRow key={camp.id}>
-                  <TableCell className="font-mono font-bold text-blue-600">
+                  <TableCell className="px-3"><input type="checkbox" aria-label={`Chọn chiến dịch ${camp.name}`} checked={selectedIds.has(String(camp.id))} onChange={(event) => toggleCampaignSelection(camp.id, event.target.checked)} className="size-4 rounded border-slate-300 accent-blue-600" /></TableCell>
+                  <TableCell className="whitespace-nowrap font-medium text-slate-700 tabular-nums">
                     {campaignCode}
                   </TableCell>
                   <TableCell>
-                    <span className="font-heading text-sm font-bold text-slate-900">
+                    <span className="block max-w-[320px] truncate text-sm font-medium text-slate-700" title={camp.name}>
                       {camp.name}
                     </span>
                   </TableCell>
-                  <TableCell className="capitalize">
+                  <TableCell className="whitespace-nowrap text-sm text-slate-700">
                     {camp.action_type === "POST" ? "Đăng bài" : "Bình luận"}
                   </TableCell>
-                  <TableCell className="whitespace-nowrap text-slate-600 ">
-                    <strong className="text-slate-700 ">{camp.total_accounts_run}</strong>
+                  <TableCell className="whitespace-nowrap font-medium text-slate-700 tabular-nums">
+                    {camp.total_accounts_run}
                   </TableCell>
-                  <TableCell className="whitespace-nowrap text-slate-600">
-                    <span className="inline-flex items-center gap-1">
-                      <b>    {camp.total_runs}</b>
-                    </span>
+                  <TableCell className="whitespace-nowrap font-medium text-slate-700 tabular-nums">
+                    {camp.total_runs}
                   </TableCell>
-                  <TableCell className="whitespace-nowrap text-slate-600">
+                  <TableCell className="whitespace-nowrap text-sm text-slate-700 tabular-nums">
                     {formatDateTime(camp.last_run_at)}
                   </TableCell>
                   <TableCell className="whitespace-nowrap">
-                    <StatusPill status={camp.status} />
+                    <StatusPill status={liveJob?.status || camp.status} />
                   </TableCell>
                   <TableCell className="text-right">
-                    <div className="inline-flex items-center justify-end gap-4">
-                      <Eye
-                        className="size-5 cursor-pointer text-slate-500 transition-colors hover:text-slate-900"
-                        title="Xem chi tiết"
-                        aria-label="Xem chi tiết"
-                        onClick={() => onView(camp)}
-                      />
-                      <RotateCcw
-                        className="size-5 cursor-pointer text-blue-600 transition-colors hover:text-blue-700"
-                        title="Chạy lại chiến dịch"
-                        aria-label="Chạy lại chiến dịch"
-                        onClick={() => onRerun(camp)}
-                      />
-                      <Trash2
-                        className="size-5 cursor-pointer text-rose-500 transition-colors hover:text-rose-700"
-                        title="Xóa chiến dịch"
-                        aria-label="Xóa chiến dịch"
-                        onClick={() => onDelete(camp)}
-                      />
+                    <div className="inline-flex items-center justify-end gap-1">
+                      {isRunning || isPaused ? (
+                        <Button type="button" variant="ghost" size="icon" disabled={busy} onClick={() => onTogglePause(camp, liveJob)} className={`size-8 ${isPaused ? "text-emerald-600 hover:text-emerald-700" : "text-amber-600 hover:text-amber-700"}`} aria-label={isPaused ? "Tiếp tục chiến dịch" : "Tạm dừng chiến dịch"} title={isPaused ? "Tiếp tục chiến dịch" : "Tạm dừng chiến dịch"}>
+                          {isPaused ? <Play className="size-4" /> : <Pause className="size-4" />}
+                        </Button>
+                      ) : (
+                        <Button type="button" variant="ghost" size="icon" disabled={busy || isLive || hasExecutingJob} onClick={() => onStart(camp)} className="size-8 text-blue-600 hover:text-blue-700" aria-label="Bắt đầu chiến dịch" title={hasExecutingJob ? "Một chiến dịch khác đang chạy" : "Bắt đầu chiến dịch"}>
+                          {busy ? <RotateCcw className="size-4 animate-spin" /> : <Play className="size-4" />}
+                        </Button>
+                      )}
+                      {isLive && liveStatus !== "STOPPING" && (
+                        <Button type="button" variant="ghost" size="icon" disabled={busy} onClick={() => onStop(camp, liveJob)} className="size-8 text-rose-600 hover:text-rose-700" aria-label="Dừng hẳn chiến dịch" title="Dừng hẳn chiến dịch">
+                          <Square className="size-4" />
+                        </Button>
+                      )}
+                      <Button type="button" variant="ghost" size="icon" onClick={() => onView(camp)} className="size-8 text-slate-500 hover:text-slate-900" aria-label="Xem chi tiết" title="Xem chi tiết">
+                        <Eye className="size-4" />
+                      </Button>
+                      <Button type="button" variant="ghost" size="icon" disabled={busy || isLive || hasExecutingJob} onClick={() => onEdit(camp)} className="size-8 text-slate-600 hover:text-slate-900" aria-label="Chỉnh sửa chiến dịch" title={hasExecutingJob ? "Dừng chiến dịch đang chạy trước khi chỉnh sửa" : "Chỉnh sửa chiến dịch"}>
+                        <Pencil className="size-4" />
+                      </Button>
+                      <Button type="button" variant="ghost" size="icon" disabled={busy || isLive} onClick={() => onDelete(camp)} className="size-8 text-rose-500 hover:text-rose-700" aria-label="Xóa chiến dịch" title={isLive ? "Không thể xóa khi chiến dịch còn hoạt động" : "Xóa chiến dịch"}>
+                        <Trash2 className="size-4" />
+                      </Button>
                     </div>
                   </TableCell>
                 </TableRow>
@@ -185,9 +263,9 @@ export default function CampaignTableSection({
           )}
         </TableBody>
       </Table>
-
+      </div>
       {campaigns.length > 0 && (
-        <div className="flex flex-col items-center justify-between gap-4 pt-3 sm:flex-row">
+        <div className="flex flex-col items-center justify-between gap-4 border-t border-slate-100 px-4 py-3 sm:flex-row sm:px-5">
           <p className="text-xs text-slate-500">
             Hiển thị <strong className="text-slate-800">{(currentPage - 1) * itemsPerPage + 1}</strong> –{" "}
             <strong className="text-slate-800">
@@ -251,6 +329,6 @@ export default function CampaignTableSection({
           </div>
         </div>
       )}
-    </div>
+    </Card>
   );
 }

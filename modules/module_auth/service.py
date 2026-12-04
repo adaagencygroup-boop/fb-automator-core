@@ -360,7 +360,7 @@ def sync_user_feature_licenses(user_id: int, feature_items: list, base_expired_a
                 SET is_enabled = EXCLUDED.is_enabled, days_granted = EXCLUDED.days_granted,
                     expired_at = EXCLUDED.expired_at, updated_at = CURRENT_TIMESTAMP"""
     with db.session() as cursor:
-        cursor.execute("SELECT created_at FROM users WHERE id = %s FOR UPDATE", (user_id,))
+        cursor.execute("SELECT created_at, approved_at FROM users WHERE id = %s FOR UPDATE", (user_id,))
         user = cursor.fetchone()
         if not user:
             raise HTTPException(404, "Không tìm thấy người dùng")
@@ -409,7 +409,8 @@ def sync_user_feature_licenses(user_id: int, feature_items: list, base_expired_a
             if enabled:
                 _module_term_event(cursor, user_id, key, old, expiry, now)
             existing[key] = {"feature_key": key, "is_enabled": enabled, "days_granted": granted, "expired_at": expiry}
-        expired_at = account_license_expiry(user["created_at"], existing.values())
+        anchor_at = user["approved_at"] or user["created_at"]
+        expired_at = account_license_expiry(anchor_at, existing.values())
         cursor.execute(upsert, (user_id, ACCOUNT_FEATURE, True, days_remaining(expired_at, now), expired_at))
         account_before = existing.get(ACCOUNT_FEATURE)
         if account_before and expired_at > _as_dt(account_before["expired_at"]):
@@ -440,6 +441,7 @@ def public_user(user, now=None):
         "expired_at": expired.isoformat() + "Z" if expired else None,
         "days_remaining": days_remaining(expired, now),
         "created_at": str(user.get("created_at") or ""),
+        "approved_at": str(user.get("approved_at") or ""),
         "last_login_at": str(user.get("last_login_at") or user.get("last_login") or ""),
         "last_login_ip": user.get("last_login_ip"),
         "client_version": user.get("client_version") or "v2.3.9",
@@ -506,17 +508,11 @@ def register_user(username, password, contact_info, hwid):
     try:
         with db.session() as cursor:
             cursor.execute(
-                """INSERT INTO users (username, password_hash, contact_info, hwid, role, status, created_at, expired_at)
-                   VALUES (%s, %s, %s, %s, 'user', 'approved', %s, %s) RETURNING id""",
-                (username, password_hash, contact, hwid, created_at, created_at + timedelta(days=ACCOUNT_FREE_DAYS)),
+                """INSERT INTO users (username, password_hash, contact_info, hwid, role, status, created_at)
+                   VALUES (%s, %s, %s, %s, 'user', 'pending', %s) RETURNING id""",
+                (username, password_hash, contact, hwid, created_at),
             )
             user_id = cursor.fetchone()["id"]
-            cursor.execute(
-                """INSERT INTO user_feature_licenses (user_id, feature_key, is_enabled, days_granted, expired_at)
-                   VALUES (%s, %s, TRUE, %s, %s)""",
-                (user_id, ACCOUNT_FEATURE, ACCOUNT_FREE_DAYS, created_at + timedelta(days=ACCOUNT_FREE_DAYS)),
-            )
-            _account_approved_event(cursor, user_id, created_at, free_trial=True)
             cursor.execute(
                 """INSERT INTO system_notifications (user_id, type, target, message, is_read, created_at)
                    VALUES (%s, 'NEW_REGISTRATION', 'admin', %s, FALSE, %s) RETURNING id""",
@@ -527,7 +523,7 @@ def register_user(username, password, contact_info, hwid):
         raise HTTPException(409, "Tên đăng nhập đã tồn tại trên hệ thống") from error
     publish({"type": "NEW_REGISTRATION", "id": notification_id, "user_id": user_id,
              "username": username, "message": message, "created_at": created_at.isoformat()})
-    return {"message": "Đăng ký thành công. Bạn được dùng miễn phí Quản lý tài khoản Facebook trong 30 ngày.", "user_id": user_id, "status": "approved"}
+    return {"message": "Đăng ký thành công. Tài khoản của bạn đang chờ Quản trị viên phê duyệt.", "user_id": user_id, "status": "pending"}
 
 
 def create_registration_ticket(username, user_id, hwid):
@@ -814,20 +810,22 @@ def create_user_admin(username, password, contact_info, days, status, role, requ
         status = "approved"
     else:
         status = status if status in ("pending", "approved", "rejected", "banned") else "approved"
-    expired_at = utcnow() + timedelta(days=days) if days and status == "approved" else None
+    now = utcnow()
+    approved_at = now if status == "approved" else None
+    expired_at = now + timedelta(days=days) if days and status == "approved" else None
     db.execute(
-        """INSERT INTO users (username, password_hash, contact_info, role, status, hwid, expired_at, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-        (username, hash_password(password), contact_info or "", role, status, (hwid or "").strip() or None, expired_at, utcnow()),
+        """INSERT INTO users (username, password_hash, contact_info, role, status, hwid, approved_at, expired_at, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (username, hash_password(password), contact_info or "", role, status, (hwid or "").strip() or None, approved_at, expired_at, now),
     )
     user = _row(username)
     user_id = user["id"]
 
-    if role == "user":
+    if role == "user" and status not in ("pending", "rejected"):
         sync_user_feature_licenses(user_id, features or [])
         if status == "approved":
             with db.session() as cursor:
-                _account_approved_event(cursor, user_id, utcnow())
+                _account_approved_event(cursor, user_id, utcnow(), free_trial=True)
 
     log_activity(admin["username"], admin.get("role"), "create_user", username, user_id, role, status, ip_address, ua)
     return public_user(_row_by_id(user_id))
@@ -887,14 +885,18 @@ def edit_user_admin(user_id: int, payload: dict, request: Request):
         )
     log_detail = f"status={status}"
     if role == "user":
-        feat_list = payload.get("features") if isinstance(payload.get("features"), list) else []
-        sync_user_feature_licenses(user_id, feat_list)
-        if feat_list:
-            feat_summary = format_feature_changes_summary(feat_list, is_extend=False)
-            log_detail += f"; Tính năng: {feat_summary}"
-        if user.get("status") in ("pending", "rejected") and _row_by_id(user_id).get("status") == "approved":
+        became_approved = user.get("status") in ("pending", "rejected") and status == "approved"
+        if became_approved:
+            db.execute("UPDATE users SET approved_at = COALESCE(approved_at, ?) WHERE id = ?", (utcnow(), user_id))
+        if status not in ("pending", "rejected"):
+            feat_list = payload.get("features") if isinstance(payload.get("features"), list) else []
+            sync_user_feature_licenses(user_id, feat_list)
+            if feat_list:
+                feat_summary = format_feature_changes_summary(feat_list, is_extend=False)
+                log_detail += f"; Tính năng: {feat_summary}"
+        if became_approved and _row_by_id(user_id).get("status") == "approved":
             with db.session() as cursor:
-                _account_approved_event(cursor, user_id, utcnow())
+                _account_approved_event(cursor, user_id, utcnow(), free_trial=True)
     if payload.get("password") or username != user["username"] or status in LOCKED_STATUSES or hwid_changed:
         revoke_active_sessions(user_id)
     log_activity(admin["username"], admin.get("role"), "edit_user", username, user_id, role, log_detail, ip_address, ua)
@@ -1210,6 +1212,8 @@ def approve_user(user_id: int, days: int, request: Request, features: Optional[l
     if days < 1:
         raise HTTPException(400, "Số ngày phải lớn hơn 0")
     old = user.get("status")
+    now = utcnow()
+    db.execute("UPDATE users SET approved_at = COALESCE(approved_at, ?) WHERE id = ?", (now, user_id))
 
     # Đồng bộ sang user_feature_licenses nếu có truyền danh sách tính năng
     if features is not None:
@@ -1226,7 +1230,7 @@ def approve_user(user_id: int, days: int, request: Request, features: Optional[l
 
     db.execute("UPDATE users SET status = ?, expired_at = ? WHERE id = ?", ("approved" if expired_at > utcnow() else "expired", expired_at, user_id))
     with db.session() as cursor:
-        _account_approved_event(cursor, user_id, utcnow())
+        _account_approved_event(cursor, user_id, utcnow(), free_trial=True)
     log_activity(admin["username"], admin.get("role"), "approve_user", user["username"], user_id, user.get("role"),
                  log_detail, ip_address, ua)
     return {"message": f"User {user['username']} approved for {days} days", "expired_at": expired_at.isoformat() + "Z"}
