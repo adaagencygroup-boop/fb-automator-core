@@ -7,10 +7,13 @@ import tempfile
 import threading
 import time
 import unittest
+from datetime import datetime, timedelta
 from unittest.mock import MagicMock, patch
 
 from PIL import Image
+from pydantic import ValidationError
 
+from modules.module_07_group_spam.app.schemas.request import CampaignInput
 from modules.module_07_group_spam.app.services.campaign import (
     CampaignJob,
     CampaignManager,
@@ -292,6 +295,275 @@ class PostSafetyTests(unittest.TestCase):
 
         # u1 had phase_delay=0; u2 had phase_delay=10, and since u1 already ran 15s in threads=1, u2 skips phase wait!
         self.assertEqual(waited_phases, [])
+
+    def test_transform_media_hash_applies_exif_orientation_and_preserves_rgba_alpha(self):
+        fd_portrait, portrait_src = tempfile.mkstemp(prefix="m7_orient_", suffix=".jpg")
+        fd_rgba, rgba_src = tempfile.mkstemp(prefix="m7_rgba_", suffix=".webp")
+        os.close(fd_portrait)
+        os.close(fd_rgba)
+        portrait_out = None
+        rgba_out = None
+        try:
+            # 80x40 pixels stored sideways with EXIF Orientation=6 (rotate 90 CW -> 40x80 portrait).
+            landscape_raw = Image.new("RGB", (80, 40), color=(30, 120, 210))
+            exif = landscape_raw.getexif()
+            exif[0x0112] = 6
+            landscape_raw.save(portrait_src, format="JPEG", exif=exif)
+
+            portrait_out, portrait_is_temp = transform_media_hash(portrait_src)
+            self.assertTrue(portrait_is_temp)
+            with Image.open(portrait_out) as oriented:
+                self.assertGreater(oriented.size[1], oriented.size[0])
+                self.assertEqual(len(oriented.getexif()), 0)
+
+            rgba_img = Image.new("RGBA", (50, 50), color=(255, 0, 0, 0))
+            rgba_img.save(rgba_src, format="WEBP")
+            rgba_out, rgba_is_temp = transform_media_hash(rgba_src)
+            self.assertTrue(rgba_is_temp)
+            self.assertTrue(rgba_out.endswith(".png"))
+            with Image.open(rgba_out) as clean_rgba:
+                self.assertEqual(clean_rgba.mode, "RGBA")
+                self.assertEqual(clean_rgba.getpixel((0, 0))[3], 0)
+        finally:
+            for path in (portrait_src, rgba_src, portrait_out, rgba_out):
+                if path and os.path.exists(path):
+                    os.remove(path)
+
+    def test_invisible_chars_do_not_corrupt_urls_or_hashtags_and_composer_matches_stripped_text(self):
+        original = "Xem thêm tại https://example.com/job-online #ViecLamOnline @admin"
+        transformed = add_invisible_anti_duplicate_chars(original)
+        self.assertIn("https://example.com/job-online", transformed)
+        self.assertIn("#ViecLamOnline", transformed)
+        self.assertIn("@admin", transformed)
+        self.assertTrue(any(ch in transformed for ch in ("\u200b", "\u200c")))
+        self.assertEqual(re.sub(r"[\u200b\u200c]", "", transformed), original)
+
+        only_links = "https://example.com #ViecLam @user"
+        self.assertEqual(add_invisible_anti_duplicate_chars(only_links), only_links)
+
+        self.assertTrue(FacebookGroupPoster._matches_composer_text(original, transformed))
+
+    def test_warmup_checkpoint_aborts_account_and_warmup_respects_pause(self):
+        post_attempts = []
+
+        class CheckpointPoster:
+            def __init__(self, account, cancel, log):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                pass
+
+            def warmup_feed(self):
+                raise RuntimeError("Tài khoản bị đăng xuất hoặc checkpoint")
+
+            def join_group(self, group):
+                return {"status": "ALREADY_MEMBER"}
+
+            def post(self, group, content, media):
+                post_attempts.append(group["key"])
+                return {"status": "SUCCESS"}
+
+        manager = CampaignManager(poster_factory=CheckpointPoster, persistence=MagicMock())
+        job = CampaignJob(id="warmup-cp", owner="37", payload={
+            "action_type": "POST",
+            "posts": ["Nội dung"],
+            "media": [],
+            "settings": {"post_warm_interaction": True, "delay_min": 0, "delay_max": 0},
+        })
+        groups = [
+            {"key": "g1", "url": "https://www.facebook.com/groups/g1"},
+            {"key": "g2", "url": "https://www.facebook.com/groups/g2"},
+        ]
+        manager._run_account(job, {"uid": "100027652382833"}, groups)
+
+        self.assertEqual(post_attempts, [])
+        self.assertEqual([r["status"] for r in job.results], ["FAILED", "FAILED"])
+
+        # Pause extension check in _wait_pause_or_cancel
+        cancel = threading.Event()
+        poster = FacebookGroupPoster({"uid": "100027652382833"}, cancel, lambda *a, **kw: None)
+        poster.resume_event = threading.Event()
+        poster.resume_event.clear()
+
+        def resume_soon():
+            time.sleep(0.08)
+            poster.resume_event.set()
+
+        t = threading.Thread(target=resume_soon, daemon=True)
+        t.start()
+        paused = poster._wait_pause_or_cancel(0.02)
+        t.join(timeout=2)
+        self.assertGreaterEqual(paused, 0.05)
+
+    def test_circuit_breaker_counts_multi_comment_steps_and_persists_across_slots(self):
+        opened_sessions = []
+
+        class FailingCommentPoster:
+            def __init__(self, account, cancel, log):
+                opened_sessions.append(account["uid"])
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                pass
+
+            def join_group(self, group):
+                return {"status": "ALREADY_MEMBER"}
+
+            def comment(self, group, content, media, **_kwargs):
+                return {"status": "FAILED", "message": "Bị chặn bình luận"}
+
+        now = datetime.now()
+        times = [(now - timedelta(minutes=offset)).isoformat(timespec="seconds") for offset in (2, 1)]
+        groups = [
+            {"key": "g1", "url": "https://www.facebook.com/groups/g1"},
+            {"key": "g2", "url": "https://www.facebook.com/groups/g2"},
+        ]
+        manager = CampaignManager(poster_factory=FailingCommentPoster, persistence=MagicMock())
+        manager._wait = lambda cancel, delay: False
+        manager._load_accounts = MagicMock(return_value={"acc-1": {"uid": "acc-1"}})
+        job = CampaignJob(
+            id="cb-multi-slot",
+            owner="37",
+            payload={
+                "action_type": "COMMENT",
+                "account_uids": ["acc-1"],
+                "groups": groups,
+                "posts": ["Bình luận test"],
+                "media": [],
+                "settings": {
+                    "schedule_times": times,
+                    "threads": 1,
+                    "delay_min": 0,
+                    "delay_max": 0,
+                    "comments_per_group": 3,
+                    "comment_failure_limit": 2,
+                    "comment_warm_interaction": False,
+                    "comment_transform_content": False,
+                },
+            },
+        )
+        manager._run(job)
+
+        # Only 1 browser session opened in slot 1; slot 2 was skipped without opening Chrome.
+        self.assertEqual(opened_sessions, ["acc-1"])
+        # Total = 2 slots * 2 groups * 3 comments = 12; Total steps = 2 * 2 * (1 + 3) = 16.
+        self.assertEqual((job.total, job.completed, job.failed, job.skipped), (12, 12, 2, 10))
+        self.assertEqual((job.total_steps, job.completed_steps), (16, 16))
+        self.assertEqual(job.public()["progress"], 100)
+
+    def test_phase_delay_excludes_paused_duration(self):
+        waited_phases = []
+
+        class InstantPoster:
+            def __init__(self, account, cancel, log):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                pass
+
+            def join_group(self, group):
+                return {"status": "ALREADY_MEMBER"}
+
+            def post(self, group, content, media):
+                return {"status": "SUCCESS", "message": "ok"}
+
+        manager = CampaignManager(poster_factory=InstantPoster, persistence=MagicMock())
+        manager._load_accounts = lambda uids, owner: {uid: {"uid": uid, "id": idx} for idx, uid in enumerate(uids, 1)}
+
+        def fake_wait(cancel, seconds):
+            waited_phases.append(round(seconds, 1))
+            return False
+
+        manager._wait = fake_wait
+        clock = {"now": 100.0}
+
+        def fake_monotonic():
+            return clock["now"]
+
+        orig_run_account = manager._run_account
+        job = CampaignJob(id="pause-phase", owner="37", payload={
+            "action_type": "POST",
+            "posts": ["Nội dung"],
+            "media": [],
+            "account_uids": ["u1", "u2"],
+            "groups": [
+                {"key": "g1", "url": "https://www.facebook.com/groups/g1"},
+                {"key": "g2", "url": "https://www.facebook.com/groups/g2"},
+            ],
+            "settings": {
+                "threads": 1,
+                "delay_min": 0,
+                "delay_max": 0,
+                "post_phase_min": 20,
+                "post_phase_max": 20,
+                "post_failure_limit": 3,
+                "post_warm_interaction": False,
+                "post_transform_content": False,
+            },
+        })
+        manager.jobs[job.id] = job
+
+        def timed_run_account(curr_job, account, groups):
+            if account["uid"] == "u1":
+                # 5s active work, then paused for 100s, then resumed.
+                clock["now"] += 5.0
+                curr_job.status = "RUNNING"
+                with patch("modules.module_07_group_spam.app.services.campaign.time.monotonic", side_effect=fake_monotonic):
+                    manager.pause(curr_job.id, "37")
+                    clock["now"] += 100.0
+                    manager.resume(curr_job.id, "37")
+            return orig_run_account(curr_job, account, groups)
+
+        manager._run_account = timed_run_account
+        with patch("modules.module_07_group_spam.app.services.campaign.time.monotonic", side_effect=fake_monotonic):
+            manager._run(job)
+
+        # Out of 105s wall elapsed, 100s was paused -> only 5s active -> u2 still waits 15s!
+        self.assertEqual(waited_phases, [15.0])
+
+    def test_request_schema_strictly_parses_post_and_comment_safety_booleans(self):
+        post_item = CampaignInput(
+            action_type="POST",
+            account_uids=["acc-1"],
+            groups=[{"url": "https://facebook.com/groups/g1"}],
+            posts=["Nội dung"],
+            settings={
+                "post_warm_interaction": "false",
+                "post_transform_content": "true",
+            },
+        )
+        self.assertIs(post_item.settings["post_warm_interaction"], False)
+        self.assertIs(post_item.settings["post_transform_content"], True)
+
+        comment_item = CampaignInput(
+            action_type="COMMENT",
+            account_uids=["acc-1"],
+            groups=[{"url": "https://facebook.com/groups/g1"}],
+            posts=["Bình luận"],
+            settings={
+                "comment_warm_interaction": "false",
+                "comment_transform_content": "on",
+            },
+        )
+        self.assertIs(comment_item.settings["comment_warm_interaction"], False)
+        self.assertIs(comment_item.settings["comment_transform_content"], True)
+
+        with self.assertRaises(ValidationError):
+            CampaignInput(
+                action_type="POST",
+                account_uids=["acc-1"],
+                groups=[{"url": "https://facebook.com/groups/g1"}],
+                posts=["Nội dung"],
+                settings={"post_warm_interaction": "invalid_bool"},
+            )
 
 
 if __name__ == "__main__":

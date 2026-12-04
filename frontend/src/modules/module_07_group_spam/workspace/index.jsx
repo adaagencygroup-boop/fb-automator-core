@@ -8,6 +8,7 @@ import { toast } from "@/lib/toast";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Button } from "@/components/ui/button";
 import { useUnsavedChanges } from "@/components/UnsavedChangesContext";
+import ConfirmDialog from "@/components/ui/confirm-dialog";
 import { getAccounts } from "@/modules/module_02_account_manager/service";
 import {
   generateGroupPosts,
@@ -25,7 +26,7 @@ import {
   uploadGroupMedia,
 } from "../service";
 import { INITIAL_POST } from "../shared/constants";
-import { PageHeader, normalizeAccount } from "../shared/components";
+import { PageHeader, normalizeAccount, module7SurfaceClassName } from "../shared/components";
 import useSavedApis from "../shared/useSavedApis";
 import { useInvalidateGroupResults } from "../shared/queries";
 import CampaignInfoSection from "./components/CampaignInfoSection";
@@ -94,6 +95,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST", freshCampa
   // Bước 1: Chiến dịch
   const [campaignId, setCampaignId] = useState(null);
   const [jobId, setJobId] = useState(null);
+  const [createAnotherDialogOpen, setCreateAnotherDialogOpen] = useState(false);
   const [campaignName, setCampaignName] = useState("");
   const [campaignDescription, setCampaignDescription] = useState("");
   const [campaignLocked, setCampaignLocked] = useState(false);
@@ -135,14 +137,23 @@ export default function GroupCampaignWorkspace({ actionType = "POST", freshCampa
   const [savedMedia, setSavedMedia] = useState([]);
   const [minMedia, setMinMedia] = useState("1");
   const [maxMedia, setMaxMedia] = useState("2");
+  const [maxMediaTouched, setMaxMediaTouched] = useState(false);
   const [isMediaLocked, setIsMediaLocked] = useState(false);
   const selectedMediaCount = mediaFiles.length + savedMedia.length;
 
   useEffect(() => {
     if (selectedMediaCount > 0) {
-      setMaxMedia(String(selectedMediaCount));
+      setMaxMedia((current) => {
+        if (!maxMediaTouched) return String(Math.min(2, selectedMediaCount));
+        return String(Math.min(Number(current) || 2, selectedMediaCount));
+      });
     }
-  }, [selectedMediaCount]);
+  }, [maxMediaTouched, selectedMediaCount]);
+
+  const handleMaxMediaChange = (value) => {
+    setMaxMediaTouched(true);
+    setMaxMedia(value);
+  };
 
   // Bước 6: Nội dung bài viết (Hỗ trợ AI)
   const [prompt, setPrompt] = useState("");
@@ -178,6 +189,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST", freshCampa
   const [draftReady, setDraftReady] = useState(false);
   const [formResetVersion, setFormResetVersion] = useState(0);
   const rerunUidsRef = useRef(null);
+  const rerunNoticeCampaignRef = useRef(null);
   const lastUnsavedStateRef = useRef({ dirty: null, scope: null });
 
   useEffect(() => {
@@ -240,7 +252,10 @@ export default function GroupCampaignWorkspace({ actionType = "POST", freshCampa
               if (!isComment && cfg.settings.post_routing_mode !== undefined) setCommentRoutingMode(["balanced_rotation", "shared_dedupe"].includes(cfg.settings.post_routing_mode) ? cfg.settings.post_routing_mode : "balanced_rotation");
               if (cfg.settings.recent_post_minutes !== undefined) setRecentPostMinutes(String(cfg.settings.recent_post_minutes));
               if (cfg.settings.min_media !== undefined) setMinMedia(String(cfg.settings.min_media));
-              if (cfg.settings.max_media !== undefined) setMaxMedia(String(cfg.settings.max_media));
+              if (cfg.settings.max_media !== undefined) {
+                setMaxMedia(String(cfg.settings.max_media));
+                setMaxMediaTouched(true);
+              }
               if (cfg.settings.post_phase_min !== undefined) setPostPhaseMin(String(cfg.settings.post_phase_min));
               if (cfg.settings.post_phase_max !== undefined) setPostPhaseMax(String(cfg.settings.post_phase_max));
               if (cfg.settings.post_failure_limit !== undefined) setPostFailureLimit(String(cfg.settings.post_failure_limit));
@@ -256,10 +271,14 @@ export default function GroupCampaignWorkspace({ actionType = "POST", freshCampa
             setScheduleEnabled(false);
             setScheduleTimes([suggestTodayScheduleTime()]);
 
-            toast.info(
-              `Đã nạp lại cấu hình từ chiến dịch "${data.name}". Vui lòng rà soát lại các bước trước khi bắt đầu.`,
-              "CHẾ ĐỘ CHẠY LẠI"
-            );
+            const rerunNoticeKey = String(data.campaign_id || `${actionType}:${data.name || "unknown"}`);
+            if (rerunNoticeCampaignRef.current !== rerunNoticeKey) {
+              rerunNoticeCampaignRef.current = rerunNoticeKey;
+              toast.info(
+                `Đã nạp lại cấu hình từ chiến dịch "${data.name}". Vui lòng rà soát lại các bước trước khi bắt đầu.`,
+                "CHẾ ĐỘ CHẠY LẠI"
+              );
+            }
             return;
           }
         }
@@ -289,6 +308,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST", freshCampa
           if (Array.isArray(draft.savedMedia)) setSavedMedia(draft.savedMedia);
           if (draft.minMedia !== undefined) setMinMedia(draft.minMedia);
           if (draft.maxMedia !== undefined) setMaxMedia(draft.maxMedia);
+          setMaxMediaTouched(draft.maxMediaTouched ?? (draft.maxMedia !== undefined && String(draft.maxMedia) !== "2"));
           if (draft.isMediaLocked !== undefined) setIsMediaLocked(draft.isMediaLocked);
           if (draft.prompt !== undefined) setPrompt(draft.prompt);
           if (draft.aiCount !== undefined) {
@@ -361,6 +381,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST", freshCampa
       savedMedia,
       minMedia,
       maxMedia,
+      maxMediaTouched,
       isMediaLocked,
       prompt,
       aiCount,
@@ -413,7 +434,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST", freshCampa
     campaignId, campaignName, campaignDescription, campaignLocked, draftScope,
     selectedAccountKeys, isAccountLocked, apiSource.selectedId, threads, browserMode, restMinutes, maxPosts, isSettingsLocked,
     confirmedApi, groupSource, groupFile, customGroups, groupSearch, groupFilter,
-    selectedGroupKeys, isGroupSourceLocked, savedMedia, minMedia, maxMedia, isMediaLocked,
+    selectedGroupKeys, isGroupSourceLocked, savedMedia, minMedia, maxMedia, maxMediaTouched, isMediaLocked,
     prompt, aiCount, posts, activePost, hasGeneratedContent, isContentLocked, delayMin,
     delayMax, delayUnit, scheduleEnabled, scheduleTimes, commentsPerGroup, commentRoutingMode, recentPostMinutes,
     postPhaseMin, postPhaseMax, postFailureLimit, postWarmInteraction, postTransformContent, isPostingSettingsLocked,
@@ -1122,9 +1143,12 @@ export default function GroupCampaignWorkspace({ actionType = "POST", freshCampa
       draftUserEditedRef.current = false;
       draftBaselineRef.current = null;
       setUnsavedChanges(false);
+      invalidateGroupResults();
       toast.success("Đã lưu chiến dịch vào Quản lý chiến dịch.", "ĐÃ LƯU CHIẾN DỊCH");
+      return true;
     } catch (error) {
       toast.error(error?.message || "Không thể lưu chiến dịch", "LỖI LƯU CHIẾN DỊCH");
+      return false;
     } finally {
       setSavingDraft(false);
     }
@@ -1165,11 +1189,30 @@ export default function GroupCampaignWorkspace({ actionType = "POST", freshCampa
     }
   };
 
-  const handleCreateAnother = async () => {
+  const openNewCampaign = async () => {
     const path = isComment ? "/groups/comment/new" : "/groups/post/new";
     await clearGroupPostDraft(`${isComment ? "comment" : "post"}-new`);
     window.localStorage.removeItem("fb-group-campaign-active");
     router.push(path);
+  };
+
+  const handleCreateAnother = async () => {
+    if (draftUserEditedRef.current || lastUnsavedStateRef.current.dirty) {
+      setCreateAnotherDialogOpen(true);
+      return;
+    }
+    await openNewCampaign();
+  };
+
+  const handleConfirmCreateAnother = async () => {
+    if (!campaignName.trim()) {
+      toast.error("Vui lòng nhập tên chiến dịch trước khi lưu bản nháp.", "CHƯA CÓ TÊN CHIẾN DỊCH");
+      return;
+    }
+    const saved = await handleSaveDraft();
+    if (!saved) return;
+    setCreateAnotherDialogOpen(false);
+    await openNewCampaign();
   };
 
   const canStart = runState === "idle";
@@ -1179,12 +1222,13 @@ export default function GroupCampaignWorkspace({ actionType = "POST", freshCampa
     draftUserEditedRef.current = true;
   };
   const markDraftButtonEdit = (event) => {
-    if (event.target.closest("button, [role='button']")) markDraftUserEdit();
+    const button = event.target.closest("button, [role='button']");
+    if (button && !button.hasAttribute("data-skip-draft-dirty")) markDraftUserEdit();
   };
 
   if (!draftReady) {
     return (
-      <div className="space-y-3">
+      <div className={`${module7SurfaceClassName} space-y-3`}>
         <PageHeader
           heading={isComment ? "Bình luận vào nhóm Facebook" : "Đăng bài vào nhóm Facebook"}
           desc={
@@ -1215,7 +1259,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST", freshCampa
 
   return (
     <div
-      className="space-y-3"
+      className={`${module7SurfaceClassName} space-y-3`}
       onClickCapture={markDraftButtonEdit}
       onChangeCapture={markDraftUserEdit}
       onInputCapture={markDraftUserEdit}
@@ -1230,7 +1274,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST", freshCampa
             Chiến dịch đã lưu
           </Button>
         ) : runState === "idle" ? (
-          <Button type="button" variant="primary" onClick={handleCreateAnother} className="h-8 rounded-md px-4 text-xs">
+          <Button type="button" variant="primary" onClick={handleCreateAnother} data-skip-draft-dirty className="h-8 rounded-md px-4 text-xs">
             <Plus className="mr-2 size-4" /> Tạo chiến dịch mới
           </Button>
         ) : null}
@@ -1317,7 +1361,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST", freshCampa
             minMedia={minMedia}
             setMinMedia={setMinMedia}
             maxMedia={maxMedia}
-            setMaxMedia={setMaxMedia}
+            setMaxMedia={handleMaxMediaChange}
             isLocked={false}
             campaignId={campaignId}
             onCampaignIdGenerated={setCampaignId}
@@ -1464,6 +1508,18 @@ export default function GroupCampaignWorkspace({ actionType = "POST", freshCampa
         isSaving={savingDraft}
         isPaused={runState === "paused"}
         onCreateAnother={handleCreateAnother}
+      />
+      <ConfirmDialog
+        isOpen={createAnotherDialogOpen}
+        onClose={() => setCreateAnotherDialogOpen(false)}
+        onConfirm={handleConfirmCreateAnother}
+        title="Lưu chiến dịch hiện tại thành bản nháp?"
+        description={`Chiến dịch${campaignName.trim() ? ` “${campaignName.trim()}”` : " này"} sẽ được lưu trong Quản lý chiến dịch với trạng thái Bản nháp. Sau đó ứng dụng sẽ mở biểu mẫu tạo chiến dịch mới để bạn tiếp tục.`}
+        confirmText="Lưu bản nháp & tạo mới"
+        cancelText="Ở lại chỉnh sửa"
+        variant="primary"
+        loading={savingDraft}
+        confirmDisabled={!campaignName.trim()}
       />
     </div>
   );

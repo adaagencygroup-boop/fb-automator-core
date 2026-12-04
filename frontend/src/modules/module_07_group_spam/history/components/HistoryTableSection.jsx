@@ -56,7 +56,7 @@ export default function HistoryTableSection({
   return (
     <Card className="overflow-hidden border-slate-200 bg-white shadow-xs">
       <div className="overflow-x-auto">
-        <Table className="text-sm">
+        <Table className="min-w-[1320px] text-sm">
           <TableHeader>
             <TableRow className="hover:bg-transparent">
               <TableHead className="w-20 text-center">Số thứ tự</TableHead>
