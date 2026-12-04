@@ -28,6 +28,7 @@ import { invalidate } from "@/services/api-cache.mjs";
 import PageList from "./components/PageList";
 import PageSwitcher from "./components/PageSwitcher";
 import AccountTokenModal from "./components/AccountTokenModal";
+import useChatPushNotifications from "./hooks/useChatPushNotifications";
 import ConversationList from "./components/ConversationList";
 import ChatWindow from "./components/ChatWindow";
 import NotificationDetail from "./components/NotificationDetail";
@@ -117,12 +118,52 @@ export default function OmnichannelChatModule() {
   const [messagesByConversation, setMessagesByConversation] = useState({});
   const loadingMessages = useRef(new Set());
   const activeConvRef = useRef(null); // hội thoại đang mở, cho WS đọc mà không phải reconnect
+  const tabRef = useRef("conversations"); // tab hiện hành (conversations / notifications)
+  const seenPushKeysRef = useRef(new Set()); // chống bắn trùng thông báo đẩy giữa Local WS & VPS WS
   const wsOpenRef = useRef(false); // WS đang mở hay không, để tắt polling khi realtime khoẻ
   const notifQueryRef = useRef(null); // bộ lọc thông báo hiện hành, cho WS đọc
+  const pagesRef = useRef([]); // danh sách Page mới nhất cho WS đọc tên Page khi bắn push notification
+  const notifyIncomingRef = useRef(null);
+
+  useEffect(() => {
+    pagesRef.current = pages;
+  }, [pages]);
+
+  const primaryFbUid = selectedAccount !== "ALL"
+    ? selectedAccount
+    : (pages[0]?.facebookUserId || null);
+
+  const chatPush = useChatPushNotifications({
+    facebookUserId: primaryFbUid,
+    onNotificationClick: (payload = {}) => {
+      if (payload.pageId) {
+        setSelectedPageId((cur) => (cur && cur !== String(payload.pageId) ? null : cur));
+      }
+      if (payload.conversationId) {
+        setTab("conversations");
+        setOpenedNotificationId(null);
+        setActiveConversationId(payload.conversationId);
+        setCompactShowList(true);
+      } else if (payload.notificationId) {
+        setTab("notifications");
+        if (payload.notificationType) setNotificationType(payload.notificationType);
+        setOpenedNotificationId(payload.notificationId);
+        setCompactShowList(true);
+      }
+    },
+  });
+
+  useEffect(() => {
+    notifyIncomingRef.current = chatPush.notifyIncoming;
+  }, [chatPush.notifyIncoming]);
 
   useEffect(() => {
     activeConvRef.current = activeConversationId;
   }, [activeConversationId]);
+
+  useEffect(() => {
+    tabRef.current = tab;
+  }, [tab]);
 
   const applyData = ({ p, c, n, status }) => {
     setPages(p.pages || []);
@@ -318,6 +359,31 @@ export default function OmnichannelChatModule() {
             if (!isMock) markConversationRead(convId).catch(() => {});
           }
 
+          // Bắn thông báo đẩy desktop khi có tin nhắn đến mới (khi đang ẩn tab, đang ở tab Thông báo, hoặc mở hội thoại khác)
+          if (
+            msgData.direction === "inbound" &&
+            (document.hidden || tabRef.current !== "conversations" || activeConvRef.current !== convId)
+          ) {
+            const pushKey = `msg_${msgData.facebook_message_id || msgData.id || `${convId}_${msgData.created_at}`}`;
+            if (!seenPushKeysRef.current.has(pushKey)) {
+              seenPushKeysRef.current.add(pushKey);
+              if (seenPushKeysRef.current.size > 150) {
+                seenPushKeysRef.current.delete(seenPushKeysRef.current.values().next().value);
+              }
+              const matchedPage = pagesRef.current.find((p) => p.id === String(msgData.page_id));
+              const pageTitle = payload.page_name || matchedPage?.name || "Fanpage";
+              const senderLabel = msgData.sender_name || "Khách hàng";
+              const previewText = messagePreview(msgData.text) || attachmentLabel() || "Tin nhắn mới";
+              notifyIncomingRef.current?.({
+                title: `${senderLabel} · ${pageTitle}`,
+                body: previewText,
+                tag: pushKey,
+                icon: matchedPage?.avatar || "/icon.svg",
+                data: { conversationId: convId, pageId: String(msgData.page_id) },
+              });
+            }
+          }
+
           // Cập nhật thẻ hội thoại ở sidebar
           setConversations((list) => {
             const target = list.find((c) => c.id === convId);
@@ -438,6 +504,32 @@ export default function OmnichannelChatModule() {
 
           // Phát CustomEvent fb_new_notification để NotificationDetail tự động tải lại nếu đang mở bài viết này
           window.dispatchEvent(new CustomEvent("fb_new_notification", { detail: payload.data }));
+
+          // Bắn thông báo đẩy desktop khi có bình luận / tương tác bài viết mới từ khách (bỏ qua cập nhật tự trả lời / tự thả cảm xúc)
+          if (incomingNotif.unread && !payload.data.is_replied && !payload.data.my_reaction) {
+            const pushKey = `notif_${payload.data.facebook_notification_id || incomingNotif.id}`;
+            if (!seenPushKeysRef.current.has(pushKey)) {
+              seenPushKeysRef.current.add(pushKey);
+              if (seenPushKeysRef.current.size > 150) {
+                seenPushKeysRef.current.delete(seenPushKeysRef.current.values().next().value);
+              }
+              const matchedPage = pagesRef.current.find((p) => p.id === String(incomingNotif.pageId));
+              const pageTitle = payload.data.page_name || payload.page_name || matchedPage?.name || "Fanpage";
+              const bodyText =
+                (incomingNotif.text || payload.data.title || "").trim() || "Có tương tác mới trên bài viết";
+              notifyIncomingRef.current?.({
+                title: pageTitle,
+                body: bodyText,
+                tag: `fb-notif-${incomingNotif.id}`,
+                icon: matchedPage?.avatar || "/icon.svg",
+                data: {
+                  notificationId: incomingNotif.id,
+                  notificationType: incomingNotif.type,
+                  pageId: incomingNotif.pageId,
+                },
+              });
+            }
+          }
 
           const q = notifQueryRef.current || {};
           const matchPage = !q.pageId || incomingNotif.pageId === q.pageId;
@@ -1053,6 +1145,9 @@ export default function OmnichannelChatModule() {
         setActiveConversationId(null);
         setOpenedNotificationId(null);
       }}
+      pushEnabled={chatPush.enabled}
+      pushBusy={chatPush.busy}
+      onTogglePush={chatPush.togglePush}
       loading={loading}
       chatStatus={chatStatus}
     />

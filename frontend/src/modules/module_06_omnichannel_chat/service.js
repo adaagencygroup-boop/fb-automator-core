@@ -73,7 +73,8 @@ export function fileNameFromUrl(url) {
 
 // facebook_chat.py ghi tiền tố bằng chính attachment_type FE gửi lên
 // (f"[{attachment_type}] {url}"), nên phải khớp mọi loại chứ không chỉ image/audio/file.
-const ATTACHMENT_LINE = /^\[(image|audio|video|file)\]\s+(\S.*)$/;
+const ATTACHMENT_LINE = /^\[(image|sticker|audio|video|file)\]\s+(\S.*)$/;
+const FB_STICKER_URL_RE = /t39\.1997-6|\/stickers?\//i;
 
 export function parseAttachmentText(raw) {
   const value = String(raw || "");
@@ -91,10 +92,13 @@ export function parseAttachmentText(raw) {
     }
     const matched = trimmed.match(ATTACHMENT_LINE);
     if (!matched) break;
-    const [, type, rawUrl] = matched;
+    const [, rawType, rawUrl] = matched;
     const url = rawUrl.trim();
+    const isSticker = rawType === "sticker" || (rawType === "image" && FB_STICKER_URL_RE.test(url));
+    const type = rawType === "sticker" ? "image" : rawType;
     attachments.unshift({
       type,
+      isSticker,
       url,
       name: type === "audio" ? "Voice clip" : fileNameFromUrl(url),
     });
@@ -112,6 +116,7 @@ export function parseAttachmentText(raw) {
 
 const ATTACHMENT_LABELS = {
   image: "[Hình ảnh]",
+  sticker: "[Nhãn dán]",
   audio: "[Tin nhắn thoại]",
   video: "[Video]",
   file: "[Tệp đính kèm]",
@@ -129,6 +134,7 @@ export function messagePreview(raw) {
   const { text, attachment } = parseAttachmentText(raw);
   if (text) return text;
   if (!attachment) return "";
+  if (attachment.isSticker) return ATTACHMENT_LABELS.sticker;
   if (attachment.type === "file" && attachment.name) return `[Tệp] ${attachment.name}`;
   return attachmentLabel(attachment.type);
 }
@@ -529,6 +535,21 @@ export async function syncByToken(accessToken) {
  */
 export async function syncChatPagesByAccount(accountUid) {
   return api.post("/api/facebook/sync-by-account", { account_uid: String(accountUid) });
+}
+
+/**
+ * Thông báo đẩy (Web Push) cho Module 6
+ */
+export async function getPushVapidKey() {
+  return api.get("/api/facebook/push/vapid-key");
+}
+
+export async function subscribePush(payload) {
+  return api.post("/api/facebook/push/subscribe", payload);
+}
+
+export async function unsubscribePush(endpoint) {
+  return api.post("/api/facebook/push/unsubscribe", { endpoint });
 }
 
 /**

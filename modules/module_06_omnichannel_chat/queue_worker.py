@@ -160,13 +160,13 @@ async def process_webhook_event(event: Dict[str, Any]):
 
                 sticker_id = message_obj.get("sticker_id")
                 sticker_url = message_obj.get("sticker") or message_obj.get("sticker_url")
-                if not text and (sticker_id or sticker_url):
-                    s_url = sticker_url if sticker_url else "https://upload.wikimedia.org/wikipedia/commons/thumb/b/b8/2021_Facebook_icon.svg/192px-2021_Facebook_icon.svg.png"
-                    text = f"[image] {s_url}"
-
-                # Support incoming attachments (images/video/audio/files) from customer
-                # Giữ thẳng URL CDN của Facebook (không tải về ổ đĩa VPS để tránh đầy bộ nhớ)
                 attachments = message_obj.get("attachments", [])
+                if not text and not attachments and (sticker_id or sticker_url):
+                    s_url = sticker_url if sticker_url else "https://upload.wikimedia.org/wikipedia/commons/thumb/b/b8/2021_Facebook_icon.svg/192px-2021_Facebook_icon.svg.png"
+                    text = f"[sticker] {s_url}"
+
+                # Support incoming attachments (images/video/audio/files/stickers) from customer
+                # Giữ thẳng URL CDN của Facebook (không tải về ổ đĩa VPS để tránh đầy bộ nhớ)
                 if attachments:
                     att_lines = []
                     for att in attachments:
@@ -175,7 +175,9 @@ async def process_webhook_event(event: Dict[str, Any]):
                         att_url = payload.get("url") or payload.get("src") or att.get("url") or ""
                         att_url_lower = att_url.lower()
 
-                        if "audio" in att_type or "audioclip" in att_url_lower or any(att_url_lower.split("?")[0].endswith(ext) for ext in [".m4a", ".aac", ".mp3", ".wav", ".ogg"]):
+                        if payload.get("sticker_id") or sticker_id or "t39.1997-6" in att_url_lower:
+                            att_type = "sticker"
+                        elif "audio" in att_type or "audioclip" in att_url_lower or any(att_url_lower.split("?")[0].endswith(ext) for ext in [".m4a", ".aac", ".mp3", ".wav", ".ogg"]):
                             att_type = "audio"
                         elif "video" in att_type or any(att_url_lower.split("?")[0].endswith(ext) for ext in [".mp4", ".mov", ".webm"]):
                             att_type = "video"
@@ -183,7 +185,7 @@ async def process_webhook_event(event: Dict[str, Any]):
                         if not att_url:
                             att_url = "https://upload.wikimedia.org/wikipedia/commons/thumb/b/b8/2021_Facebook_icon.svg/192px-2021_Facebook_icon.svg.png"
 
-                        tag = att_type if att_type in ("image", "audio", "video", "file") else "image"
+                        tag = att_type if att_type in ("image", "sticker", "audio", "video", "file") else "image"
                         att_lines.append(f"[{tag}] {att_url}")
 
                     if att_lines:

@@ -7,6 +7,8 @@ from config.constants import UPLOADS_DIR
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, Request, Query
 from sqlalchemy.orm import Session
 from sqlalchemy import text, func, or_
+import re
+import time
 from typing import List, Optional, Union
 from modules.module_06_omnichannel_chat.database import get_db
 from modules.module_06_omnichannel_chat.schemas import (
@@ -210,10 +212,16 @@ def get_conversations(
                     except Exception:
                         db.rollback()
 
+            raw_avatar = (c.customer_avatar or "").strip()
+            if raw_avatar:
+                ext_match = re.search(r"[?&]ext=(\d+)", raw_avatar)
+                if ext_match and int(ext_match.group(1)) < int(time.time()):
+                    raw_avatar = ""
+
             results.append({
                 "page_id": c.page_id,
                 "page_name": p_name,
-                "avatar_url": c.customer_avatar or f"https://graph.facebook.com/v19.0/{c.page_id}/picture?type=large",
+                "avatar_url": raw_avatar or f"https://graph.facebook.com/v19.0/{c.page_id}/picture?type=large",
                 "sender_id": c.customer_psid,
                 "customer_name": c.customer_name or f"Khách hàng {c.customer_psid[:8]}",
                 "last_message": latest_msg,
