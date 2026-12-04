@@ -39,7 +39,6 @@ export default function Header({
   const { item, parent } = findNavItem(activeTab);
   const title = item.title || item.label;
   const headerIcon = item.headerIcon || parent?.headerIcon;
-  const initials = user?.initials || getInitial(user?.name);
   return (
     <header className={`${activeTab === "dashboard" ? "h-[60px]" : "h-[69.8px]"} bg-white border-b border-border pl-8 pr-8 pt-3.5 pb-[15px] flex items-center justify-between gap-6 shrink-0 font-sans`}>
       <div className="flex items-center min-w-0">
@@ -82,7 +81,7 @@ export default function Header({
             className="ml-4 pl-1 flex items-center rounded-full transition-opacity hover:opacity-80 outline-none focus-visible:ring-2 focus-visible:ring-sky-500 focus-visible:ring-offset-2"
           >
             <span className="size-8 rounded-full bg-primary text-white text-xs leading-4 font-bold flex items-center justify-center drop-shadow-[0px_1px_1px_rgba(0,0,0,0.05)]">
-              {initials}
+              <UserRound size={16} aria-hidden="true" />
             </span>
             <span className="pl-2 text-xs leading-4 font-semibold text-slate-700 whitespace-nowrap">
               {user?.name}
@@ -107,8 +106,4 @@ export default function Header({
       </div>
     </header>
   );
-}
-function getInitial(name = "") {
-  const parts = name.trim().split(/\s+/).filter(Boolean);
-  return (parts[parts.length - 1]?.[0] || "?").toUpperCase();
 }
