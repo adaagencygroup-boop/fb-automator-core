@@ -1188,7 +1188,7 @@ def delete_managed_page(page_id: int, db: Session = Depends(get_db)):
 
 class GeminiTestBody(BaseModel):
     api_key: str
-    model_name: str = "gemini-3.8-flash"
+    model_name: str = "gemini-3-flash-preview"
 
 
 def _provider_message(response) -> str:
@@ -1202,6 +1202,9 @@ def _provider_message(response) -> str:
     return str(detail or f"HTTP {response.status_code}")
 
 
+_KEY_BROKEN_TOKENS = ("api key not valid", "api_key_invalid", "invalid api key", "permission_denied")
+
+
 @router.post("/gemini/test-key")
 def test_gemini_key(body: GeminiTestBody, db: Session = Depends(get_db)):
     """Gọi Gemini thật để kiểm tra key + model; chỉ lưu khi dùng được."""
@@ -1210,35 +1213,42 @@ def test_gemini_key(body: GeminiTestBody, db: Session = Depends(get_db)):
     from modules.module_04_page_creator.database import SettingRepo
     from modules.module_05_page_manager.vi_messages import suggested_replacement, vi_gemini_message
 
+    from modules.module_04_page_creator.integrations.gemini_client import gemini_candidate_models
+
     api_key = (body.api_key or "").strip()
-    model = (body.model_name or "gemini-3.8-flash").strip()
     if len(api_key) < 20:
         raise HTTPException(status_code=400, detail="Gemini API key quá ngắn hoặc đang để trống.")
-    try:
-        response = httpx.post(
-            f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
-            headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
-            json={"contents": [{"parts": [{"text": "Reply with OK"}]}]},
-            timeout=30,
-        )
-    except httpx.HTTPError as exc:
-        raise HTTPException(status_code=400, detail="Không kết nối được Gemini.") from exc
-    if response.status_code != 200:
-        message = _provider_message(response)
-        replacement = suggested_replacement(message)
-        if replacement:
-            raise HTTPException(
-                status_code=400,
-                detail=f"Model {model} không còn cho key này. Hãy chọn {replacement}.",
+    candidates = gemini_candidate_models(body.model_name)
+    selected = candidates[0]
+    last_error = ""
+    for model in candidates:
+        try:
+            response = httpx.post(
+                f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+                headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
+                json={"contents": [{"parts": [{"text": "Reply with OK"}]}]},
+                timeout=30,
             )
-        raise HTTPException(status_code=400, detail=vi_gemini_message(message))
-    SettingRepo.set(db, "gemini_api_key", api_key)
-    SettingRepo.set(db, "gemini_model", model)
-    return {
-        "gemini": "ok",
-        "model": model,
-        "message": f"Gemini key dùng được với {model}. Đã lưu cho lần tạo page tiếp theo.",
-    }
+        except httpx.HTTPError as exc:
+            last_error = str(exc) or "Không kết nối được Gemini."
+            continue
+        if response.status_code == 200:
+            SettingRepo.set(db, "gemini_api_key", api_key)
+            SettingRepo.set(db, "gemini_model", model)
+            if model == selected:
+                message = f"Gemini key dùng được với {model}. Đã lưu cho lần tạo page tiếp theo."
+            else:
+                message = (f"Gemini key dùng được. {selected} đang bận nên đã chuyển sang {model}. "
+                           "Đã lưu cho lần tạo page tiếp theo.")
+            return {"gemini": "ok", "model": model, "requested_model": selected, "message": message}
+        last_error = _provider_message(response)
+        if any(token in last_error.lower() for token in _KEY_BROKEN_TOKENS):
+            raise HTTPException(status_code=400, detail=vi_gemini_message(last_error))
+    detail = vi_gemini_message(last_error) if last_error else "Không kết nối được Gemini."
+    hint = suggested_replacement(last_error)
+    if hint and hint not in detail:
+        detail = f"{detail} Gợi ý thử {hint}."
+    raise HTTPException(status_code=400, detail=f"Đã thử {len(candidates)} model, không cái nào dùng được. {detail}")
 
 
 @router.get("/settings")
