@@ -17,6 +17,7 @@ from ..services.campaign import _friendly_automation_error
 from ..services.local_media import delete_campaign_media
 
 router = APIRouter(tags=["Module 07: Campaigns & History"])
+MODULE_07_TIMEZONE = timezone(timedelta(hours=7))
 
 
 async def scoped_group_owner(request: Request):
@@ -120,7 +121,7 @@ def _is_post_permalink(url: str | None) -> bool:
     )
 
 
-def _append_utc_date_range(
+def _append_local_date_range(
     where_clauses: list[str],
     params: list[Any],
     column: str,
@@ -128,10 +129,10 @@ def _append_utc_date_range(
     end_date: str | None,
 ) -> None:
     if start_date and start_date.strip():
-        where_clauses.append(f"{column} >= (CAST(? AS DATE)::timestamp AT TIME ZONE 'UTC')")
+        where_clauses.append(f"{column} >= (CAST(? AS DATE)::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh')")
         params.append(start_date.strip())
     if end_date and end_date.strip():
-        where_clauses.append(f"{column} < ((CAST(? AS DATE) + INTERVAL '1 day') AT TIME ZONE 'UTC')")
+        where_clauses.append(f"{column} < ((CAST(? AS DATE) + INTERVAL '1 day') AT TIME ZONE 'Asia/Ho_Chi_Minh')")
         params.append(end_date.strip())
 
 
@@ -168,18 +169,18 @@ def list_campaigns(
         where_clauses.append("c.action_type = ?")
         params.append(action_type.upper())
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(MODULE_07_TIMEZONE)
     if time_filter == "today":
         today_str = now.strftime("%Y-%m-%d")
-        _append_utc_date_range(where_clauses, params, "c.created_at", today_str, today_str)
+        _append_local_date_range(where_clauses, params, "c.created_at", today_str, today_str)
     elif time_filter == "7days":
         seven_days_ago = (now - timedelta(days=7)).strftime("%Y-%m-%d")
-        _append_utc_date_range(where_clauses, params, "c.created_at", seven_days_ago, None)
+        _append_local_date_range(where_clauses, params, "c.created_at", seven_days_ago, None)
     elif time_filter == "30days":
         thirty_days_ago = (now - timedelta(days=30)).strftime("%Y-%m-%d")
-        _append_utc_date_range(where_clauses, params, "c.created_at", thirty_days_ago, None)
+        _append_local_date_range(where_clauses, params, "c.created_at", thirty_days_ago, None)
     elif time_filter == "custom":
-        _append_utc_date_range(where_clauses, params, "c.created_at", from_date, to_date)
+        _append_local_date_range(where_clauses, params, "c.created_at", from_date, to_date)
 
     normalized_status = str(status or "ALL").upper()
     if normalized_status != "ALL":
@@ -474,7 +475,7 @@ def get_group_history_records(
         else:
             where_clauses.append("l.status IN ('FAILED', 'CANCELLED')")
 
-    _append_utc_date_range(where_clauses, params, "l.finished_at", from_date, to_date)
+    _append_local_date_range(where_clauses, params, "l.finished_at", from_date, to_date)
 
     where_sql = " AND ".join(where_clauses)
     has_q_filter = bool(q and q.strip())

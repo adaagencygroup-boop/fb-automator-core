@@ -137,14 +137,23 @@ export default function GroupCampaignWorkspace({ actionType = "POST", freshCampa
   const [savedMedia, setSavedMedia] = useState([]);
   const [minMedia, setMinMedia] = useState("1");
   const [maxMedia, setMaxMedia] = useState("2");
+  const [maxMediaTouched, setMaxMediaTouched] = useState(false);
   const [isMediaLocked, setIsMediaLocked] = useState(false);
   const selectedMediaCount = mediaFiles.length + savedMedia.length;
 
   useEffect(() => {
     if (selectedMediaCount > 0) {
-      setMaxMedia(String(selectedMediaCount));
+      setMaxMedia((current) => {
+        if (!maxMediaTouched) return String(Math.min(2, selectedMediaCount));
+        return String(Math.min(Number(current) || 2, selectedMediaCount));
+      });
     }
-  }, [selectedMediaCount]);
+  }, [maxMediaTouched, selectedMediaCount]);
+
+  const handleMaxMediaChange = (value) => {
+    setMaxMediaTouched(true);
+    setMaxMedia(value);
+  };
 
   // Bước 6: Nội dung bài viết (Hỗ trợ AI)
   const [prompt, setPrompt] = useState("");
@@ -243,7 +252,10 @@ export default function GroupCampaignWorkspace({ actionType = "POST", freshCampa
               if (!isComment && cfg.settings.post_routing_mode !== undefined) setCommentRoutingMode(["balanced_rotation", "shared_dedupe"].includes(cfg.settings.post_routing_mode) ? cfg.settings.post_routing_mode : "balanced_rotation");
               if (cfg.settings.recent_post_minutes !== undefined) setRecentPostMinutes(String(cfg.settings.recent_post_minutes));
               if (cfg.settings.min_media !== undefined) setMinMedia(String(cfg.settings.min_media));
-              if (cfg.settings.max_media !== undefined) setMaxMedia(String(cfg.settings.max_media));
+              if (cfg.settings.max_media !== undefined) {
+                setMaxMedia(String(cfg.settings.max_media));
+                setMaxMediaTouched(true);
+              }
               if (cfg.settings.post_phase_min !== undefined) setPostPhaseMin(String(cfg.settings.post_phase_min));
               if (cfg.settings.post_phase_max !== undefined) setPostPhaseMax(String(cfg.settings.post_phase_max));
               if (cfg.settings.post_failure_limit !== undefined) setPostFailureLimit(String(cfg.settings.post_failure_limit));
@@ -296,6 +308,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST", freshCampa
           if (Array.isArray(draft.savedMedia)) setSavedMedia(draft.savedMedia);
           if (draft.minMedia !== undefined) setMinMedia(draft.minMedia);
           if (draft.maxMedia !== undefined) setMaxMedia(draft.maxMedia);
+          setMaxMediaTouched(draft.maxMediaTouched ?? (draft.maxMedia !== undefined && String(draft.maxMedia) !== "2"));
           if (draft.isMediaLocked !== undefined) setIsMediaLocked(draft.isMediaLocked);
           if (draft.prompt !== undefined) setPrompt(draft.prompt);
           if (draft.aiCount !== undefined) {
@@ -368,6 +381,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST", freshCampa
       savedMedia,
       minMedia,
       maxMedia,
+      maxMediaTouched,
       isMediaLocked,
       prompt,
       aiCount,
@@ -420,7 +434,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST", freshCampa
     campaignId, campaignName, campaignDescription, campaignLocked, draftScope,
     selectedAccountKeys, isAccountLocked, apiSource.selectedId, threads, browserMode, restMinutes, maxPosts, isSettingsLocked,
     confirmedApi, groupSource, groupFile, customGroups, groupSearch, groupFilter,
-    selectedGroupKeys, isGroupSourceLocked, savedMedia, minMedia, maxMedia, isMediaLocked,
+    selectedGroupKeys, isGroupSourceLocked, savedMedia, minMedia, maxMedia, maxMediaTouched, isMediaLocked,
     prompt, aiCount, posts, activePost, hasGeneratedContent, isContentLocked, delayMin,
     delayMax, delayUnit, scheduleEnabled, scheduleTimes, commentsPerGroup, commentRoutingMode, recentPostMinutes,
     postPhaseMin, postPhaseMax, postFailureLimit, postWarmInteraction, postTransformContent, isPostingSettingsLocked,
@@ -1183,7 +1197,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST", freshCampa
   };
 
   const handleCreateAnother = async () => {
-    if (lastUnsavedStateRef.current.dirty) {
+    if (draftUserEditedRef.current || lastUnsavedStateRef.current.dirty) {
       setCreateAnotherDialogOpen(true);
       return;
     }
@@ -1347,7 +1361,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST", freshCampa
             minMedia={minMedia}
             setMinMedia={setMinMedia}
             maxMedia={maxMedia}
-            setMaxMedia={setMaxMedia}
+            setMaxMedia={handleMaxMediaChange}
             isLocked={false}
             campaignId={campaignId}
             onCampaignIdGenerated={setCampaignId}
