@@ -130,6 +130,23 @@ class GroupDTO(BaseModel):
         return default if val is None else val
 
 
+def _parse_bool(value: Any, default: bool = False) -> bool:
+    """Strictly normalize boolean flags from API payloads without truthy string traps."""
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        if normalized in {"1", "true", "yes", "on"}:
+            return True
+        if normalized in {"0", "false", "no", "off", ""}:
+            return False
+    raise ValueError("Cấu hình bật/tắt bảo vệ tài khoản không hợp lệ")
+
+
 class CampaignInput(BaseModel):
     campaign_id: str | None = Field(default=None, max_length=100)
     search_keyword: str | None = Field(default=None, max_length=200)
@@ -210,8 +227,8 @@ class CampaignInput(BaseModel):
                 "comment_phase_min": phase_min,
                 "comment_phase_max": phase_max,
                 "comment_failure_limit": failure_limit,
-                "comment_warm_interaction": bool(self.settings.get("comment_warm_interaction", False)),
-                "comment_transform_content": bool(self.settings.get("comment_transform_content", False)),
+                "comment_warm_interaction": _parse_bool(self.settings.get("comment_warm_interaction"), False),
+                "comment_transform_content": _parse_bool(self.settings.get("comment_transform_content"), False),
             }
         else:
             mode = str(self.settings.get("post_routing_mode") or "balanced_rotation")
@@ -232,6 +249,8 @@ class CampaignInput(BaseModel):
                 "post_phase_min": phase_min,
                 "post_phase_max": phase_max,
                 "post_failure_limit": failure_limit,
+                "post_warm_interaction": _parse_bool(self.settings.get("post_warm_interaction"), False),
+                "post_transform_content": _parse_bool(self.settings.get("post_transform_content"), False),
             }
         return self
 

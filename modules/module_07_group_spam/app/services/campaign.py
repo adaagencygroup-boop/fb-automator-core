@@ -89,51 +89,81 @@ def spin_text(text: str) -> str:
     return result
 
 
+def _is_protected_token(token: str) -> bool:
+    """Return True for URLs, hashtags, mentions, or blanks that zero-width chars should skip."""
+    stripped = token.strip()
+    if not stripped:
+        return True
+    lowered = stripped.lower()
+    return (
+        stripped.startswith("#")
+        or stripped.startswith("@")
+        or "://" in stripped
+        or lowered.startswith("www.")
+    )
+
+
 def add_invisible_anti_duplicate_chars(text: str) -> str:
-    """Insert subtle zero-width characters at word boundaries to vary text fingerprint."""
+    """Insert subtle zero-width characters on safe words without altering URLs, hashtags, or line breaks."""
     if not text or not text.strip():
         return text
-    words = text.split(" ")
-    if len(words) < 2:
-        return text + random.choice(_INVISIBLE_CHARS)
-    inject_count = min(4, max(1, len(words) // 4))
-    positions = random.sample(range(len(words) - 1), k=min(inject_count, len(words) - 1))
-    for pos in positions:
-        words[pos] = words[pos] + random.choice(_INVISIBLE_CHARS)
-    return " ".join(words)
+    lines = text.split("\n")
+    candidates: list[tuple[int, int]] = []
+    for line_idx, line in enumerate(lines):
+        words = line.split(" ")
+        for word_idx, word in enumerate(words):
+            if not _is_protected_token(word):
+                candidates.append((line_idx, word_idx))
+    if not candidates:
+        return text
+    split_lines = [line.split(" ") for line in lines]
+    total_words = sum(len(words) for words in split_lines)
+    inject_count = min(4, max(1, total_words // 4), len(candidates))
+    for line_idx, word_idx in random.sample(candidates, k=inject_count):
+        split_lines[line_idx][word_idx] = split_lines[line_idx][word_idx] + random.choice(_INVISIBLE_CHARS)
+    return "\n".join(" ".join(words) for words in split_lines)
 
 
 def transform_media_hash(file_path: str) -> tuple[str, bool]:
-    """Strip EXIF and apply a subtle 1-3px crop to create a unique image hash."""
+    """Apply EXIF orientation, strip metadata, crop 1-3px edges, and preserve alpha."""
     path = Path(file_path)
     if path.suffix.lower() not in _IMAGE_EXTENSIONS or not path.exists():
         return file_path, False
     try:
-        from PIL import Image
+        from PIL import Image, ImageOps
 
         with Image.open(path) as img:
-            width, height = img.size
+            oriented = ImageOps.exif_transpose(img)
+            has_alpha = (
+                oriented.mode in ("RGBA", "LA")
+                or (oriented.mode == "P" and "transparency" in oriented.info)
+            )
+            width, height = oriented.size
             if width >= 20 and height >= 20:
                 left = random.randint(1, 3)
                 top = random.randint(1, 3)
                 right = width - random.randint(1, 3)
                 bottom = height - random.randint(1, 3)
-                cropped = img.crop((left, top, right, bottom))
+                cropped = oriented.crop((left, top, right, bottom))
             else:
-                cropped = img.copy()
+                cropped = oriented.copy()
+
+            if has_alpha and cropped.mode == "P":
+                cropped = cropped.convert("RGBA")
 
             clean = Image.frombytes(cropped.mode, cropped.size, cropped.tobytes())
 
-            suffix = ".png" if path.suffix.lower() == ".png" else ".jpg"
-            if suffix == ".jpg" and clean.mode not in ("RGB", "L"):
+            use_png = path.suffix.lower() == ".png" or has_alpha
+            suffix = ".png" if use_png else ".jpg"
+            if not use_png and clean.mode not in ("RGB", "L"):
                 clean = clean.convert("RGB")
 
             fd, temp_path = tempfile.mkstemp(prefix="m7_hash_", suffix=suffix)
             os.close(fd)
-            if suffix == ".jpg":
-                clean.save(temp_path, format="JPEG", quality=random.randint(91, 96))
-            else:
+            if use_png:
                 clean.save(temp_path, format="PNG")
+            else:
+                clean.save(temp_path, format="JPEG", quality=random.randint(91, 96))
             return temp_path, True
     except Exception as exc:
         logger.warning(f"Không thể biến đổi hash ảnh {file_path}: {exc}")
@@ -448,6 +478,9 @@ class CampaignJob:
     results: list[dict[str, Any]] = field(default_factory=list)
     commented_posts: dict[str, set[str]] = field(default_factory=dict, repr=False)
     claimed_posts: set[str] = field(default_factory=set, repr=False)
+    circuit_broken_accounts: set[str] = field(default_factory=set, repr=False)
+    paused_at: float | None = field(default=None, repr=False)
+    paused_seconds: float = field(default=0.0, repr=False)
     campaign_id: str | None = None
     run_number: int = 1
     cancel: threading.Event = field(default_factory=threading.Event, repr=False)
@@ -456,6 +489,12 @@ class CampaignJob:
 
     def __post_init__(self):
         self.resume_event.set()
+
+    def active_paused_seconds(self) -> float:
+        """Return total paused duration in monotonic seconds, including any active pause."""
+        with self.lock:
+            extra = max(0.0, time.monotonic() - self.paused_at) if self.paused_at is not None else 0.0
+            return self.paused_seconds + extra
 
     def log(self, level: LogLevel | str, message: str) -> None:
         try:
@@ -518,6 +557,36 @@ class FacebookGroupPoster:
         self.driver = None
         self.profile_lock = None
         self.headless = False
+        self.resume_event: threading.Event | None = None
+
+    def _wait_if_paused(self) -> float:
+        """Block while campaign is paused and return elapsed paused duration."""
+        if self.resume_event is None or self.resume_event.is_set():
+            self._raise_if_cancelled()
+            return 0.0
+        pause_started = time.monotonic()
+        while not self.resume_event.wait(0.25):
+            self._raise_if_cancelled()
+        self._raise_if_cancelled()
+        return max(0.0, time.monotonic() - pause_started)
+
+    def _wait_pause_or_cancel(self, seconds: float) -> float:
+        """Wait `seconds` of active time, pausing cleanly and returning paused duration."""
+        if self.resume_event is None:
+            if self.cancel.wait(max(0.0, seconds)):
+                self._raise_if_cancelled()
+            return 0.0
+        paused_total = 0.0
+        remaining = max(0.0, seconds)
+        while True:
+            paused_total += self._wait_if_paused()
+            if remaining <= 0:
+                break
+            slice_start = time.monotonic()
+            if self.cancel.wait(min(remaining, 0.25)):
+                self._raise_if_cancelled()
+            remaining -= max(0.0, time.monotonic() - slice_start)
+        return paused_total
 
     def __enter__(self):
         from modules.module_02_account_manager.automation import create_driver, ensure_logged_in, get_profile_lock
@@ -882,6 +951,7 @@ class FacebookGroupPoster:
             "and not(@aria-pressed='true')]"
         )
         while time.monotonic() < end_time:
+            end_time += self._wait_if_paused()
             self._raise_if_cancelled()
             scroll_px = random.randint(350, 850)
             try:
@@ -897,8 +967,7 @@ class FacebookGroupPoster:
                         if btn_key in clicked_buttons:
                             continue
                         driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", btn)
-                        if self.cancel.wait(random.uniform(0.4, 1.0)):
-                            self._raise_if_cancelled()
+                        end_time += self._wait_pause_or_cancel(random.uniform(0.4, 1.0))
                         driver.execute_script("arguments[0].click();", btn)
                         clicked_buttons.add(btn_key)
                         liked += 1
@@ -910,16 +979,16 @@ class FacebookGroupPoster:
             remaining = end_time - time.monotonic()
             if remaining <= 0:
                 break
-            if self.cancel.wait(min(remaining, random.uniform(2.5, 5.0))):
-                self._raise_if_cancelled()
+            end_time += self._wait_pause_or_cancel(min(remaining, random.uniform(2.5, 5.0)))
 
         self.log("SUCCESS", f"[{uid}] Hoàn tất tương tác đệm ({duration}s, đã thả like {liked}/{target_likes} bài)")
         return {"duration": duration, "liked": liked, "target_likes": target_likes}
 
     @staticmethod
     def _matches_composer_text(actual: str, expected: str) -> bool:
-        actual_norm = str(actual or "").replace("\r\n", "\n").replace("\r", "\n").replace("\xa0", " ").strip()
-        expected_norm = str(expected or "").replace("\r\n", "\n").replace("\r", "\n").replace("\xa0", " ").strip()
+        clean_zw = lambda s: re.sub(r"[\u200b\u200c]", "", str(s or ""))
+        actual_norm = clean_zw(actual).replace("\r\n", "\n").replace("\r", "\n").replace("\xa0", " ").strip()
+        expected_norm = clean_zw(expected).replace("\r\n", "\n").replace("\r", "\n").replace("\xa0", " ").strip()
         norm_lines = lambda value: [" ".join(line.split()) for line in value.split("\n") if line.strip()]
         expected_lines = norm_lines(expected_norm)
         if norm_lines(actual_norm) != expected_lines:
@@ -2946,6 +3015,7 @@ class CampaignManager:
             if job.status != "RUNNING":
                 return job.public()
             job.status = "PAUSED"
+            job.paused_at = time.monotonic()
             job.resume_event.clear()
         job.log("WARNING", "Chiến dịch đã tạm dừng sau thao tác hiện tại")
         self._sync_run(job)
@@ -2959,6 +3029,9 @@ class CampaignManager:
         with job.lock:
             if job.status != "PAUSED":
                 return job.public()
+            if job.paused_at is not None:
+                job.paused_seconds += max(0.0, time.monotonic() - job.paused_at)
+                job.paused_at = None
             job.status = "RUNNING"
             job.resume_event.set()
         job.log("INFO", "Chiến dịch tiếp tục chạy")
@@ -3080,17 +3153,20 @@ class CampaignManager:
                 return False
         return not job.cancel.is_set()
 
-    @classmethod
-    def _wait_job(cls, job: CampaignJob, seconds: float) -> bool:
+    def _wait_job(self, job: CampaignJob, seconds: float) -> bool:
+        if not self._wait_for_resume(job):
+            return True
+        if self._wait is not CampaignManager._wait:
+            return bool(self._wait(job.cancel, max(0.0, seconds)))
         remaining = max(0.0, seconds)
         while remaining > 0:
-            if not cls._wait_for_resume(job):
+            if not self._wait_for_resume(job):
                 return True
             started = time.monotonic()
             if job.cancel.wait(min(remaining, 0.25)):
                 return True
             remaining -= time.monotonic() - started
-        return not cls._wait_for_resume(job)
+        return not self._wait_for_resume(job)
 
     def _initialize_persistence(self, job: CampaignJob) -> None:
 
@@ -3179,23 +3255,22 @@ class CampaignManager:
             action_label = "bình luận" if action_type == "COMMENT" else "đăng bài"
             requested_threads = min(MAX_THREADS, max(MIN_THREADS, int(settings.get("threads") or DEFAULT_THREADS)))
 
-            phase_delays: dict[str, int] = {}
             phase_min_key = "comment_phase_min" if action_type == "COMMENT" else "post_phase_min"
             phase_max_key = "comment_phase_max" if action_type == "COMMENT" else "post_phase_max"
-            if len(uids) > 1 and phase_min_key in settings and phase_max_key in settings:
-                phase_min = max(0, min(3600, int(settings.get(phase_min_key) or 0)))
-                phase_max = max(phase_min, min(3600, int(settings.get(phase_max_key) or phase_min)))
-                elapsed = 0
-                for uid in uids:
-                    phase_delays[uid] = elapsed
-                    elapsed += random.randint(phase_min, phase_max)
 
-            def run_account(uid: str, items: list[dict[str, Any]], slot_started_at: float) -> None:
+            def run_account(
+                uid: str,
+                items: list[dict[str, Any]],
+                slot_started_at: float,
+                slot_paused_baseline: float,
+                phase_delay: int,
+            ) -> None:
                 if not self._wait_for_resume(job):
                     return
-                phase_delay = phase_delays.get(uid, 0)
                 if phase_delay:
-                    remaining_phase = max(0.0, (slot_started_at + phase_delay) - time.monotonic())
+                    paused_delta = max(0.0, job.active_paused_seconds() - slot_paused_baseline)
+                    active_elapsed = (time.monotonic() - slot_started_at) - paused_delta
+                    remaining_phase = max(0.0, phase_delay - active_elapsed)
                     if remaining_phase >= 0.5:
                         job.log("INFO", f"[{uid}] Khởi chạy sau {int(round(remaining_phase))} giây theo cấu hình lệch pha")
                         if self._wait_job(job, remaining_phase):
@@ -3274,13 +3349,29 @@ class CampaignManager:
                         "recent_first": "chia nhóm để phủ nhanh, tối đa một bài mới hợp lệ mỗi nhóm",
                     })[routing_mode]),
                 )
+                slot_phase_delays: dict[str, int] = {}
+                if len(per_account) > 1 and phase_min_key in settings and phase_max_key in settings:
+                    phase_min = max(0, min(3600, int(settings.get(phase_min_key) or 0)))
+                    phase_max = max(phase_min, min(3600, int(settings.get(phase_max_key) or phase_min)))
+                    elapsed = 0
+                    for uid in per_account:
+                        slot_phase_delays[uid] = elapsed
+                        elapsed += random.randint(phase_min, phase_max)
+                slot_paused_baseline = job.active_paused_seconds()
                 slot_started_at = time.monotonic()
                 with ThreadPoolExecutor(
                     max_workers=worker_count,
                     thread_name_prefix=f"group-chrome-{job.id[:8]}",
                 ) as executor:
                     futures = [
-                        executor.submit(run_account, uid, items, slot_started_at)
+                        executor.submit(
+                            run_account,
+                            uid,
+                            items,
+                            slot_started_at,
+                            slot_paused_baseline,
+                            slot_phase_delays.get(uid, 0),
+                        )
                         for uid, items in per_account.items()
                     ]
                     for future in as_completed(futures):
@@ -3342,6 +3433,7 @@ class CampaignManager:
         min_media = max(1 if not posts and media_pool else 0, int(settings.get("min_media") or 0))
         max_media = max(min_media, int(settings.get("max_media") or min_media))
         action_type = str(job.payload.get("action_type") or "POST").upper()
+        action_label = "bình luận" if action_type == "COMMENT" else "đăng bài"
         actions_per_group = comment_target_count(settings) if action_type == "COMMENT" else 1
         routing_mode, recent_minutes = comment_routing_settings(settings) if action_type == "COMMENT" else ("balanced_rotation", 30)
         used: list[int] = []
@@ -3351,12 +3443,26 @@ class CampaignManager:
         safety_failure_streak = 0
         failure_key = "comment_failure_limit" if action_type == "COMMENT" else "post_failure_limit"
         failure_limit = max(1, min(20, int(settings.get(failure_key) or 3)))
-        safety_circuit_open = False
+        with job.lock:
+            safety_circuit_open = uid in job.circuit_broken_accounts
+
+        if safety_circuit_open:
+            message = f"Bỏ qua tài khoản ở khung giờ tiếp theo do đã tạm dừng sau {failure_limit} lỗi {action_label} liên tiếp"
+            job.log("WARNING", f"[{uid}] {message}")
+            for group in groups:
+                group_name = _extract_group_field(group, "name") or _group_key(group)
+                group_url = _group_url(group)
+                self._record_join_step(job, uid, group_name, {"status": "SKIPPED", "message": message}, group_url)
+                for _ in range(actions_per_group):
+                    self._advance_step(job)
+                    self._record_result(job, account, group, {"status": "SKIPPED", "message": message, "join_status": "SKIPPED"})
+            return
 
         try:
             poster_session = self.poster_factory(account, job.cancel, job.log)
             if isinstance(poster_session, FacebookGroupPoster):
                 poster_session.headless = bool(settings.get("headless", False))
+                poster_session.resume_event = job.resume_event
             with owner_scope(job.owner), poster_session as poster:
                 warmup_enabled = settings.get("comment_warm_interaction") if action_type == "COMMENT" else settings.get("post_warm_interaction")
                 if warmup_enabled and hasattr(poster, "warmup_feed"):
@@ -3365,6 +3471,8 @@ class CampaignManager:
                     except InterruptedError:
                         raise
                     except Exception as warmup_exc:
+                        if _account_unavailable(warmup_exc):
+                            raise
                         job.log("WARNING", f"[{uid}] Tương tác đệm không hoàn tất ({warmup_exc}), tiếp tục {action_label}")
                 for index, group in enumerate(groups):
                     if not self._wait_for_resume(job):
@@ -3376,8 +3484,9 @@ class CampaignManager:
                         message = f"Bỏ qua nhóm do đã tạm dừng sau {safety_failure_streak} lỗi {action_label} liên tiếp"
                         job.log("WARNING", f"[{uid}] {message}")
                         self._record_join_step(job, uid, group_name, {"status": "SKIPPED", "message": message}, group_url)
-                        self._record_result(job, account, group, {"status": "SKIPPED", "message": message, "join_status": "SKIPPED"})
-                        self._advance_step(job)
+                        for _ in range(actions_per_group):
+                            self._advance_step(job)
+                            self._record_result(job, account, group, {"status": "SKIPPED", "message": message, "join_status": "SKIPPED"})
                         completed_actions[index] = actions_per_group
                         continue
                     job.log("INFO", f"[{uid}] Luồng tham gia: kiểm tra {group_name}{url_display}")
@@ -3539,8 +3648,22 @@ class CampaignManager:
                             safety_failure_streak += 1
                             if safety_failure_streak >= failure_limit:
                                 safety_circuit_open = True
+                                with job.lock:
+                                    job.circuit_broken_accounts.add(uid)
                                 job.log("WARNING", f"[{uid}] Tạm dừng {action_label} sau {safety_failure_streak} lỗi liên tiếp")
                         completed_actions[index] = completed_actions.get(index, 0) + 1
+                        if safety_circuit_open:
+                            remaining_actions = actions_per_group - completed_actions[index]
+                            if remaining_actions > 0:
+                                skip_msg = f"Bỏ qua nhóm do đã tạm dừng sau {safety_failure_streak} lỗi {action_label} liên tiếp"
+                                for _ in range(remaining_actions):
+                                    self._advance_step(job)
+                                    self._record_result(job, account, group, {
+                                        "status": "SKIPPED", "message": skip_msg,
+                                        "join_status": join_result.get("status", "FAILED"),
+                                    })
+                                completed_actions[index] = actions_per_group
+                            break
                         if action_type == "COMMENT" and no_more_posts:
                             for _ in range(actions_per_group - completed_actions[index]):
                                 self._advance_step(job)

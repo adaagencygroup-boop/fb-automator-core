@@ -149,7 +149,6 @@ export default function GroupCampaignsModule() {
 
   const handleEdit = async (campaign) => {
     try {
-      toast.info(`Đang mở cấu hình chiến dịch "${campaign.name}"...`, "CHỈNH SỬA CHIẾN DỊCH");
       const rerunData = await getGroupCampaignRerunConfig(campaign.id);
       sessionStorage.setItem("fb_rerun_campaign", JSON.stringify(rerunData));
 

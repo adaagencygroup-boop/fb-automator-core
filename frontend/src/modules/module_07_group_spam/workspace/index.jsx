@@ -8,6 +8,7 @@ import { toast } from "@/lib/toast";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Button } from "@/components/ui/button";
 import { useUnsavedChanges } from "@/components/UnsavedChangesContext";
+import ConfirmDialog from "@/components/ui/confirm-dialog";
 import { getAccounts } from "@/modules/module_02_account_manager/service";
 import {
   generateGroupPosts,
@@ -94,6 +95,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST", freshCampa
   // Bước 1: Chiến dịch
   const [campaignId, setCampaignId] = useState(null);
   const [jobId, setJobId] = useState(null);
+  const [createAnotherDialogOpen, setCreateAnotherDialogOpen] = useState(false);
   const [campaignName, setCampaignName] = useState("");
   const [campaignDescription, setCampaignDescription] = useState("");
   const [campaignLocked, setCampaignLocked] = useState(false);
@@ -178,6 +180,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST", freshCampa
   const [draftReady, setDraftReady] = useState(false);
   const [formResetVersion, setFormResetVersion] = useState(0);
   const rerunUidsRef = useRef(null);
+  const rerunNoticeCampaignRef = useRef(null);
   const lastUnsavedStateRef = useRef({ dirty: null, scope: null });
 
   useEffect(() => {
@@ -256,10 +259,14 @@ export default function GroupCampaignWorkspace({ actionType = "POST", freshCampa
             setScheduleEnabled(false);
             setScheduleTimes([suggestTodayScheduleTime()]);
 
-            toast.info(
-              `Đã nạp lại cấu hình từ chiến dịch "${data.name}". Vui lòng rà soát lại các bước trước khi bắt đầu.`,
-              "CHẾ ĐỘ CHẠY LẠI"
-            );
+            const rerunNoticeKey = String(data.campaign_id || `${actionType}:${data.name || "unknown"}`);
+            if (rerunNoticeCampaignRef.current !== rerunNoticeKey) {
+              rerunNoticeCampaignRef.current = rerunNoticeKey;
+              toast.info(
+                `Đã nạp lại cấu hình từ chiến dịch "${data.name}". Vui lòng rà soát lại các bước trước khi bắt đầu.`,
+                "CHẾ ĐỘ CHẠY LẠI"
+              );
+            }
             return;
           }
         }
@@ -1122,9 +1129,12 @@ export default function GroupCampaignWorkspace({ actionType = "POST", freshCampa
       draftUserEditedRef.current = false;
       draftBaselineRef.current = null;
       setUnsavedChanges(false);
+      invalidateGroupResults();
       toast.success("Đã lưu chiến dịch vào Quản lý chiến dịch.", "ĐÃ LƯU CHIẾN DỊCH");
+      return true;
     } catch (error) {
       toast.error(error?.message || "Không thể lưu chiến dịch", "LỖI LƯU CHIẾN DỊCH");
+      return false;
     } finally {
       setSavingDraft(false);
     }
@@ -1165,11 +1175,30 @@ export default function GroupCampaignWorkspace({ actionType = "POST", freshCampa
     }
   };
 
-  const handleCreateAnother = async () => {
+  const openNewCampaign = async () => {
     const path = isComment ? "/groups/comment/new" : "/groups/post/new";
     await clearGroupPostDraft(`${isComment ? "comment" : "post"}-new`);
     window.localStorage.removeItem("fb-group-campaign-active");
     router.push(path);
+  };
+
+  const handleCreateAnother = async () => {
+    if (lastUnsavedStateRef.current.dirty) {
+      setCreateAnotherDialogOpen(true);
+      return;
+    }
+    await openNewCampaign();
+  };
+
+  const handleConfirmCreateAnother = async () => {
+    if (!campaignName.trim()) {
+      toast.error("Vui lòng nhập tên chiến dịch trước khi lưu bản nháp.", "CHƯA CÓ TÊN CHIẾN DỊCH");
+      return;
+    }
+    const saved = await handleSaveDraft();
+    if (!saved) return;
+    setCreateAnotherDialogOpen(false);
+    await openNewCampaign();
   };
 
   const canStart = runState === "idle";
@@ -1179,7 +1208,8 @@ export default function GroupCampaignWorkspace({ actionType = "POST", freshCampa
     draftUserEditedRef.current = true;
   };
   const markDraftButtonEdit = (event) => {
-    if (event.target.closest("button, [role='button']")) markDraftUserEdit();
+    const button = event.target.closest("button, [role='button']");
+    if (button && !button.hasAttribute("data-skip-draft-dirty")) markDraftUserEdit();
   };
 
   if (!draftReady) {
@@ -1230,7 +1260,7 @@ export default function GroupCampaignWorkspace({ actionType = "POST", freshCampa
             Chiến dịch đã lưu
           </Button>
         ) : runState === "idle" ? (
-          <Button type="button" variant="primary" onClick={handleCreateAnother} className="h-8 rounded-md px-4 text-xs">
+          <Button type="button" variant="primary" onClick={handleCreateAnother} data-skip-draft-dirty className="h-8 rounded-md px-4 text-xs">
             <Plus className="mr-2 size-4" /> Tạo chiến dịch mới
           </Button>
         ) : null}
@@ -1464,6 +1494,18 @@ export default function GroupCampaignWorkspace({ actionType = "POST", freshCampa
         isSaving={savingDraft}
         isPaused={runState === "paused"}
         onCreateAnother={handleCreateAnother}
+      />
+      <ConfirmDialog
+        isOpen={createAnotherDialogOpen}
+        onClose={() => setCreateAnotherDialogOpen(false)}
+        onConfirm={handleConfirmCreateAnother}
+        title="Lưu chiến dịch hiện tại thành bản nháp?"
+        description={`Chiến dịch${campaignName.trim() ? ` “${campaignName.trim()}”` : " này"} sẽ được lưu trong Quản lý chiến dịch với trạng thái Bản nháp. Sau đó ứng dụng sẽ mở biểu mẫu tạo chiến dịch mới để bạn tiếp tục.`}
+        confirmText="Lưu bản nháp & tạo mới"
+        cancelText="Ở lại chỉnh sửa"
+        variant="primary"
+        loading={savingDraft}
+        confirmDisabled={!campaignName.trim()}
       />
     </div>
   );
