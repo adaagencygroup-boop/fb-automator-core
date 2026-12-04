@@ -651,58 +651,36 @@ class PostLocators:
     """
 
     # 4.3. Nút Chia sẻ (Share) & Hộp thoại Audience
-    SHARE_BUTTON_XPATHS = [
-        "//div[@role='dialog']//button[contains(translate(@aria-label, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'), 'share') or contains(translate(@aria-label, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'), 'chia sẻ')]",
-        "//div[@role='dialog']//div[@data-ad-rendering-role='share_button']/ancestor::div[@role='button' or contains(@class, 'x9f619')][1]",
-        "//div[@role='dialog']//i[contains(@style, '-567px')]/ancestor::div[@role='button' or contains(@class, 'x9f619')][1]",
-        "//div[@role='dialog']//div[@role='button' and (@aria-label='Chia sẻ' or @aria-label='Share')]",
-        "//div[@data-ad-rendering-role='share_button']/ancestor::div[@role='button' or contains(@class, 'x9f619')][1]",
-        "//i[contains(@style, '-567px')]/ancestor::div[@role='button' or contains(@class, 'x9f619')][1]",
-        "//button[contains(translate(@aria-label, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'), 'share') or contains(translate(@aria-label, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'), 'chia sẻ')]",
-        "//div[@role='button' and (@aria-label='Chia sẻ' or @aria-label='Share')]",
-    ]
-
-    JS_FIND_SHARE_BUTTON = """
+    JS_FIND_SHARE_BUTTON = r"""
+        const control = 'button, [role="button"]';
+        const dialogSelector = '[role="dialog"], [role="alertdialog"], dialog[open]';
+        const markerSelector = '[data-ad-rendering-role="share_button"]';
         const visible = (el) => {
-            if (!el) return false;
             const r = el.getBoundingClientRect();
-            const style = window.getComputedStyle(el);
-            return r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < window.innerHeight &&
-                   style.visibility !== 'hidden' && style.display !== 'none';
+            return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility === 'visible' &&
+                !el.closest('[aria-hidden="true"], [inert]');
         };
-        const isCountedShare = (button) => {
+        const isShareLabel = (button) => {
             const label = (button.getAttribute('aria-label') || '').trim().toLowerCase();
-            return /^share,\\s*\\d+\\s+shares?$/.test(label) ||
-                   /^chia s\\u1ebb,\\s*\\d+\\s+l\\u01b0\\u1ee3t chia s\\u1ebb$/.test(label);
+            return label === 'share' || label === 'chia sẻ' ||
+                /^share,\s*\d+\s+shares?$/.test(label) ||
+                /^chia sẻ,\s*\d+\s+lượt chia sẻ$/.test(label);
         };
-        const dialogs = Array.from(document.querySelectorAll('div[role="dialog"]')).reverse();
-        const root = dialogs.find((dialog) => visible(dialog) &&
-            Array.from(dialog.querySelectorAll('button, [role="button"]')).some(isCountedShare)) || document;
-
-        // Reel share control is labeled with its count, e.g. "Share, 1 share".
-        // Prefer the visible target action before falling back to Comet markers.
-        const countedShare = Array.from(root.querySelectorAll('button, [role="button"]'))
-            .find((button) => visible(button) && isCountedShare(button));
-        if (countedShare) return countedShare;
-
-        const marker = root.querySelector('div[data-ad-rendering-role="share_button"]');
-        if (marker) {
-            const markedButton = marker.closest('div[role="button"]') || marker.closest('.x1i10hfl') ||
-                                 marker.closest('div.x9f619') || marker.parentElement;
-            if (visible(markedButton)) return markedButton;
-        }
-
-        const shareIcons = Array.from(root.querySelectorAll('i[data-visualcompletion="css-img"]'))
-            .filter((icon) => (icon.getAttribute('style') || '').includes('-567px'));
-        const iconButton = shareIcons.map((icon) =>
-            icon.closest('div[role="button"]') || icon.closest('.x1i10hfl') || icon.parentElement
-        ).find(visible);
-        if (iconButton) return iconButton;
-
-        return Array.from(root.querySelectorAll('button, [role="button"]')).find((button) => {
-            const label = (button.getAttribute('aria-label') || '').trim().toLowerCase();
-            return visible(button) && (label === 'share' || label === 'chia s\\u1ebb');
-        }) || null;
+        const dialog = Array.from(document.querySelectorAll(dialogSelector)).reverse().find(visible);
+        const root = dialog || document.querySelector('main, [role="main"]') || document;
+        const buttons = Array.from(root.querySelectorAll(control)).filter((button) =>
+            visible(button) && !button.matches(':disabled, [aria-disabled="true"]') &&
+            !button.closest('form, [role="menu"]')
+        );
+        const marked = buttons.filter((button) =>
+            button.matches(markerSelector) || button.querySelector(markerSelector) ||
+            button.closest(markerSelector)
+        );
+        const markedAndLabeled = marked.filter(isShareLabel);
+        if (markedAndLabeled.length === 1) return markedAndLabeled[0];
+        if (marked.length === 1) return marked[0];
+        const labeled = buttons.filter(isShareLabel);
+        return labeled.length === 1 ? labeled[0] : null;
     """
 
     JS_GET_AUDIENCE_PILL = """
