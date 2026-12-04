@@ -37,220 +37,230 @@ class FacebookSyncService:
         from modules.module_06_omnichannel_chat.repositories import PageRepository, MessageRepository, NotificationRepository, ConversationRepository, CustomerRepository
         from modules.module_06_omnichannel_chat.models import Message, Notification
 
+        # Bước 1: Chỉ mở DB rất ngắn để đọc page_access_token rồi đóng ngay trước khi gọi HTTP Facebook
+        with SessionLocal() as init_db:
+            page = PageRepository(init_db).get_by_page_id(page_id)
+            if not page or not page.page_access_token:
+                return
+            token = page.page_access_token
+            page_name = page.page_name or "Trang Facebook"
+
+        # Bước 2: Thực hiện toàn bộ HTTP calls sang Facebook Graph API (KHÔNG giữ DB connection)
+        # 2a. Liên kết Webhook (subscribed_apps)
+        try:
+            sub_url = f"https://graph.facebook.com/{FACEBOOK_API_VERSION}/{page_id}/subscribed_apps"
+            requests.post(sub_url, params={
+                "subscribed_fields": "messages,messaging_postbacks,feed,message_reads,message_reactions",
+                "access_token": token
+            }, timeout=10)
+        except Exception as sub_err:
+            print(f"[Subscribed Apps Warning] Page {page_id}: {sub_err}")
+
+        # 2b. Fetch Conversations & nested 30 Messages
+        conv_list = []
+        try:
+            conv_url = f"https://graph.facebook.com/{FACEBOOK_API_VERSION}/{page_id}/conversations"
+            conv_params = {
+                "fields": "id,senders,updated_time,messages.limit(30){id,message,created_time,from,to,sticker,attachments{id,mime_type,file_url,image_data,video_data,type}}",
+                "access_token": token,
+                "limit": "25"
+            }
+            resp = requests.get(conv_url, params=conv_params, timeout=20)
+            if resp.status_code == 200:
+                conv_list = resp.json().get("data", [])
+        except Exception as e:
+            print(f"[Historical Conv Fetch Error] Page {page_id}: {e}")
+
+        # 2c. Fetch Feed Posts, Comments & Interactions
+        feed_data = []
+        try:
+            feed_url = f"https://graph.facebook.com/{FACEBOOK_API_VERSION}/{page_id}/feed"
+            feed_params = {
+                "fields": "id,message,created_time,permalink_url,shares,reactions.summary(total_count){id,name,type},comments{id,message,created_time,from}",
+                "access_token": token,
+                "limit": "25"
+            }
+            feed_resp = requests.get(feed_url, params=feed_params, timeout=20)
+            if feed_resp.status_code == 200:
+                feed_data = feed_resp.json().get("data", [])
+        except Exception as e:
+            print(f"[Historical Feed Fetch Error] Page {page_id}: {e}")
+
+        if not conv_list and not feed_data:
+            return
+
+        # Bước 3: Mở DB ngắn hạn để lưu toàn bộ dữ liệu vừa tải về
         db = SessionLocal()
         try:
-            page_repo = PageRepository(db)
-            message_repo = MessageRepository(db)
             notif_repo = NotificationRepository(db)
             conv_repo = ConversationRepository(db)
             customer_repo = CustomerRepository(db)
 
-            page = page_repo.get_by_page_id(page_id)
-            if not page or not page.page_access_token:
-                return
-
-            token = page.page_access_token
-
-            # 0. Tự động liên kết Webhook (subscribed_apps) cho Fanpage này với Facebook App
-            try:
-                sub_url = f"https://graph.facebook.com/{FACEBOOK_API_VERSION}/{page_id}/subscribed_apps"
-                requests.post(sub_url, params={
-                    "subscribed_fields": "messages,messaging_postbacks,feed,message_reads,message_reactions",
-                    "access_token": token
-                }, timeout=10)
-            except Exception as sub_err:
-                print(f"[Subscribed Apps Warning] Page {page_id}: {sub_err}")
-
-            # 1. Fetch Conversations & Messages
-            conv_next_url = f"https://graph.facebook.com/{FACEBOOK_API_VERSION}/{page_id}/conversations"
-            conv_params = {
-                "fields": "id,senders,updated_time",
-                "access_token": token,
-                "limit": "50"
-            }
-
-            while conv_next_url:
+            # 1. Lưu Conversations & Messages
+            if conv_list:
                 try:
-                    if conv_params:
-                        resp = requests.get(conv_next_url, params=conv_params, timeout=20)
-                        conv_params = None
-                    else:
-                        resp = requests.get(conv_next_url, timeout=20)
-
-                    if resp.status_code != 200:
-                        break
-
-                    conv_json = resp.json()
-                    conv_list = conv_json.get("data", [])
+                    all_msg_ids = []
+                    parsed_convs = []
 
                     for conv in conv_list:
                         conv_id = conv.get("id")
                         if not conv_id:
                             continue
+                        messages_data = (conv.get("messages") or {}).get("data", [])
+                        if not messages_data:
+                            continue
 
-                        msg_next_url = f"https://graph.facebook.com/{FACEBOOK_API_VERSION}/{conv_id}/messages"
-                        msg_params = {
-                            "fields": "id,message,created_time,from,to,sticker,attachments{id,mime_type,file_url,image_data,video_data,type}",
-                            "access_token": token,
-                            "limit": "100"
-                        }
+                        parsed_msgs = []
+                        conv_sender_id = ""
+                        conv_customer_name = "Khách hàng"
 
-                        while msg_next_url:
-                            try:
-                                if msg_params:
-                                    msg_resp = requests.get(msg_next_url, params=msg_params, timeout=20)
-                                    msg_params = None
-                                else:
-                                    msg_resp = requests.get(msg_next_url, timeout=20)
+                        for msg in messages_data:
+                            fb_message_id = msg.get("id")
+                            text = msg.get("message", "")
+                            created_time_str = msg.get("created_time")
+                            from_obj = msg.get("from", {})
+                            to_data = msg.get("to", {}).get("data", [])
 
-                                if msg_resp.status_code != 200:
-                                    break
+                            if not fb_message_id or not created_time_str:
+                                continue
 
-                                msg_json = msg_resp.json()
-                                messages_data = msg_json.get("data", [])
+                            sticker = msg.get("sticker")
+                            attachments = msg.get("attachments", {}).get("data", [])
 
-                                for msg in messages_data:
-                                    fb_message_id = msg.get("id")
-                                    text = msg.get("message", "")
-                                    created_time_str = msg.get("created_time")
-                                    from_obj = msg.get("from", {})
-                                    to_data = msg.get("to", {}).get("data", [])
+                            att_text = ""
+                            if sticker:
+                                s_url = sticker.get("url") if isinstance(sticker, dict) else str(sticker)
+                                att_text = f"[image] {s_url}"
+                            elif attachments:
+                                att_lines = []
+                                for att in attachments:
+                                    img_data = att.get("image_data") if isinstance(att.get("image_data"), dict) else {}
+                                    video_data = att.get("video_data") if isinstance(att.get("video_data"), dict) else {}
+                                    audio_data = att.get("audio_data") if isinstance(att.get("audio_data"), dict) else {}
+                                    payload_data = att.get("payload") if isinstance(att.get("payload"), dict) else {}
 
-                                    if not fb_message_id or not created_time_str:
-                                        continue
+                                    att_url = (
+                                        att.get("file_url")
+                                        or img_data.get("url")
+                                        or img_data.get("preview_url")
+                                        or video_data.get("url")
+                                        or audio_data.get("url")
+                                        or payload_data.get("url")
+                                        or att.get("url")
+                                    )
+                                    mime = (att.get("mime_type") or att.get("type") or "").lower()
+                                    att_name = (att.get("name") or "").lower()
+                                    att_url_lower = (att_url or "").lower()
 
-                                    sticker = msg.get("sticker")
-                                    attachments = msg.get("attachments", {}).get("data", [])
-
-                                    att_text = ""
-                                    if sticker:
-                                        s_url = sticker.get("url") if isinstance(sticker, dict) else str(sticker)
-                                        att_text = f"[image] {s_url}"
-                                    elif attachments:
-                                        att_lines = []
-                                        for att in attachments:
-                                            img_data = att.get("image_data") if isinstance(att.get("image_data"), dict) else {}
-                                            video_data = att.get("video_data") if isinstance(att.get("video_data"), dict) else {}
-                                            audio_data = att.get("audio_data") if isinstance(att.get("audio_data"), dict) else {}
-                                            payload_data = att.get("payload") if isinstance(att.get("payload"), dict) else {}
-
-                                            att_url = (
-                                                att.get("file_url")
-                                                or img_data.get("url")
-                                                or img_data.get("preview_url")
-                                                or video_data.get("url")
-                                                or audio_data.get("url")
-                                                or payload_data.get("url")
-                                                or att.get("url")
-                                            )
-                                            mime = (att.get("mime_type") or att.get("type") or "").lower()
-                                            att_name = (att.get("name") or "").lower()
-                                            att_url_lower = (att_url or "").lower()
-
-                                            if att_url:
-                                                if "image" in mime or "image" in att.get("type", "").lower() or img_data:
-                                                    att_lines.append(f"[image] {att_url}")
-                                                elif (
-                                                    "audio" in mime
-                                                    or "audio" in att.get("type", "").lower()
-                                                    or "audioclip" in att_name
-                                                    or "audioclip" in att_url_lower
-                                                    or audio_data
-                                                    or any(att_url_lower.split("?")[0].endswith(ext) for ext in [".m4a", ".aac", ".mp3", ".wav", ".ogg"])
-                                                ):
-                                                    att_lines.append(f"[audio] {att_url}")
-                                                elif "video" in mime or "video" in att.get("type", "").lower() or video_data:
-                                                    att_lines.append(f"[video] {att_url}")
-                                                else:
-                                                    att_lines.append(f"[file] {att_url}")
-                                        att_text = "\n".join(att_lines)
-
-                                    if not text:
-                                        text = att_text or "📎 [Tin nhắn đính kèm]"
-                                    elif att_text and att_text not in text:
-                                        text = f"{text}\n{att_text}"
-
-                                    try:
-                                        dt = datetime.fromisoformat(created_time_str.replace("Z", "+00:00"))
-                                        timestamp = int(dt.timestamp() * 1000)
-                                    except Exception:
-                                        dt = datetime.utcnow()
-                                        timestamp = int(dt.timestamp() * 1000)
-
-                                    direction = "inbound"
-                                    customer_name = from_obj.get("name", "Khách hàng")
-                                    if from_obj.get("id") == page_id:
-                                        direction = "outbound"
-                                        sender_id = to_data[0].get("id") if to_data else ""
-                                        if to_data and to_data[0].get("name"):
-                                            customer_name = to_data[0].get("name")
-                                    else:
-                                        sender_id = from_obj.get("id", "")
-
-                                    if not sender_id:
-                                        continue
-
-                                    try:
-                                        existing_msg = message_repo.get_by_fb_message_id(fb_message_id)
-                                        if existing_msg:
-                                            old_text = existing_msg.text or ""
-                                            needs_multi_att_update = text and text.count("\n[") > old_text.count("\n[")
-                                            if not old_text or "Tin nhắn đính kèm" in old_text or old_text == "[image]" or needs_multi_att_update:
-                                                if text and "Tin nhắn đính kèm" not in text:
-                                                    existing_msg.text = text
-                                                    db.commit()
+                                    if att_url:
+                                        if "image" in mime or "image" in att.get("type", "").lower() or img_data:
+                                            att_lines.append(f"[image] {att_url}")
+                                        elif (
+                                            "audio" in mime
+                                            or "audio" in att.get("type", "").lower()
+                                            or "audioclip" in att_name
+                                            or "audioclip" in att_url_lower
+                                            or audio_data
+                                            or any(att_url_lower.split("?")[0].endswith(ext) for ext in [".m4a", ".aac", ".mp3", ".wav", ".ogg"])
+                                        ):
+                                            att_lines.append(f"[audio] {att_url}")
+                                        elif "video" in mime or "video" in att.get("type", "").lower() or video_data:
+                                            att_lines.append(f"[video] {att_url}")
                                         else:
-                                            new_msg = Message(
-                                                facebook_message_id=fb_message_id,
-                                                page_id=page_id,
-                                                sender_id=sender_id,
-                                                text=text,
-                                                timestamp=timestamp,
-                                                direction=direction,
-                                                is_read=True,
-                                                is_replied=True,
-                                                created_at=dt
-                                            )
-                                            db.add(new_msg)
-                                            db.commit()
+                                            att_lines.append(f"[file] {att_url}")
+                                att_text = "\n".join(att_lines)
 
-                                        # Cập nhật bảng v_customers
-                                        customer_repo.upsert_customer(psid=sender_id, name=customer_name)
-                                    except Exception as msg_err:
-                                        db.rollback()
-                                        print(f"[Historical Message Save Warning] {fb_message_id}: {msg_err}")
+                            if not text:
+                                text = att_text or "📎 [Tin nhắn đính kèm]"
+                            elif att_text and att_text not in text:
+                                text = f"{text}\n{att_text}"
 
-                                msg_paging = msg_json.get("paging", {})
-                                msg_next_url = msg_paging.get("next")
-                            except Exception as e:
-                                db.rollback()
-                                print(f"[Historical Messages Sync Error] {e}")
-                                break
+                            try:
+                                dt = datetime.fromisoformat(created_time_str.replace("Z", "+00:00"))
+                                timestamp = int(dt.timestamp() * 1000)
+                            except Exception:
+                                dt = datetime.utcnow()
+                                timestamp = int(dt.timestamp() * 1000)
 
-                        # Cập nhật v_conversations theo đúng tin nhắn mới nhất thực tế trong database
+                            direction = "inbound"
+                            customer_name = from_obj.get("name", "Khách hàng")
+                            if from_obj.get("id") == page_id:
+                                direction = "outbound"
+                                sender_id = to_data[0].get("id") if to_data else ""
+                                if to_data and to_data[0].get("name"):
+                                    customer_name = to_data[0].get("name")
+                            else:
+                                sender_id = from_obj.get("id", "")
+
+                            if not sender_id:
+                                continue
+
+                            if not conv_sender_id:
+                                conv_sender_id = sender_id
+                                conv_customer_name = customer_name
+
+                            all_msg_ids.append(fb_message_id)
+                            parsed_msgs.append((fb_message_id, sender_id, text, timestamp, direction, dt))
+
+                        if parsed_msgs and conv_sender_id:
+                            parsed_convs.append((conv_sender_id, conv_customer_name, parsed_msgs))
+
+                    # 1 câu SELECT kiểm tra toàn bộ tin nhắn đã tồn tại của Page này
+                    existing_msg_map = {}
+                    if all_msg_ids:
+                        existing_rows = db.query(Message).filter(Message.facebook_message_id.in_(all_msg_ids)).all()
+                        existing_msg_map = {m.facebook_message_id: m for m in existing_rows}
+
+                    seen_new_ids = set()
+                    for conv_sender_id, conv_customer_name, parsed_msgs in parsed_convs:
+                        latest_msg = None
+                        for fb_message_id, sender_id, text, timestamp, direction, dt in parsed_msgs:
+                            if latest_msg is None or timestamp > latest_msg[3]:
+                                latest_msg = (fb_message_id, sender_id, text, timestamp, direction, dt)
+
+                            existing_msg = existing_msg_map.get(fb_message_id)
+                            if existing_msg:
+                                old_text = existing_msg.text or ""
+                                needs_multi_att_update = text and text.count("\n[") > old_text.count("\n[")
+                                if not old_text or "Tin nhắn đính kèm" in old_text or old_text == "[image]" or needs_multi_att_update:
+                                    if text and "Tin nhắn đính kèm" not in text:
+                                        existing_msg.text = text
+                            elif fb_message_id not in seen_new_ids:
+                                seen_new_ids.add(fb_message_id)
+                                db.add(Message(
+                                    facebook_message_id=fb_message_id,
+                                    page_id=page_id,
+                                    sender_id=sender_id,
+                                    text=text,
+                                    timestamp=timestamp,
+                                    direction=direction,
+                                    is_read=True,
+                                    is_replied=True,
+                                    created_at=dt
+                                ))
+
+                        # 1 commit duy nhất cho toàn bộ tin nhắn của hội thoại, sau đó cập nhật customer & conversation 1 lần
                         try:
-                            latest_msg_record = message_repo.get_latest_message(page_id, sender_id)
-                            if latest_msg_record:
+                            db.commit()
+                            customer_repo.upsert_customer(psid=conv_sender_id, name=conv_customer_name)
+                            if latest_msg:
                                 conv_repo.upsert_conversation(
                                     page_id=page_id,
-                                    customer_psid=sender_id,
-                                    customer_name=customer_name,
-                                    last_message=latest_msg_record.text,
-                                    last_message_at=latest_msg_record.created_at,
+                                    customer_psid=conv_sender_id,
+                                    customer_name=conv_customer_name,
+                                    last_message=latest_msg[2],
+                                    last_message_at=latest_msg[5],
                                     is_read=True,
-                                    is_replied=(latest_msg_record.direction == "outbound")
+                                    is_replied=(latest_msg[4] == "outbound")
                                 )
                         except Exception as conv_sync_err:
-                            print(f"[Warning] Sync conversation preview error: {conv_sync_err}")
-
-                    conv_paging = conv_json.get("paging", {})
-                    conv_next_url = conv_paging.get("next")
+                            db.rollback()
+                            print(f"[Warning] Sync conversation batch error: {conv_sync_err}")
                 except Exception as e:
                     db.rollback()
                     print(f"[Historical Conv Sync Error] {e}")
-                    break
 
-            # 2. Fetch Feed Posts, Comments, and Interactions
+            # 2. Lưu Feed Posts, Comments, and Interactions
             REACT_MAP = {
                 "like": "thích",
                 "love": "yêu thích",
@@ -260,18 +270,9 @@ class FacebookSyncService:
                 "angry": "phẫn nộ",
                 "care": "thương thương",
             }
-            feed_url = f"https://graph.facebook.com/{FACEBOOK_API_VERSION}/{page_id}/feed"
-            feed_params = {
-                "fields": "id,message,created_time,permalink_url,shares,reactions.summary(total_count){id,name,type},comments{id,message,created_time,from}",
-                "access_token": token,
-                "limit": "25"
-            }
-            try:
-                resp = requests.get(feed_url, params=feed_params, timeout=20)
-                if resp.status_code == 200:
-                    feed_data = resp.json().get("data", [])
+            if feed_data:
+                try:
                     two_weeks_ago = datetime.utcnow() - timedelta(days=14)
-                    page_name = page.page_name if page and page.page_name else "Trang Facebook"
 
                     for post in feed_data:
                         post_id = post.get("id")
@@ -336,14 +337,19 @@ class FacebookSyncService:
 
                         if react_data:
                             for r in react_data:
-                                r_id = f"react_{post_id}_{r.get('id')}"
+                                r_uid = r.get("id")
+                                r_id = f"react_{post_id}_{r_uid}"
+                                webhook_r_id = f"{post_id}_reaction_add_{r_uid}"
                                 r_name = r.get("name", "Người dùng")
                                 r_type = str(r.get("type", "LIKE")).lower()
                                 react_vn = REACT_MAP.get(r_type, "thích")
                                 r_title = f"đã bày tỏ cảm xúc “{react_vn}”"
 
                                 try:
-                                    if not notif_repo.get_by_fb_notification_id(r_id):
+                                    if (
+                                        not notif_repo.get_by_fb_notification_id(r_id)
+                                        and not notif_repo.get_by_fb_notification_id(webhook_r_id)
+                                    ):
                                         notif = Notification(
                                             facebook_notification_id=r_id,
                                             page_id=page_id,
@@ -426,9 +432,9 @@ class FacebookSyncService:
                                 db.commit()
                         except Exception:
                             db.rollback()
-            except Exception as e:
-                db.rollback()
-                print(f"[Historical Feed Sync Warning] Page {page_id}: {e}")
+                except Exception as e:
+                    db.rollback()
+                    print(f"[Historical Feed Sync Warning] Page {page_id}: {e}")
         finally:
             db.close()
 

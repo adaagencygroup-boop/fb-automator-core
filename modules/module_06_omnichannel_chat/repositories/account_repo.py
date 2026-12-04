@@ -1,4 +1,5 @@
 from sqlalchemy.orm import Session
+from sqlalchemy import text
 from typing import Optional
 from modules.module_06_omnichannel_chat.models import Account
 from modules.module_06_omnichannel_chat.schemas import AccountCreate
@@ -11,8 +12,24 @@ class AccountRepository:
         """Query Facebook User Account from database using the facebook_user_id."""
         return self.db.query(Account).filter(Account.facebook_user_id == facebook_user_id).first()
 
+    def _ensure_system_user_exists(self, system_user_id: int) -> None:
+        """Đảm bảo system_user_id từ module_auth (bảng users) tồn tại trong bảng system_users để không vi phạm FK."""
+        self.db.execute(
+            text("""
+                INSERT INTO system_users (id, email, hashed_password, full_name, role, status)
+                VALUES (:uid, :email, 'managed_by_module_auth', :name, 'customer', 'active')
+                ON CONFLICT (id) DO NOTHING
+            """),
+            {
+                "uid": system_user_id,
+                "email": f"user_{system_user_id}@facebook-automator.local",
+                "name": f"User {system_user_id}",
+            },
+        )
+
     def create_or_update_account(self, account_in: AccountCreate) -> Account:
         """Create or update a Facebook User Account."""
+        self._ensure_system_user_exists(account_in.system_user_id)
         account = self.get_by_facebook_user_id(account_in.facebook_user_id)
         if account:
             account.name = account_in.name

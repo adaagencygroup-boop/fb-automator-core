@@ -42,3 +42,37 @@ class PageRepository:
 
     def upsert(self, page_in: PageCreate) -> Page:
         return self.upsert_page(page_in)
+
+    def upsert_many(self, pages_in: List[PageCreate]) -> List[Page]:
+        """Batch upsert nhiều Fanpage trong 1 lần commit duy nhất (tránh hàng trăm round-trip DB)."""
+        if not pages_in:
+            return []
+        page_ids = [str(p.page_id) for p in pages_in]
+        existing_rows = self.db.query(Page).filter(Page.page_id.in_(page_ids)).all()
+        existing_map = {str(r.page_id): r for r in existing_rows}
+
+        result: List[Page] = []
+        for page_in in pages_in:
+            pid = str(page_in.page_id)
+            page = existing_map.get(pid)
+            if page:
+                page.page_name = page_in.page_name
+                page.page_access_token = page_in.page_access_token
+                page.facebook_user_id = page_in.facebook_user_id
+                page.avatar_url = page_in.avatar_url
+                page.status = page_in.status
+            else:
+                page = Page(
+                    page_id=pid,
+                    page_name=page_in.page_name,
+                    page_access_token=page_in.page_access_token,
+                    facebook_user_id=page_in.facebook_user_id,
+                    avatar_url=page_in.avatar_url,
+                    status=page_in.status,
+                )
+                self.db.add(page)
+                existing_map[pid] = page
+            result.append(page)
+
+        self.db.commit()
+        return result

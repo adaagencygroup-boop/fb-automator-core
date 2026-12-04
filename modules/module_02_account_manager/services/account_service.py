@@ -175,6 +175,59 @@ def delete_preview(db, uids):
     return {"page_counts": {uid: counts.get(uid, 0) for uid in uids}, "pages_total": sum(counts.values())}
 
 
+def _cleanup_module6_chat_data(db, acc_uid: str, acc_token: str, acc_name: str, owner_user_id: str) -> int:
+    """Khi xóa 1 tài khoản ở Module 2, tự động dọn sạch v_accounts, v_pages, hội thoại, tin nhắn và thông báo của tài khoản đó ở Module 6."""
+    from sqlalchemy import text
+    try:
+        conds = ["facebook_user_id = :acc_uid"]
+        params = {"acc_uid": str(acc_uid)}
+        if owner_user_id:
+            params["owner_uid"] = str(owner_user_id)
+            if acc_token:
+                conds.append("(CAST(system_user_id AS VARCHAR) = :owner_uid AND user_access_token = :acc_token)")
+                params["acc_token"] = acc_token
+            if acc_name:
+                conds.append("(CAST(system_user_id AS VARCHAR) = :owner_uid AND name = :acc_name)")
+                params["acc_name"] = acc_name
+
+        va_rows = db.execute(
+            text(f"SELECT DISTINCT facebook_user_id FROM v_accounts WHERE {' OR '.join(conds)}"),
+            params,
+        ).fetchall()
+        fb_uids = [str(r[0]) for r in va_rows if r[0]]
+        if str(acc_uid) not in fb_uids:
+            fb_uids.append(str(acc_uid))
+
+        page_rows = db.execute(
+            text("SELECT DISTINCT page_id FROM v_pages WHERE facebook_user_id = ANY(:fb_uids)"),
+            {"fb_uids": fb_uids},
+        ).fetchall()
+        chat_page_ids = [str(r[0]) for r in page_rows if r[0]]
+
+        if chat_page_ids:
+            db.execute(text("DELETE FROM v_messages WHERE page_id = ANY(:pids)"), {"pids": chat_page_ids})
+            db.execute(text("DELETE FROM v_notifications WHERE page_id = ANY(:pids)"), {"pids": chat_page_ids})
+            db.execute(text("DELETE FROM v_conversations WHERE page_id = ANY(:pids)"), {"pids": chat_page_ids})
+            db.execute(text("DELETE FROM v_pages WHERE page_id = ANY(:pids)"), {"pids": chat_page_ids})
+
+        if va_rows:
+            matched_va_uids = [str(r[0]) for r in va_rows if r[0]]
+            db.execute(text("DELETE FROM v_accounts WHERE facebook_user_id = ANY(:uids)"), {"uids": matched_va_uids})
+
+        try:
+            from modules.module_06_omnichannel_chat.routers.pages import _last_synced_accounts, _last_synced_pages
+            _last_synced_accounts.pop(str(acc_uid), None)
+            for pid in chat_page_ids:
+                _last_synced_pages.pop(pid, None)
+        except Exception:
+            pass
+
+        return len(chat_page_ids)
+    except Exception as exc:
+        print(f"[Module 2 -> Module 6 Cleanup Warning] uid={acc_uid}: {exc}")
+        return 0
+
+
 def delete_account(db, uid, delete_pages=False):
     from ..automation.browser_manager import get_profile_lock, _active_drivers, _active_drivers_lock
     from core.browser import safe_close_driver, force_kill_driver, unregister_active_driver, close_driver_for_uid
@@ -202,7 +255,12 @@ def delete_account(db, uid, delete_pages=False):
         except Exception:
             pass
 
-        exists = Repo.get_by_uid(db, uid) is not None
+        acc_row = Repo.get_by_uid(db, uid)
+        exists = acc_row is not None
+        acc_token = (acc_row.token or "").strip() if acc_row else ""
+        acc_name = (acc_row.profile_name or "").strip() if acc_row else ""
+        acc_owner_uid = str(acc_row.user_id) if (acc_row and getattr(acc_row, "user_id", None) is not None) else str(owner_context.get() or "")
+
         page_ids = Pages.related_ids(db, uid, owner_context.get())
         try:
             removed = delete_profiles_by_uid(uid)
@@ -214,12 +272,14 @@ def delete_account(db, uid, delete_pages=False):
         deleted = Repo.delete(db, uid, commit=False) if exists else False
         if not deleted and not removed:
             raise HTTPException(404, "Account not found")
+        chat_pages_deleted = _cleanup_module6_chat_data(db, uid, acc_token, acc_name, acc_owner_uid)
         db.commit()
         broadcast("info", f"Đã xóa tài khoản {uid}", uid=uid)
         return {
             "deleted": deleted, "profiles_deleted": removed,
             "pages_deleted": affected_pages if delete_pages else 0,
             "pages_unlinked": 0 if delete_pages else affected_pages,
+            "chat_pages_deleted": chat_pages_deleted,
         }
     except Exception:
         db.rollback()

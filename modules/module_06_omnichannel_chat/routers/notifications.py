@@ -58,13 +58,16 @@ def get_notifications(
     """Fetch notifications with pagination support (within last 14 days / 2 weeks)."""
     two_weeks_ago = datetime.utcnow() - timedelta(days=14)
 
-    # Automatically purge notifications older than 14 days
-    try:
-        db.query(Notification).filter(Notification.created_time < two_weeks_ago).delete(synchronize_session=False)
-        db.commit()
-    except Exception as e:
-        db.rollback()
-        print(f"[Purge Old Notifications Error] {e}")
+    # Chỉ dọn thông báo cũ tối đa 1 lần mỗi giờ để không gây khóa ghi (lock) khi đang đọc danh sách
+    now_ts = datetime.utcnow().timestamp()
+    if now_ts - getattr(get_notifications, "_last_purge_ts", 0) > 3600:
+        get_notifications._last_purge_ts = now_ts
+        try:
+            db.query(Notification).filter(Notification.created_time < two_weeks_ago).delete(synchronize_session=False)
+            db.commit()
+        except Exception as e:
+            db.rollback()
+            print(f"[Purge Old Notifications Error] {e}")
 
     logged_in_uid = (user_id or "").strip() or resolve_current_user_id(request, current_user)
 

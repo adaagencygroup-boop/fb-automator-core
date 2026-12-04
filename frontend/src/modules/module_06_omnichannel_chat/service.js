@@ -186,6 +186,8 @@ export async function getChatPages(facebookUserId = null) {
       avatar: p.avatar_url || null,
       unread: 0,
       facebookUserId: p.facebook_user_id,
+      accountName: p.account_name || null,
+      accountUid: p.account_uid || null,
       status: p.status || "active",
     }));
     return { pages, total: pages.length, isMock: false };
@@ -497,7 +499,10 @@ export async function markNotificationRead(notifId) {
  * Reset dữ liệu hội thoại & Page (/api/facebook/reset)
  */
 export async function resyncChatData() {
-  return api.post("/api/facebook/reset").catch(() => ({ success: false }));
+  return api.post("/api/facebook/reset").catch((err) => ({
+    success: false,
+    error: err?.message || "Reset dữ liệu thất bại",
+  }));
 }
 
 /**
@@ -517,6 +522,13 @@ export async function getSyncStatus() {
  */
 export async function syncByToken(accessToken) {
   return api.post("/api/facebook/sync-by-token", { access_token: accessToken });
+}
+
+/**
+ * Lấy & đồng bộ toàn bộ Fanpage của 1 tài khoản cụ thể từ Module 2 vào Module 6 (/api/facebook/sync-by-account)
+ */
+export async function syncChatPagesByAccount(accountUid) {
+  return api.post("/api/facebook/sync-by-account", { account_uid: String(accountUid) });
 }
 
 /**

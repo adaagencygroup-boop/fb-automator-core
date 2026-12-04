@@ -27,6 +27,7 @@ import {
 import { invalidate } from "@/services/api-cache.mjs";
 import PageList from "./components/PageList";
 import PageSwitcher from "./components/PageSwitcher";
+import AccountTokenModal from "./components/AccountTokenModal";
 import ConversationList from "./components/ConversationList";
 import ChatWindow from "./components/ChatWindow";
 import NotificationDetail from "./components/NotificationDetail";
@@ -97,6 +98,8 @@ export default function OmnichannelChatModule() {
   const [chatStatus, setChatStatus] = useState(null); // { has_accounts, accounts_count, has_pages, pages_count }
   const [resetting, setResetting] = useState(false);
   const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
+  const [tokenModalOpen, setTokenModalOpen] = useState(false);
+  const [selectedAccount, setSelectedAccount] = useState("ALL");
   const [compactShowList, setCompactShowList] = useState(false); // bố cục 1 cột: đã vào Hội thoại chưa
 
   const [activePageId, setActivePageId] = useState(null); // null = tất cả các trang
@@ -150,11 +153,17 @@ export default function OmnichannelChatModule() {
   };
 
   // Bộ lọc thông báo hiện hành — Backend lọc chứ không phải FE nữa
+  const selectedFbUid = selectedAccount !== "ALL" ? selectedAccount : null;
   const notifQuery = useMemo(
-    () => ({ pageId: activePageId, type: notificationType, filter: notificationFilter }),
-    [activePageId, notificationType, notificationFilter],
+    () => ({
+      pageId: activePageId,
+      type: notificationType,
+      filter: notificationFilter,
+      facebookUserId: selectedFbUid,
+    }),
+    [activePageId, notificationType, notificationFilter, selectedFbUid],
   );
-  const notifQueryKey = `${activePageId || ""}|${notificationType}|${notificationFilter}`;
+  const notifQueryKey = `${selectedFbUid || ""}|${activePageId || ""}|${notificationType}|${notificationFilter}`;
 
   const reload = () => {
     setLoading(true);
@@ -548,66 +557,50 @@ export default function OmnichannelChatModule() {
   const confirmReset = async () => {
     setResetConfirmOpen(false);
     setResetting(true);
-    setLoading(true); // Bật trạng thái loading skeleton y hệt như lúc mới mở Module 6
+    setLoading(true);
 
-    await resyncChatData();
+    const resetRes = await resyncChatData();
+    if (resetRes?.success === false) {
+      setLoadError(resetRes.error || "Xóa dữ liệu thất bại.");
+      setResetting(false);
+      setLoading(false);
+      return;
+    }
 
-    // 1. Dọn dẹp lựa chọn hiện tại
+    // Dọn dẹp trắng toàn bộ state & cache GET hiện tại (không tự động kéo lại)
+    setSelectedAccount("ALL");
     setActivePageId(null);
     setActiveConversationId(null);
     setOpenedNotificationId(null);
     setMessagesByConversation({});
     loadingMessages.current.clear();
+    setPages([]);
+    setTotalPages(0);
+    setConversations([]);
+    setNotifications([]);
+    setNotifMeta({
+      total: 0,
+      unreadCounts: {},
+      typeCounts: {},
+      pageUnread: {},
+      page: 1,
+      totalPages: 1,
+      forKey: notifQueryKey,
+    });
+    invalidate("/api/facebook/pages");
+    invalidate("/api/facebook/conversations");
+    invalidate("/api/facebook/notifications");
+    invalidate("/api/facebook/status");
 
-    // 2. Thăm dò ngầm cho đến khi đồng bộ hoàn tất thì mới tắt loading và hiển thị đầy đủ
-    const startTime = Date.now();
-    let pollCount = 0;
-    let consecutiveSameCount = 0;
-    let prevTotal = -1;
-    let latestData = null;
-
-    const checkInterval = setInterval(async () => {
-      pollCount++;
-      try {
-        const [status, freshData] = await Promise.all([
-          getSyncStatus(),
-          fetchAll(notifQueryRef.current || notifQuery),
-        ]);
-        latestData = freshData;
-
-        const currentTotal = (freshData.p?.pages?.length || 0) + (freshData.n?.total || 0) + (freshData.c?.conversations?.length || 0);
-        if (currentTotal === prevTotal && currentTotal > 0) {
-          consecutiveSameCount++;
-        } else {
-          consecutiveSameCount = 0;
-          prevTotal = currentTotal;
-        }
-
-        const elapsed = Date.now() - startTime;
-        // Chỉ kết thúc khi:
-        // Đã qua tối thiểu 15s VÀ backend báo đã hoàn tất sync VÀ dữ liệu đã ổn định qua 3 chu kỳ liên tiếp (hoặc chạm timeout an toàn)
-        const isDoneSyncing = !status?.syncing && consecutiveSameCount >= 3;
-        if ((pollCount >= 6 && isDoneSyncing) || elapsed >= 90000) {
-          clearInterval(checkInterval);
-          if (latestData) {
-            applyData({ ...latestData, n: { ...latestData.n, forKey: notifQueryKey } });
-          }
-          setResetting(false);
-          setLoading(false);
-        }
-      } catch (err) {
-        console.warn("[Polling Error during reset]", err);
-        const elapsed = Date.now() - startTime;
-        if (pollCount > 12 || elapsed >= 90000) {
-          clearInterval(checkInterval);
-          if (latestData) {
-            applyData({ ...latestData, n: { ...latestData.n, forKey: notifQueryKey } });
-          }
-          setResetting(false);
-          setLoading(false);
-        }
-      }
-    }, 2500);
+    try {
+      const status = await getChatStatus();
+      setChatStatus(status || null);
+    } catch {
+      /* ignore */
+    } finally {
+      setResetting(false);
+      setLoading(false);
+    }
   };
 
   /**
@@ -645,21 +638,59 @@ export default function OmnichannelChatModule() {
 
   const pagesById = useMemo(() => Object.fromEntries(sortedPages.map((p) => [p.id, p])), [sortedPages]);
 
+  const accountOptions = useMemo(() => {
+    const map = new Map();
+    for (const p of sortedPages) {
+      const key = p.facebookUserId || p.accountUid || "";
+      if (!key) continue;
+      const existing = map.get(key);
+      if (existing) {
+        existing.count += 1;
+        if (!existing.hasNamed && p.accountName) {
+          existing.label = p.accountName;
+          existing.hasNamed = true;
+        }
+      } else {
+        map.set(key, {
+          value: key,
+          label: p.accountName || `Tài khoản ${p.accountUid || key}`,
+          hasNamed: Boolean(p.accountName),
+          count: 1,
+        });
+      }
+    }
+    return [...map.values()].sort((a, b) => b.count - a.count);
+  }, [sortedPages]);
+
   const visiblePages = useMemo(() => {
+    let list = sortedPages;
+    if (selectedAccount !== "ALL") {
+      list = list.filter((p) => (p.facebookUserId || p.accountUid || "") === selectedAccount);
+    }
     const q = normalize(search.trim());
-    return q ? sortedPages.filter((p) => normalize(p.name).includes(q)) : sortedPages;
-  }, [sortedPages, search]);
+    return q ? list.filter((p) => normalize(p.name).includes(q)) : list;
+  }, [sortedPages, selectedAccount, search]);
+
+  const accountPageIds = useMemo(() => {
+    if (selectedAccount === "ALL") return null;
+    return new Set(
+      sortedPages
+        .filter((p) => (p.facebookUserId || p.accountUid || "") === selectedAccount)
+        .map((p) => p.id),
+    );
+  }, [sortedPages, selectedAccount]);
 
   const visibleConversations = useMemo(() => {
     let list = conversations;
     if (activePageId) list = list.filter((c) => c.pageId === activePageId);
+    else if (accountPageIds) list = list.filter((c) => accountPageIds.has(c.pageId));
     if (filter === "unread") list = list.filter((c) => c.unread);
     if (filter === "unreplied") list = list.filter((c) => !c.replied);
     if (filter === "starred" || starOnly) list = list.filter((c) => c.starred);
     if (selectedTag) list = list.filter((c) => Array.isArray(c.tags) && c.tags.includes(selectedTag));
     const dir = sort === "newest" ? -1 : 1;
     return [...list].sort((a, b) => dir * (new Date(a.updatedAt) - new Date(b.updatedAt)));
-  }, [conversations, activePageId, filter, starOnly, selectedTag, sort]);
+  }, [conversations, activePageId, accountPageIds, filter, starOnly, selectedTag, sort]);
 
   const activeConversation = conversations.find((c) => c.id === activeConversationId) || null;
 
@@ -1013,6 +1044,15 @@ export default function OmnichannelChatModule() {
       onSearchChange={setSearch}
       onReset={() => setResetConfirmOpen(true)}
       resetting={resetting}
+      onOpenTokenModal={() => setTokenModalOpen(true)}
+      accountOptions={accountOptions}
+      selectedAccount={selectedAccount}
+      onSelectAccount={(val) => {
+        setSelectedAccount(val);
+        setActivePageId(null);
+        setActiveConversationId(null);
+        setOpenedNotificationId(null);
+      }}
       loading={loading}
       chatStatus={chatStatus}
     />
@@ -1136,9 +1176,9 @@ export default function OmnichannelChatModule() {
             className="w-full max-w-sm rounded-xl bg-white p-5 shadow-xl"
             onClick={(e) => e.stopPropagation()}
           >
-            <h3 className="text-base font-bold text-slate-900">Reset dữ liệu chat?</h3>
+            <h3 className="text-base font-bold text-slate-900">Xóa trắng dữ liệu chat?</h3>
             <p className="mt-2 text-sm leading-5 text-slate-600">
-              Thao tác này sẽ <strong>xoá toàn bộ</strong> Page, hội thoại, tin nhắn và thông báo đã đồng bộ của bạn, rồi đồng bộ lại từ Facebook. Không thể hoàn tác.
+              Thao tác này sẽ <strong>xoá trắng toàn bộ</strong> Page, hội thoại, tin nhắn và thông báo đã lưu và <strong>không tự động tải lại</strong>. Sau khi xóa, bạn có thể bấm <strong>Cấp Token &amp; Lấy Page</strong> để nạp lại theo từng tài khoản.
             </p>
             <div className="mt-5 flex justify-end gap-2">
               <button
@@ -1153,12 +1193,49 @@ export default function OmnichannelChatModule() {
                 onClick={confirmReset}
                 className="rounded-md bg-red-600 px-4 py-2 text-sm font-semibold text-white hover:bg-red-700"
               >
-                Xoá & đồng bộ lại
+                Xóa trắng
               </button>
             </div>
           </div>
         </div>
       )}
+      <AccountTokenModal
+        open={tokenModalOpen}
+        onOpenChange={setTokenModalOpen}
+        onSynced={async ({ facebookUserId } = {}) => {
+          const refreshChat = async () => {
+            invalidate("/api/facebook/pages");
+            invalidate("/api/facebook/conversations");
+            invalidate("/api/facebook/notifications");
+            invalidate("/api/facebook/status");
+            const q = notifQueryRef.current || notifQuery;
+            const qKey = `${q.facebookUserId || ""}|${q.pageId || ""}|${q.type}|${q.filter}`;
+            const data = await fetchAll(q);
+            applyData({ ...data, n: { ...data.n, forKey: qKey } });
+          };
+          try {
+            await refreshChat();
+            if (facebookUserId) {
+              setSelectedAccount(String(facebookUserId));
+              setActivePageId(null);
+            }
+          } catch {
+            /* ignore */
+          }
+          // Tự động làm mới nhẹ mỗi 2.5s trong lúc backend đồng bộ hội thoại/tin nhắn nền (tối đa 25s)
+          let ticks = 0;
+          const timer = setInterval(async () => {
+            ticks += 1;
+            try {
+              const st = await getSyncStatus();
+              await refreshChat();
+              if (!st?.syncing || ticks >= 10) clearInterval(timer);
+            } catch {
+              clearInterval(timer);
+            }
+          }, 2500);
+        }}
+      />
     </div>
   );
 }

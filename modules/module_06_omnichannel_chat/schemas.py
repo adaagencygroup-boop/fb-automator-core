@@ -24,9 +24,15 @@ class PageUpdate(BaseModel):
 class PageOut(PageBase):
     id: int
     facebook_user_id: str
+    account_name: Optional[str] = None
+    account_uid: Optional[str] = None
 
     class Config:
         from_attributes = True
+
+# Schema for syncing pages by Module 2 account UID
+class AccountSyncInput(BaseModel):
+    account_uid: str
 
 # API Response schema for Sync process
 class SyncResponse(BaseModel):
