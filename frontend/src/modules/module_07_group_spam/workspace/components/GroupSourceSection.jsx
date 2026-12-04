@@ -14,6 +14,7 @@ import {
   Loader2,
   Globe,
   Lock,
+  X,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -36,15 +37,60 @@ import {
   downloadGroupTemplate,
 } from "../../service";
 
-function parseMemberCount(value) {
-  const text = String(value || "").trim().toUpperCase();
-  const abbreviated = text.match(/([\d.,]+)\s*([KMB])/);
-  if (abbreviated) {
-    const amount = Number.parseFloat(abbreviated[1].replace(",", ".")) || 0;
-    const multiplier = { K: 1_000, M: 1_000_000, B: 1_000_000_000 }[abbreviated[2]];
-    return amount * multiplier;
+function normalizeCountNumber(rawNum) {
+  const cleaned = String(rawNum || "").trim();
+  if (!cleaned) return 0;
+  if (/^\d{1,3}(?:[.,]\d{3})+$/.test(cleaned)) {
+    return Number.parseFloat(cleaned.replace(/[.,]/g, "")) || 0;
   }
-  return Number.parseInt(text.replace(/\D/g, ""), 10) || 0;
+  return Number.parseFloat(cleaned.replace(",", ".")) || 0;
+}
+
+function parseMemberCount(value) {
+  const text = String(value || "").trim();
+  if (!text || text === "—") return 0;
+
+  const abbr = text.match(
+    /(?<!\d)(\d+(?:[.,]\d+)*)\s*(k|nghìn|nghin|ngàn|ngan|m|triệu|trieu|tr|b|tỷ|ty)(?![a-zA-Z\u00C0-\u1EF9])/i
+  );
+  if (abbr) {
+    const amount = normalizeCountNumber(abbr[1]);
+    const unit = abbr[2].toLowerCase();
+    if (["b", "tỷ", "ty"].includes(unit)) return amount * 1_000_000_000;
+    if (["m", "triệu", "trieu", "tr"].includes(unit)) return amount * 1_000_000;
+    return amount * 1_000;
+  }
+
+  const plain = text.match(/(?<!\d)(\d{1,3}(?:[.,]\d{3})+|\d+)(?!\d)/);
+  if (!plain) return 0;
+  return Number.parseInt(plain[1].replace(/[.,]/g, ""), 10) || 0;
+}
+
+function parseDailyPostFrequency(value) {
+  const raw = String(value || "").trim();
+  if (!raw || raw === "—") return null;
+
+  const numMatch = raw.match(
+    /(?<!\d)(\d+(?:[.,]\d+)*)(?:\s*(k|nghìn|nghin|ngàn|ngan))?(?![a-zA-Z\u00C0-\u1EF9])/i
+  );
+  if (!numMatch) return null;
+  let count = normalizeCountNumber(numMatch[1]);
+  if (numMatch[2]) count *= 1_000;
+
+  const lowered = raw.toLowerCase();
+  if (/\b(ngày|ngay|day|days|hôm nay|hom nay|today|24\s*giờ|24\s*hours?|24h)\b/.test(lowered)) {
+    return count;
+  }
+  if (/\b(tuần|tuan|week|weeks)\b/.test(lowered)) {
+    return count / 7;
+  }
+  if (/\b(tháng|thang|month|months)\b/.test(lowered)) {
+    return count / 30;
+  }
+  if (/\b(năm|nam|year|years)\b/.test(lowered)) {
+    return count / 365;
+  }
+  return null;
 }
 
 /**
@@ -156,14 +202,13 @@ export default function GroupSourceSection({
         matchMembership = ["not_joined", "not joined", "not a member", "chưa tham gia", "chua tham gia"].includes(membershipStatus);
       }
 
-      // Lọc theo tần suất bài viết / ngày (ví dụ: "10+ bài viết/ngày", "25 bài/ngày")
+      // Lọc theo tần suất bài viết / ngày (quy đổi tuần/tháng về số bài mỗi ngày)
       let matchFrequency = true;
       if (frequencyFilter !== "all") {
-        const freqMatch = String(group.frequency || "").match(/(\d+)/);
-        const freqNum = freqMatch ? parseInt(freqMatch[1], 10) : 0;
-        const targetFreq = parseInt(frequencyFilter, 10);
-        if (!isNaN(targetFreq)) {
-          matchFrequency = freqNum >= targetFreq;
+        const targetFreq = Number.parseInt(frequencyFilter, 10);
+        if (!Number.isNaN(targetFreq)) {
+          const dailyRate = parseDailyPostFrequency(group.frequency);
+          matchFrequency = dailyRate !== null && dailyRate >= targetFreq;
         }
       }
 
@@ -286,6 +331,11 @@ export default function GroupSourceSection({
         account_uids: selectedScrapingAccounts.map((acc) => acc.uid).filter(Boolean),
       });
       const foundGroups = res?.groups || [];
+      if (setGroupFilter) setGroupFilter("");
+      setMemberFilter("all");
+      setGroupTypeFilter("all");
+      setFrequencyFilter("all");
+      setMembershipFilter("all");
       if (foundGroups.length > 0) {
         if (setCustomGroups) setCustomGroups(foundGroups);
         setSelectedGroupKeys(foundGroups.map((g) => g.key));
@@ -516,6 +566,7 @@ export default function GroupSourceSection({
             type="button"
             onClick={() => {
               if (includeMaxResults) setMaxResults("10");
+              if (!includeMaxResults && setGroupFilter) setGroupFilter("");
               setCurrentMember("all");
               setCurrentGroupType("all");
               setCurrentFrequency("all");
@@ -787,6 +838,54 @@ export default function GroupSourceSection({
 
         {shouldShowGroupTable && (
           <div className="mt-3 space-y-2">
+            {baseGroups.length > 0 && (
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="relative min-w-[220px] flex-1 sm:max-w-xs">
+                  <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-slate-400" />
+                  <Input
+                    value={groupFilter}
+                    onChange={(event) => setGroupFilter?.(event.target.value)}
+                    placeholder="Lọc nhanh theo tên hoặc đường dẫn..."
+                    aria-label="Lọc nhanh danh sách nhóm"
+                    className="h-8 pl-8 pr-7 text-xs"
+                  />
+                  {groupFilter.trim() && (
+                    <button
+                      type="button"
+                      onClick={() => setGroupFilter?.("")}
+                      title="Xóa từ khóa lọc"
+                      aria-label="Xóa từ khóa lọc"
+                      className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-slate-400 hover:text-slate-700"
+                    >
+                      <X className="size-3.5" />
+                    </button>
+                  )}
+                </div>
+                <div className="flex items-center gap-2">
+                  <span className="text-xs text-slate-500">
+                    Hiển thị <span className="font-semibold text-slate-700">{filteredGroups.length}</span>/{baseGroups.length} nhóm
+                  </span>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setShowResultFilters((current) => !current)}
+                    className={`h-8 px-2.5 text-xs ${showResultFilters || activeResultFilterCount > 0
+                      ? "border-primary/40 bg-blue-50 text-primary"
+                      : ""
+                      }`}
+                  >
+                    <ListFilter className="mr-1.5 size-3.5" /> Lọc kết quả
+                    {activeResultFilterCount > 0 && (
+                      <span className="ml-1 rounded-full bg-primary px-1.5 py-0.5 text-[10px] leading-none text-white">
+                        {activeResultFilterCount}
+                      </span>
+                    )}
+                  </Button>
+                </div>
+              </div>
+            )}
+
             {(showResultFilters || activeResultFilterCount > 0) &&
               renderGroupFilters(
                 "flex flex-wrap items-center gap-2 rounded-lg border border-slate-200 bg-white px-2.5 py-2"
@@ -930,20 +1029,21 @@ export default function GroupSourceSection({
                       <TableHead className="w-28 px-3 py-2 font-semibold">Loại</TableHead>
                       <TableHead className="w-32 px-3 py-2 font-semibold">Hoạt động</TableHead>
                       <TableHead className="w-28 px-3 py-2 font-semibold">Thành viên</TableHead>
+                      <TableHead className="w-28 px-3 py-2 font-semibold">Tham gia</TableHead>
                       <TableHead className="w-12 px-2 py-2" />
                     </TableRow>
                   </TableHeader>
                   <TableBody className="divide-y divide-slate-100">
                     {isSearching ? (
                       <TableRow>
-                        <TableCell colSpan={6} className="py-10 text-center text-slate-500">
+                        <TableCell colSpan={7} className="py-10 text-center text-slate-500">
                           <Loader2 className="mx-auto mb-2 animate-spin text-primary" size={20} />
                           <p className="text-sm">Đang quét nhóm Facebook...</p>
                         </TableCell>
                       </TableRow>
                     ) : filteredGroups.length === 0 ? (
                       <TableRow>
-                        <TableCell colSpan={6} className="py-10 text-center">
+                        <TableCell colSpan={7} className="py-10 text-center">
                           <div className="mx-auto mb-2 flex size-8 items-center justify-center rounded-full bg-slate-100 text-slate-400">
                             <AlertCircle className="size-4" />
                           </div>
@@ -953,7 +1053,12 @@ export default function GroupSourceSection({
                     ) : (
                       filteredGroups.map((group, idx) => {
                         const isSelected = selectedGroupKeys.includes(group.key);
-                        const isPublic = group.privacy === "public";
+                        const privacy = String(group.privacy || "unknown").trim().toLowerCase();
+                        const isPublic = ["public", "công khai", "cong khai"].includes(privacy);
+                        const isPrivate = ["private", "closed", "riêng tư", "rieng tu", "kiểm duyệt", "kiem duyet"].includes(privacy);
+                        const membership = String(group.membership_status || "unknown").trim().toLowerCase();
+                        const isJoined = ["joined", "member", "đã tham gia", "da tham gia"].includes(membership);
+                        const isNotJoined = ["not_joined", "not joined", "not a member", "chưa tham gia", "chua tham gia"].includes(membership);
                         const groupUrl = group.url || "";
                         return (
                           <TableRow
@@ -997,13 +1102,26 @@ export default function GroupSourceSection({
                               </div>
                             </TableCell>
                             <TableCell className="px-3 py-2">
-                              <span className={`inline-flex items-center gap-1 text-sm ${isPublic ? "text-emerald-600" : "text-amber-600"}`}>
-                                {isPublic ? <Globe size={16} /> : <Lock size={16} />}
-                                {isPublic ? "Công khai" : "Kiểm duyệt"}
+                              <span className={`inline-flex items-center gap-1 text-sm ${isPublic ? "text-emerald-600" : isPrivate ? "text-amber-600" : "text-slate-500"}`}>
+                                {isPublic ? <Globe size={16} /> : isPrivate ? <Lock size={16} /> : <AlertCircle size={16} />}
+                                {isPublic ? "Công khai" : isPrivate ? "Riêng tư" : "Chưa rõ"}
                               </span>
                             </TableCell>
                             <TableCell className="whitespace-nowrap px-3 py-2 text-slate-500">{group.frequency || "—"}</TableCell>
                             <TableCell className="whitespace-nowrap px-3 py-2 font-medium text-slate-600">{group.members || "—"}</TableCell>
+                            <TableCell className="whitespace-nowrap px-3 py-2 text-xs">
+                              {isJoined ? (
+                                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 font-medium text-emerald-700">
+                                  Đã tham gia
+                                </span>
+                              ) : isNotJoined ? (
+                                <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2 py-0.5 font-medium text-slate-600">
+                                  Chưa tham gia
+                                </span>
+                              ) : (
+                                <span className="text-slate-400">—</span>
+                              )}
+                            </TableCell>
                             <TableCell className="px-2 py-2 text-center">
                               <button
                                 type="button"

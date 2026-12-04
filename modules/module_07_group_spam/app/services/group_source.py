@@ -42,18 +42,69 @@ FORBIDDEN_GROUP_NAMES = {
 }
 
 
-def _parse_member_count_k(mem_raw: Any) -> float:
-    """Parse human-readable member count labels (e.g. '45K', '1.2M') into thousands."""
-    mem_digits = re.search(r"([\d]+([.,][\d]+)?)", str(mem_raw or ""))
-    if not mem_digits:
+def _normalize_count_number(raw_num: str) -> float:
+    cleaned = str(raw_num or "").strip()
+    if not cleaned:
         return 0.0
-    val = float(mem_digits.group(1).replace(",", "."))
-    upper_raw = str(mem_raw).upper()
-    if "M" in upper_raw:
-        return val * 1000
-    if "K" in upper_raw:
+    if re.fullmatch(r"\d{1,3}(?:[.,]\d{3})+", cleaned):
+        return float(cleaned.replace(".", "").replace(",", ""))
+    return float(cleaned.replace(",", "."))
+
+
+def _parse_member_count_k(mem_raw: Any) -> float:
+    """Parse human-readable member count labels (e.g. '45K', '1,2 tr', '150.000 thành viên') into thousands."""
+    raw = str(mem_raw or "").strip()
+    if not raw or raw == "—":
+        return 0.0
+
+    # Match abbreviated unit suffixes attached to the number (avoid matching 'm' inside 'members').
+    abbr_match = re.search(
+        r"(?<!\d)(\d+(?:[.,]\d+)*)\s*(k|nghìn|nghin|ngàn|ngan|m|triệu|trieu|tr|b|tỷ|ty)(?![a-zA-Z\u00C0-\u1EF9])",
+        raw,
+        flags=re.IGNORECASE,
+    )
+    if abbr_match:
+        val = _normalize_count_number(abbr_match.group(1))
+        unit = abbr_match.group(2).lower()
+        if unit in {"b", "tỷ", "ty"}:
+            return val * 1_000_000.0
+        if unit in {"m", "triệu", "trieu", "tr"}:
+            return val * 1000.0
         return val
-    return val / 1000 if val > 100 else val
+
+    plain_match = re.search(r"(?<!\d)(\d{1,3}(?:[.,]\d{3})+|\d+)(?!\d)", raw)
+    if not plain_match:
+        return 0.0
+    return int(plain_match.group(1).replace(".", "").replace(",", "")) / 1000.0
+
+
+def _parse_daily_post_frequency(freq_raw: Any) -> Optional[float]:
+    """Normalize Facebook post activity text (per day/week/month/year) to posts/day."""
+    raw = str(freq_raw or "").strip()
+    if not raw or raw == "—":
+        return None
+
+    num_match = re.search(
+        r"(?<!\d)(\d+(?:[.,]\d+)*)(?:\s*(k|nghìn|nghin|ngàn|ngan))?(?![a-zA-Z\u00C0-\u1EF9])",
+        raw,
+        flags=re.IGNORECASE,
+    )
+    if not num_match:
+        return None
+    count = _normalize_count_number(num_match.group(1))
+    if num_match.group(2):
+        count *= 1000.0
+
+    lowered = raw.lower()
+    if re.search(r"\b(ngày|ngay|day|days|hôm nay|hom nay|today|24\s*giờ|24\s*hours?|24h)\b", lowered):
+        return count
+    if re.search(r"\b(tuần|tuan|week|weeks)\b", lowered):
+        return count / 7.0
+    if re.search(r"\b(tháng|thang|month|months)\b", lowered):
+        return count / 30.0
+    if re.search(r"\b(năm|nam|year|years)\b", lowered):
+        return count / 365.0
+    return None
 
 
 def _item_matches_search_filters(
@@ -90,7 +141,7 @@ def _item_matches_search_filters(
     if member_filter == "100k" and mem_num < 100:
         return False
 
-    privacy = str(item.get("privacy") or "public").strip().lower()
+    privacy = str(item.get("privacy") or "unknown").strip().lower()
     if group_type == "public" and privacy != "public":
         return False
     if group_type == "private" and privacy != "private":
@@ -104,12 +155,11 @@ def _item_matches_search_filters(
 
     if frequency_filter and frequency_filter != "all":
         freq = str(item.get("frequency") or "").strip()
-        if allow_unknown_frequency and freq in {"", "—"}:
-            return True
-        freq_match = re.search(r"(\d+)", freq)
-        freq_val = int(freq_match.group(1)) if freq_match else 0
+        daily_rate = _parse_daily_post_frequency(freq)
+        if daily_rate is None:
+            return bool(allow_unknown_frequency and freq in {"", "—"})
         filter_match = re.search(r"(\d+)", str(frequency_filter))
-        if filter_match and freq_val < int(filter_match.group(1)):
+        if filter_match and daily_rate < float(filter_match.group(1)):
             return False
 
     return True
@@ -467,18 +517,68 @@ def scrape_real_groups_via_browser(
 
         res.is_unavailable = /bạn hiện không xem được nội dung này|this content isn't available|content isn't available right now|trang này không khả dụng|this page isn't available|liên kết này có thể bị hỏng|this link may be broken|nội dung này hiện không khả dụng/i.test(bodyText);
         res.is_login_or_checkpoint = /\\/login|\\/checkpoint/i.test(window.location.pathname || '');
-        res.is_private = /riêng tư|private/i.test(text);
-        res.is_public = /công khai|public/i.test(text);
+        const headerArea = (mainArea.querySelector('h1')?.closest('div')?.parentElement || mainArea);
+        const headerLines = (headerArea ? headerArea.innerText : text)
+          .slice(0, 1500)
+          .split('\\n')
+          .map(l => l.trim())
+          .filter(Boolean);
 
-        const memMatch = text.match(/([\\d.,]+\\s*[KMBkmb]?)\\s*(?:members?|thành viên)/i);
-        res.members = memMatch ? memMatch[1].trim() : '';
+        let isPrivate = false;
+        let isPublic = false;
+        for (const hLine of headerLines) {
+          const tokens = hLine.toLowerCase().split(/[·•|]/).map(t => t.trim()).filter(Boolean);
+          for (const tok of tokens) {
+            if (/^(nhóm riêng tư|riêng tư|nhóm kín|private|private group|closed|closed group)$/.test(tok)) {
+              isPrivate = true;
+            } else if (/^(nhóm công khai|công khai|public|public group)$/.test(tok)) {
+              isPublic = true;
+            }
+          }
+          if (isPrivate || isPublic) break;
+        }
+        if (!isPrivate && !isPublic) {
+          const cleanText = text.replace(/quyền riêng tư|privacy policy|chính sách quyền riêng tư/gi, '');
+          isPrivate = /\\b(nhóm riêng tư|private group|nhóm kín|closed group)\\b/i.test(cleanText);
+          isPublic = /\\b(nhóm công khai|public group)\\b/i.test(cleanText);
+        }
+        res.is_private = isPrivate;
+        res.is_public = isPublic;
 
-        const freqMatch = text.match(/([\\d.,]+\\+?\\s*(bài|bài viết|posts)?\\s*(\\/|\\s*mỗi\\s*|\\s*trên\\s*|\\s*a\\s*)(ngày|day|tháng|month))/i) ||
-                          text.match(/([\\d.,]+\\+?\\s*(bài viết mới|bài mới|new posts)\\s*(hôm nay|today))/i);
+        const memMatch = text.match(/([\\d]+(?:[.,][\\d]+)*\\s*(?:k|triệu|trieu|nghìn|nghin|ngàn|ngan|tr|m|b|tỷ|ty)?)\\s*(?:members?|thành viên)/i);
+        if (memMatch) {
+          const norm = memMatch[1]
+            .toUpperCase()
+            .replace(/NGHÌN|NGHIN|NGÀN|NGAN/g, 'K')
+            .replace(/TRIỆU|TRIEU|TR/g, 'M')
+            .replace(/TỶ|TY/g, 'B')
+            .replace(/\\s+/g, '');
+          res.members = /[KMB]$/.test(norm) ? norm : norm + ' thành viên';
+        } else {
+          res.members = '';
+        }
+
+        const freqMatch =
+          text.match(/([\\d]+(?:[.,][\\d]+)*\\s*(?:k|nghìn)?\\+?\\s*(?:bài viết mới|bài mới|bài viết|bài|new posts?|posts?)?\\s*(?:\\/|mỗi|trên|một|1|trong|per|a)?\\s*(?:ngày|day|tuần|week|tháng|month|năm|year))/i) ||
+          text.match(/(hôm nay có\\s+[\\d.,]+\\s+bài viết mới|[\\d.,]+\\s+(?:bài viết mới|bài mới|new posts?)\\s*(?:hôm nay|today))/i);
         res.frequency = freqMatch ? freqMatch[0].trim() : '';
 
-        res.is_joined = /\\b(joined|đã tham gia)\\b/i.test(text);
-        res.is_not_joined = /\\b(join group|join|tham gia nhóm|tham gia)\\b/i.test(text);
+        let joinedByBtn = false;
+        let notJoinedByBtn = false;
+        const headerButtons = Array.from((headerArea || mainArea).querySelectorAll('[role="button"], button, a[role="button"]'));
+        for (const btn of headerButtons) {
+          const label = ((btn.getAttribute('aria-label') || '') + ' ' + (btn.innerText || '')).toLowerCase().replace(/\\s+/g, ' ').trim();
+          if (!label || /hủy yêu cầu|cancel request|requested|đã gửi yêu cầu/.test(label)) continue;
+          if (/^(đã tham gia|joined|truy cập|visit|mời|invite)(\\b|\\s|$)/.test(label)) {
+            joinedByBtn = true;
+            break;
+          }
+          if (/^(tham gia nhóm|join group|tham gia|join)(\\b|\\s|$)/.test(label)) {
+            notJoinedByBtn = true;
+          }
+        }
+        res.is_joined = joinedByBtn;
+        res.is_not_joined = !joinedByBtn && notJoinedByBtn;
         return res;
         """
 
@@ -524,7 +624,7 @@ def scrape_real_groups_via_browser(
                 if scraped_name and scraped_name.lower() not in forbidden:
                     privacy = "private" if data.get("is_private") else ("public" if data.get("is_public") else "unknown")
                     members_label = data.get("members") or ""
-                    if members_label and not any(members_label.endswith(x) for x in ["K", "M", "B", "k", "m", "b"]):
+                    if members_label and not any(members_label.upper().endswith(x) for x in ["K", "M", "B"]) and "thành viên" not in members_label.lower():
                         members_label = f"{members_label} thành viên"
                     
                     status = "joined" if data.get("is_joined") else ("not_joined" if data.get("is_not_joined") else "unknown")
@@ -1230,57 +1330,110 @@ def _search_facebook_via_single_account(
             const menuNames = ['tất cả', 'bài viết trong nhóm', 'nhóm', 'bài viết', 'mọi người', 'trang', 'ảnh', 'video', 'tìm kiếm'];
             if (menuNames.includes(rawName)) continue;
             
-            let privacy = 'public';
+            let privacy = 'unknown';
             let privacyLocked = false;
             let membershipStatus = 'unknown';
             let members = '—';
             let frequency = '—';
 
-            for (const line of lines) {
+            // Kiểm tra nút hành động thực tế trong thẻ nhóm trước khi suy luận từ văn bản mô tả.
+            const actionEls = Array.from(container.querySelectorAll('[role="button"], button, a[role="button"]'));
+            for (const btn of actionEls) {
+                const btnText = (btn.innerText || '').toLowerCase().replace(/\\s+/g, ' ').trim();
+                const btnAria = (btn.getAttribute('aria-label') || '').toLowerCase().replace(/\\s+/g, ' ').trim();
+                for (const candidate of [btnText, btnAria]) {
+                    if (!candidate) continue;
+                    if (
+                        candidate.includes('hủy yêu cầu') ||
+                        candidate.includes('cancel request') ||
+                        candidate === 'requested' ||
+                        candidate === 'đã gửi yêu cầu'
+                    ) {
+                        continue;
+                    }
+                    if (
+                        candidate === 'truy cập' || candidate === 'visit' ||
+                        candidate === 'đã tham gia' || candidate === 'joined' ||
+                        candidate === 'xem nhóm' || candidate === 'view group' ||
+                        /^(truy cập|visit|đã tham gia|joined)(\\s|$)/.test(candidate)
+                    ) {
+                        membershipStatus = 'joined';
+                        break;
+                    }
+                    if (
+                        candidate === 'tham gia nhóm' || candidate === 'join group' ||
+                        candidate === 'tham gia' || candidate === 'join' ||
+                        candidate === 'chưa tham gia' || candidate === 'not joined'
+                    ) {
+                        membershipStatus = 'not_joined';
+                        break;
+                    }
+                }
+                if (membershipStatus !== 'unknown') break;
+            }
+
+            for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
+                const line = lines[lineIdx];
                 const lower = line.toLowerCase();
                 const trimmed = lower.trim();
+
+                // Chỉ phân tích các token phân tách bằng · / • / | hoặc dòng badge độc lập để tránh khớp nhầm tên nhóm/mô tả.
                 if (!privacyLocked) {
-                    const isPrivateBadge = (
-                        trimmed === 'riêng tư' || trimmed === 'private' ||
-                        trimmed.includes('nhóm riêng tư') || trimmed.includes('private group') ||
-                        trimmed.includes('nhóm kín') || trimmed.includes('closed group')
-                    );
-                    const isPublicBadge = (
-                        trimmed === 'công khai' || trimmed === 'public' ||
-                        trimmed.includes('nhóm công khai') || trimmed.includes('public group')
-                    );
-                    if (isPrivateBadge) {
-                        privacy = 'private';
-                        privacyLocked = true;
-                    } else if (isPublicBadge) {
-                        privacy = 'public';
-                        privacyLocked = true;
-                    } else if (lower.includes('riêng tư') || lower.includes('private')) {
-                        privacy = 'private';
-                    } else if (lower.includes('công khai') || lower.includes('public')) {
-                        if (privacy !== 'private') {
+                    const tokens = trimmed.split(/[·•|]/).map(t => t.trim()).filter(Boolean);
+                    for (const tok of tokens) {
+                        if (/^(nhóm riêng tư|riêng tư|nhóm kín|private|private group|closed|closed group)$/.test(tok)) {
+                            privacy = 'private';
+                            privacyLocked = true;
+                            break;
+                        }
+                        if (/^(nhóm công khai|công khai|public|public group)$/.test(tok)) {
+                            privacy = 'public';
+                            privacyLocked = true;
+                            break;
+                        }
+                    }
+                    if (!privacyLocked && lineIdx > 0) {
+                        const cleanLine = lower.replace(/quyền riêng tư|privacy policy|chính sách quyền riêng tư/g, '');
+                        if (/\\b(nhóm riêng tư|private group|nhóm kín|closed group)\\b/.test(cleanLine)) {
+                            privacy = 'private';
+                        } else if (/\\b(nhóm công khai|public group)\\b/.test(cleanLine)) {
                             privacy = 'public';
                         }
                     }
                 }
-                if (lower.includes('đã tham gia') || lower === 'joined') {
-                    membershipStatus = 'joined';
-                } else if (
-                    lower.includes('chưa tham gia') || lower.includes('not joined') ||
-                    lower.includes('tham gia nhóm') || lower.includes('join group') ||
-                    lower === 'tham gia' || lower === 'join'
-                ) {
-                    membershipStatus = 'not_joined';
+
+                if (membershipStatus === 'unknown') {
+                    const tokens = trimmed.split(/[·•|]/).map(t => t.trim()).filter(Boolean);
+                    for (const tok of tokens) {
+                        if (/^(đã tham gia|joined|truy cập|visit)$/.test(tok)) {
+                            membershipStatus = 'joined';
+                            break;
+                        }
+                        if (/^(chưa tham gia|not joined|tham gia nhóm|join group|tham gia|join)$/.test(tok)) {
+                            membershipStatus = 'not_joined';
+                            break;
+                        }
+                    }
                 }
-                // Tìm số thành viên (vd: 120K thành viên, 50 nghìn thành viên, 1.2M members)
-                const memMatch = line.match(/([\\d]+([.,][\\d]+)?\\s*(k|triệu|nghìn|tr|m)?)\\s*(thành viên|members)/i);
+
+                // Tìm số thành viên (vd: 120K thành viên, 50 nghìn thành viên, 1,2 tr thành viên, 150.000 thành viên, 1.2M members)
+                const memMatch = line.match(/([\\d]+(?:[.,][\\d]+)*\\s*(?:k|triệu|trieu|nghìn|nghin|ngàn|ngan|tr|m|b|tỷ|ty)?)\\s*(thành viên|members?)/i);
                 if (memMatch) {
-                    members = memMatch[1].toUpperCase().replace('NGHÌN', 'K').replace('TRIỆU', 'M').replace(/\\s+/g, '') + (memMatch[1].match(/[a-zA-Z]/) ? '' : ' thành viên');
+                    const norm = memMatch[1]
+                        .toUpperCase()
+                        .replace(/NGHÌN|NGHIN|NGÀN|NGAN/g, 'K')
+                        .replace(/TRIỆU|TRIEU|TR/g, 'M')
+                        .replace(/TỶ|TY/g, 'B')
+                        .replace(/\\s+/g, '');
+                    members = /[KMB]$/.test(norm) ? norm : norm + ' thành viên';
                 }
-                // Tìm tần suất bài đăng
-                const freqMatch = line.match(/([\\d]+\\+?\\s*(bài|bài viết|posts)?\\s*(\\/|\\s*a\\s*|\\s*mỗi\\s*|\\s*trên\\s*)(ngày|day|tuần|week))/i);
+
+                // Tìm tần suất bài đăng (hỗ trợ ngày/tuần/tháng/năm, dấu phân cách hàng nghìn và chữ K)
+                const freqMatch =
+                    line.match(/([\\d]+(?:[.,][\\d]+)*\\s*(?:k|nghìn)?\\+?\\s*(?:bài viết mới|bài mới|bài viết|bài|new posts?|posts?)?\\s*(?:\\/|mỗi|trên|một|1|trong|per|a)?\\s*(?:ngày|day|tuần|week|tháng|month|năm|year))/i) ||
+                    line.match(/(hôm nay có\\s+[\\d.,]+\\s+bài viết mới|[\\d.,]+\\s+(?:bài viết mới|bài mới|new posts?)\\s*(?:hôm nay|today))/i);
                 if (freqMatch) {
-                    frequency = freqMatch[0];
+                    frequency = freqMatch[0].trim();
                 }
             }
             
@@ -1302,7 +1455,7 @@ def _search_facebook_via_single_account(
             for value in (member_filter, group_type, membership_filter, frequency_filter)
         )
         target_matches = (
-            min(max_results * 2, max_results + 50)
+            min(max_results * 3, max_results + 60)
             if (include_activity and frequency_filter and frequency_filter != "all")
             else max_results
         )
@@ -1359,6 +1512,14 @@ def _search_facebook_via_single_account(
             is_already_posted = (group_key.lower() in posted_set) or (clean_url.lower() in posted_set)
             mem_raw = item.get("members") or "—"
             mem_k = _parse_member_count_k(mem_raw)
+            if mem_k >= 1000:
+                mem_display = f"{mem_k / 1000:.1f}M"
+            elif mem_k >= 1:
+                mem_display = f"{mem_k:.1f}K"
+            elif mem_k > 0:
+                mem_display = f"{int(round(mem_k * 1000))} thành viên"
+            else:
+                mem_display = str(mem_raw)
 
             grp_dict = {
                 "id": f"{len(parsed_groups) + 1:02d}",
@@ -1367,8 +1528,8 @@ def _search_facebook_via_single_account(
                 "url": clean_url,
                 "uid": uid,
                 "frequency": item.get("frequency") or "—",
-                "members": f"{mem_k:.1f}K" if mem_k else str(mem_raw),
-                "privacy": item.get("privacy") or "public",
+                "members": mem_display,
+                "privacy": item.get("privacy") or "unknown",
                 "membership_status": item.get("membership_status") or "unknown",
                 "already_posted": is_already_posted,
                 "mem_num": mem_k,
@@ -1378,11 +1539,36 @@ def _search_facebook_via_single_account(
                 break
 
         if include_activity:
+            confirmed_count = sum(
+                1
+                for group in parsed_groups
+                if _item_matches_search_filters(
+                    group,
+                    keyword=clean_keyword,
+                    member_filter=member_filter,
+                    group_type=group_type,
+                    membership_filter=membership_filter,
+                    frequency_filter=frequency_filter,
+                    allow_unknown_frequency=False,
+                )
+            )
             for group in parsed_groups:
+                if confirmed_count >= max_results:
+                    break
                 if group["frequency"] in {"", "—"}:
                     activity = read_group_activity_from_about(driver, group["uid"])
                     if activity:
                         group["frequency"] = activity
+                        if _item_matches_search_filters(
+                            group,
+                            keyword=clean_keyword,
+                            member_filter=member_filter,
+                            group_type=group_type,
+                            membership_filter=membership_filter,
+                            frequency_filter=frequency_filter,
+                            allow_unknown_frequency=False,
+                        ):
+                            confirmed_count += 1
 
         keep_driver = reusable_driver
         return parsed_groups
