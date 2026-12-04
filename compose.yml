@@ -5,29 +5,26 @@ x-logging: &default-logging
     max-file: "3"
 services:
   app:
-    image: ${appImage:-ghcr.io/adaagencygroup-boop/fb-automator-core/app:latest}
-    build: .
+    image: app
+    build: ./server/backend
     container_name: app
     restart: unless-stopped
     logging: *default-logging
     env_file:
-      - .env
+      - server/.env
     environment:
       ENGINE_HOST: 0.0.0.0
       ENGINE_PORT: "28129"
+      FB_RUNTIME_MODE: server
       DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      BACKUP_DIR: /app/backup
       CORS_ORIGINS: ${CORS_ORIGINS:-https://admin.adagroupservice.com,https://adagroupservice.com,https://www.adagroupservice.com}
     volumes:
-      - downloads:/app/downloads
-      - storage:/app/uploads
-      - data:/app/data
-      - logs:/app/logs
+      - ./backup:/app/backup
     ports:
       - "127.0.0.1:28129:28129"
     depends_on:
       postgres:
-        condition: service_healthy
-      redis:
         condition: service_healthy
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:28129/api/health', timeout=3)"]
@@ -38,17 +35,17 @@ services:
     deploy:
       resources:
         limits:
-          cpus: '1.5'
-          memory: 768M
+          cpus: '1.0'
+          memory: 512M
         reservations:
-          cpus: '0.2'
-          memory: 256M
+          cpus: '0.15'
+          memory: 160M
     networks:
       - net
   admin:
     image: admin
     build:
-      context: ./admin
+      context: ./server/admin
       target: runner
       args:
         NEXT_PUBLIC_URL: ${NEXT_PUBLIC_URL:-https://admin.adagroupservice.com}
@@ -79,12 +76,12 @@ services:
     networks:
       - net
   postgres:
-    image: postgres:18
+    image: postgres:19
     container_name: postgres
     restart: unless-stopped
     logging: *default-logging
     env_file:
-      - .env
+      - server/.env
     environment:
       POSTGRES_DB: ${POSTGRES_DB}
       POSTGRES_USER: ${POSTGRES_USER}
@@ -92,23 +89,25 @@ services:
     command:
       - postgres
       - -c
-      - shared_buffers=128MB
+      - shared_buffers=256MB
       - -c
       - work_mem=4MB
       - -c
-      - max_connections=100
+      - max_connections=150
       - -c
-      - effective_cache_size=384MB
+      - effective_cache_size=512MB
       - -c
-      - maintenance_work_mem=32MB
+      - maintenance_work_mem=64MB
       - -c
       - random_page_cost=1.1
       - -c
       - checkpoint_completion_target=0.9
+      - -c
+      - idle_in_transaction_session_timeout=60000
+      - -c
+      - lock_timeout=15000
     volumes:
       - pg:/var/lib/postgresql
-    ports:
-      - "5432:5432"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-postgres}"]
       interval: 10s
@@ -118,38 +117,15 @@ services:
     deploy:
       resources:
         limits:
-          cpus: '0.8'
-          memory: 384M
+          cpus: '1.5'
+          memory: 768M
         reservations:
           cpus: '0.2'
-          memory: 128M
-    networks:
-      - net
-  redis:
-    image: redis:8-alpine
-    container_name: redis
-    restart: unless-stopped
-    logging: *default-logging
-    command: redis-server --maxmemory 96mb --maxmemory-policy allkeys-lru --save 900 1
-    volumes:
-      - redis:/data
-    healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
-      interval: 10s
-      timeout: 3s
-      retries: 5
-    deploy:
-      resources:
-        limits:
-          cpus: '1.0'
-          memory: 128M
-        reservations:
-          cpus: '0.05'
-          memory: 24M
+          memory: 192M
     networks:
       - net
   nginx:
-    image: nginx:1.27-alpine
+    image: nginx:alpine
     container_name: nginx
     restart: unless-stopped
     logging: *default-logging
@@ -159,8 +135,7 @@ services:
     volumes:
       - ./devops/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
       - ./devops/nginx/ssl:/etc/nginx/ssl:ro
-      - ./landing:/var/app/landing:ro
-      - storage:/var/app/storage:ro
+      - ./server/landing:/var/app/landing:ro
     depends_on:
       app:
         condition: service_healthy
@@ -183,11 +158,6 @@ services:
       - net
 volumes:
   pg:
-  redis:
-  storage:
-  data:
-  downloads:
-  logs:
 networks:
   net:
     driver: bridge

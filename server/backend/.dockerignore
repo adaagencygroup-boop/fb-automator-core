@@ -1,0 +1,8 @@
+**/__pycache__
+.dockerignore
+**/*.py[cod]
+Dockerfile
+**/*.log
+.env.*
+.venv
+.env

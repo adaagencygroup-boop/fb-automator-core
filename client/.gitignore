@@ -1,0 +1,10 @@
+node_modules/
+__pycache__/
+downloads/
+*.py[cod]
+uploads/
+.venv/
+*.log
+data/
+logs/
+.env

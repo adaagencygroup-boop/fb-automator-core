@@ -1,0 +1,7 @@
+*.tsbuildinfo
+__pycache__/
+*.py[cod]
+.venv/
+*.log
+logs/
+.env

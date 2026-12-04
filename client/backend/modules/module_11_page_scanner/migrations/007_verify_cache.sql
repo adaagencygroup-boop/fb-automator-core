@@ -1,0 +1,6 @@
+CREATE TABLE IF NOT EXISTS page_scanner_verify_cache (
+  cache_key VARCHAR(255) PRIMARY KEY,
+  kind VARCHAR(20) NOT NULL,
+  result TEXT NOT NULL,
+  checked_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);

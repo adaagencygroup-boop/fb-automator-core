@@ -14,83 +14,76 @@ jobs:
       - name: Check Actor
         env:
           ACTOR: ${{ github.actor }}
-          # Danh sách người được chạy Release, cách nhau dấu phẩy (có thể đặt qua biến repo RELEASE_ALLOWED_ACTOR)
-          ALLOWED: ${{ vars.RELEASE_ALLOWED_ACTOR || 'peterphenikaa,TrBinhDev' }}
+          ALLOWED: peterphenikaa,TrBinhDev,VAK42
         run: |
-          echo "Actor=$ACTOR Allowed=$ALLOWED"
           if ! echo ",${ALLOWED// /}," | grep -qi ",$ACTOR,"; then
-            echo "::error::Chỉ @${ALLOWED//,/, @} Dc Chạy Desktop Release (Tag/Workflow Dispatch). Actor Hiện Tại: @$ACTOR"
+            echo "::error::Chi @${ALLOWED//,/, @} Duoc Chay Desktop Release. Actor: @$ACTOR"
             exit 1
           fi
   buildDesktop:
-    name: Build ${{ matrix.platform }} Application
+    name: Build Windows Application
     needs: authorizeRelease
-    runs-on: ${{ matrix.runner }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - platform: Windows
-            runner: windows-latest
-            config: src-tauri/tauri.conf.json
+    runs-on: windows-latest
     steps:
       - name: Checkout Code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: npm
           cache-dependency-path: |
-            tauri/package-lock.json
-            frontend/package-lock.json
+            client/tauri/package-lock.json
+            client/frontend/package-lock.json
       - name: Setup Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
           cache: "pip"
-      - name: Install Python Dependencies
+          cache-dependency-path: client/backend/requirements.txt
+      - name: Install Python Deps
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -r requirements.txt
+          python -m pip install -r client/backend/requirements.txt
           python -m pip uninstall -y simplejson || true
-      - name: Install Root & Frontend Dependencies
+      - name: Install Frontend & Tauri Deps
         run: |
-          npm --prefix tauri ci
-          npm --prefix frontend ci
-      - name: Test Native Packaging & Storage
-        env:
-          PYTHONPATH: ${{ github.workspace }}
-        run: python -m unittest discover -s tauri -p test.py
-      - name: Write Desktop .env For Windows Sidecar Bundle
-        if: runner.os == 'Windows'
+          npm --prefix client/tauri ci
+          npm --prefix client/frontend ci
+      - name: Write Desktop .env
         shell: pwsh
         env:
           DESKTOP_ENV_FILE: ${{ secrets.DESKTOP_ENV_FILE }}
         run: |
-          if ([string]::IsNullOrWhiteSpace($env:DESKTOP_ENV_FILE)) {
-            throw "Thiếu GitHub Secret DESKTOP_ENV_FILE — Paste Nguyên Nội Dung File .env Production Vào Secret Này"
+          $lines = New-Object System.Collections.Generic.List[string]
+          $lines.Add("FB_RUNTIME_MODE=local")
+          $hasAuthURL = $false
+          if (-not [string]::IsNullOrWhiteSpace($env:DESKTOP_ENV_FILE)) {
+            foreach ($raw in ($env:DESKTOP_ENV_FILE -split "`r?`n")) {
+              $trimmed = $raw.Trim()
+              if ([string]::IsNullOrWhiteSpace($trimmed) -or $trimmed.StartsWith("#")) { continue }
+              if ($trimmed -match '^(FB_RUNTIME_MODE|DATABASE_URL|JWT_SECRET|ADMIN_PASSWORD)\s*=') { continue }
+              if ($trimmed -match '^AUTH_SERVER_URL\s*=') { $hasAuthURL = $true }
+              $lines.Add($trimmed)
+            }
           }
-          if ($env:DESKTOP_ENV_FILE -notmatch 'DATABASE_URL\s*=\s*.*postgresql') {
-            throw "DESKTOP_ENV_FILE Phải Có DATABASE_URL=postgresql://..."
+          if (-not $hasAuthURL) {
+            $lines.Add("AUTH_SERVER_URL=https://admin.adagroupservice.com")
           }
           [System.IO.File]::WriteAllText(
-            (Join-Path $pwd ".env"),
-            $env:DESKTOP_ENV_FILE.Trim() + "`n",
+            (Join-Path $pwd "client/.env.desktop"),
+            ($lines -join "`n") + "`n",
             [System.Text.UTF8Encoding]::new($false)
           )
-          Write-Host "Wrote .env For PyInstaller (DATABASE_URL PostgreSQL OK)"
       - name: Build Python Sidecar Binary
-        run: |
-          python scripts/build_sidecar.py
+        run: python client/scripts/build_sidecar.py
         env:
           PYTHONUTF8: "1"
           PYTHONIOENCODING: utf-8
       - name: Build Tauri Desktop Package
-        run: |
-          npm --prefix tauri run tauri:build -- --config ${{ matrix.config }}
+        run: npm --prefix client/tauri run tauri:build -- --config src-tauri/tauri.conf.json
         env:
           CI: false
           NEXT_TELEMETRY_DISABLED: 1
@@ -101,57 +94,42 @@ jobs:
       - name: Upload Installer Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: FB-Automator-${{ matrix.platform }}-Installer
+          name: FB Automator Windows Installer
           if-no-files-found: error
           path: |
-            tauri/src-tauri/target/release/bundle/msi/*.msi
-            tauri/src-tauri/target/release/bundle/msi/*.sig
-            tauri/src-tauri/target/release/bundle/msi/*.zip
-            tauri/src-tauri/target/release/bundle/nsis/*.exe
-            tauri/src-tauri/target/release/bundle/nsis/*.sig
-            tauri/src-tauri/target/release/bundle/nsis/*.zip
+            client/tauri/src-tauri/target/release/bundle/nsis/*.exe
+            client/tauri/src-tauri/target/release/bundle/nsis/*.sig
+            client/tauri/src-tauri/target/release/bundle/nsis/*.zip
   publishRelease:
-    name: Publish GitHub Release + latest.json
+    name: Publish GitHub Release
     needs: buildDesktop
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-26.04
     steps:
       - name: Checkout Code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
       - name: Setup Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - name: Download All Installer Artifacts
+      - name: Download Installer Artifacts
         uses: actions/download-artifact@v4
         with:
-          path: release-artifacts
-          pattern: FB-Automator-*-Installer
-          merge-multiple: true
-      - name: Build latest.json
+          path: releaseArtifacts
+          name: FB Automator Windows Installer
+      - name: Build Release Manifest
         run: |
-          VERSION="${GITHUB_REF_NAME#v}"
-          python scripts/build_latest_json.py \
-            --version "$VERSION" \
-            --tag "$GITHUB_REF_NAME" \
-            --repo "${{ github.repository }}" \
-            --notes "Desktop Release $GITHUB_REF_NAME" \
-            --artifact-dir release-artifacts \
-            --out latest.json
-          echo "---- latest.json ----"
-          cat latest.json
+          releaseVersion="${GITHUB_REF_NAME#v}"
+          python client/scripts/build_latest_json.py --version "$releaseVersion" --tag "$GITHUB_REF_NAME" --repo "${{ github.repository }}" --notes "Desktop Release $GITHUB_REF_NAME" --artifact-dir releaseArtifacts --out latest.json
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.ref_name }}
           name: FB Page Automator ${{ github.ref_name }}
-          body: |
-            Desktop Build From Tag `${{ github.ref_name }}`
-            - Installer Assets Attached Below
-            - `latest.json` Is Consumed By The In-App Tauri Updater
+          body: Desktop Build `${{ github.ref_name }}`
           files: |
             latest.json
-            release-artifacts/**
+            releaseArtifacts/**
           fail_on_unmatched_files: false
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
