@@ -166,9 +166,7 @@ export default function Sidebar({ activeTab, open = true, onNavigate, user, now 
           <h1 className="font-sans text-[13.5px] leading-[16.88px] font-bold text-slate-800 truncate">
             ADA Facebook Automator
           </h1>
-          <p className="text-[10px] leading-[15px] font-medium tracking-[-0.25px] text-slate-500 truncate">
-            Batching &amp; Key Rotation System
-          </p>
+        
         </div>
       </div>
 
