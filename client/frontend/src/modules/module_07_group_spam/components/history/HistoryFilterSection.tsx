@@ -1,9 +1,14 @@
 "use client";
 import React from "react";
 import { AlertCircle, CalendarDays, RotateCcw, Search } from "lucide-react";
-import { Button } from "../ui";
-import { Card } from "../ui";
-import { Input } from "../ui";
+import { Button as SharedButton } from "@/components/ui/button";
+import { Card as SharedCard } from "@/components/ui/card";
+import { Input as SharedInput } from "@/components/ui/input";
+const Button = SharedButton as any;
+const Card = SharedCard as any;
+const Input = SharedInput as any;
+
+
 export default function HistoryFilterSection({
   searchTerm,
   onSearchChange,

@@ -1,8 +1,11 @@
 "use client";
 import React from "react";
 import { RefreshCw } from "lucide-react";
-import { Input } from "../ui";
-import { Textarea } from "../ui";
+import { Input as SharedInput } from "@/components/ui/input";
+import { Textarea as SharedTextarea } from "@/components/ui/textarea";
+const Input = SharedInput as any;
+const Textarea = SharedTextarea as any;
+
 import { SectionCard, Field } from "../common";
 export default function CampaignInfoSection({
   campaignName,
@@ -25,13 +28,15 @@ export default function CampaignInfoSection({
             <RefreshCw className="size-4 shrink-0 text-blue-600" />
             <div>
               <p className="font-semibold">Chỉnh sửa chiến dịch</p>
-              <p className="text-[11px] text-blue-600">
-                Đang chỉnh sửa cấu hình <strong>{campaignName}</strong>. Khi bắt đầu, hệ thống sẽ tạo lượt chạy mới và giữ nguyên lịch sử cũ.
+              <p className="text-xs text-blue-600">
+                Đang chỉnh sửa cấu hình <strong>{campaignName}</strong>. Khi bắt
+                đầu, hệ thống sẽ tạo lượt chạy mới và giữ nguyên lịch sử cũ.
               </p>
             </div>
           </div>
         )}
         <div>
+          {/* input for campaign name */}
           <Field label="Tên chiến dịch" htmlFor="group-campaign-name" required>
             <Input
               id="group-campaign-name"
@@ -45,7 +50,7 @@ export default function CampaignInfoSection({
           </Field>
         </div>
         <div className="mt-3">
-          <Field label="Mô tả ngắn (không bắt buộc)" htmlFor="group-campaign-description">
+          <Field label="Mô tả ngắn " htmlFor="group-campaign-description">
             <Textarea
               id="group-campaign-description"
               rows={2}

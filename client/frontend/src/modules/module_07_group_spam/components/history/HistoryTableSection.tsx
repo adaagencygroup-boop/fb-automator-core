@@ -9,17 +9,22 @@ import {
   RotateCcw,
   XCircle,
 } from "lucide-react";
-import { Button } from "../ui";
-import { Card } from "../ui";
-import { Skeleton } from "../ui";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "../ui";
+import { Button as SharedButton } from "@/components/ui/button";
+import { Card as SharedCard } from "@/components/ui/card";
+import { Skeleton as SharedSkeleton } from "@/components/ui/skeleton";
+import { Table as SharedTable, TableBody as SharedTableBody, TableCell as SharedTableCell, TableHead as SharedTableHead, TableHeader as SharedTableHeader, TableRow as SharedTableRow } from "@/components/ui/table";
+const Button = SharedButton as any;
+const Card = SharedCard as any;
+const Skeleton = SharedSkeleton as any;
+const Table = SharedTable as any;
+const TableBody = SharedTableBody as any;
+const TableCell = SharedTableCell as any;
+const TableHead = SharedTableHead as any;
+const TableHeader = SharedTableHeader as any;
+const TableRow = SharedTableRow as any;
+
+
+
 export function taskStatusLabel(status) {
   return status === "SUCCESS" ? "Thành công" : "Thất bại";
 }

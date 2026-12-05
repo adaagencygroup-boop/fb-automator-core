@@ -1,8 +1,11 @@
 "use client";
 import React from "react";
 import { Check, Info, Pause, Play, Save, Square, PlusCircle } from "lucide-react";
-import { Card } from "../ui";
-import { Button } from "../ui";
+import { Card as SharedCard } from "@/components/ui/card";
+import { Button as SharedButton } from "@/components/ui/button";
+const Card = SharedCard as any;
+const Button = SharedButton as any;
+
 export default function GroupActionBar({
   runState = "idle",
   canStart = false,

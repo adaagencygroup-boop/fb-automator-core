@@ -9,6 +9,7 @@ import {
   useGroupHistoryCampaignOptions,
   useOpenGroupHistoryRecord,
 } from "../../queries/queries";
+import { useCommentHistory } from "../../queries/comment.queries";
 import QueryFeedback from "../QueryFeedback";
 import HistoryStatsSection from "./HistoryStatsSection";
 import HistoryFilterSection from "./HistoryFilterSection";
@@ -74,7 +75,18 @@ export default function GroupHistoryModule() {
     page_size: pageSize,
     include_campaigns: false,
   };
-  const historyQuery = useGroupHistory(params, !dateError);
+  const isCommentFilter = seedingType === "COMMENT";
+  const generalHistoryQuery = useGroupHistory(
+    params,
+    !dateError && !isCommentFilter,
+  );
+  const commentHistoryQuery = useCommentHistory(
+    params,
+    !dateError && isCommentFilter,
+  );
+  const historyQuery = isCommentFilter
+    ? commentHistoryQuery
+    : generalHistoryQuery;
   const campaignOptionsQuery = useGroupHistoryCampaignOptions();
   const records = historyQuery.data?.records || [];
   const campaignsList =

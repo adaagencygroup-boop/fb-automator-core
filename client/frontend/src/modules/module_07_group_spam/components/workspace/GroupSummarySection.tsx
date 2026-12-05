@@ -12,7 +12,8 @@ import {
   Clock3,
   CalendarDays,
 } from "lucide-react";
-import { Tooltip } from "../ui";
+import { Tooltip as SharedTooltip } from "@/components/ui/tooltip";
+const Tooltip = SharedTooltip as any;
 import { SectionCard } from "../common";
 import { COMMENT_ROUTING_MODES } from "./GroupCommentRoutingSection";
 export default function GroupSummarySection({

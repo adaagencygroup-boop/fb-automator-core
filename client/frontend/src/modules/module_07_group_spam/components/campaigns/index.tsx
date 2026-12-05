@@ -17,6 +17,7 @@ import {
   useStopGroupCampaign,
   useToggleGroupCampaign,
 } from "../../queries/queries";
+import { useCommentCampaigns } from "../../queries/comment.queries";
 import QueryFeedback from "../QueryFeedback";
 import CampaignStatsSection from "./CampaignStatsSection";
 import CampaignFilterSection from "./CampaignFilterSection";
@@ -56,7 +57,18 @@ export default function GroupCampaignsModule() {
     action_type: actionTypeFilter,
     status: statusFilter,
   };
-  const campaignQuery = useGroupCampaigns(params, !dateError);
+  const isCommentFilter = actionTypeFilter === "COMMENT";
+  const generalCampaignQuery = useGroupCampaigns(
+    params,
+    !dateError && !isCommentFilter,
+  );
+  const commentCampaignQuery = useCommentCampaigns(
+    params,
+    !dateError && isCommentFilter,
+  );
+  const campaignQuery = isCommentFilter
+    ? commentCampaignQuery
+    : generalCampaignQuery;
   const campaigns = campaignQuery.data?.campaigns || [];
   const loading = campaignQuery.isLoading;
   const updateActiveJob = (updated) => {

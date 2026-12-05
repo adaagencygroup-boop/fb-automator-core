@@ -1,14 +1,15 @@
 "use client";
 import React from "react";
 import { AlertTriangle } from "lucide-react";
-import { Button } from "../ui";
-import {
-  Dialog,
-  DialogContent,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "../ui";
+import { Button as SharedButton } from "@/components/ui/button";
+import { Dialog as SharedDialog, DialogContent as SharedDialogContent, DialogFooter as SharedDialogFooter, DialogHeader as SharedDialogHeader, DialogTitle as SharedDialogTitle } from "@/components/ui/dialog";
+const Button = SharedButton as any;
+const Dialog = SharedDialog as any;
+const DialogContent = SharedDialogContent as any;
+const DialogFooter = SharedDialogFooter as any;
+const DialogHeader = SharedDialogHeader as any;
+const DialogTitle = SharedDialogTitle as any;
+
 export default function CampaignDeleteDialog({
   open,
   onOpenChange,

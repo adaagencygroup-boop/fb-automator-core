@@ -1,10 +1,19 @@
 "use client";
 import { Filter, RotateCcw, Search, SlidersHorizontal } from "lucide-react";
-import { Card } from "./ui";
-import { Checkbox } from "./ui";
-import { Button } from "./ui";
-import { Input } from "./ui";
-import CustomSelect from "./ui";
+import { Card as SharedCard } from "@/components/ui/card";
+import { Checkbox as SharedCheckbox } from "@/components/ui/checkbox";
+import { Button as SharedButton } from "@/components/ui/button";
+import { Input as SharedInput } from "@/components/ui/input";
+import SharedCustomSelect from "@/components/ui/custom-select";
+const Card = SharedCard as any;
+const Checkbox = SharedCheckbox as any;
+const Button = SharedButton as any;
+const Input = SharedInput as any;
+const CustomSelect = SharedCustomSelect as any;
+
+
+
+
 import type { GroupAccount } from "../types";
 import type { ReactNode } from "react";
 interface PageHeaderProps {

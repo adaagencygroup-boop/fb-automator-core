@@ -1,7 +1,8 @@
 "use client";
 import React from "react";
 import { Sparkles, Layers, Eye, EyeOff } from "lucide-react";
-import { Input } from "../ui";
+import { Input as SharedInput } from "@/components/ui/input";
+const Input = SharedInput as any;
 import { SectionCard, Field } from "../common";
 import SavedApiSelector from "../SavedApiSelector";
 export default function GroupSettingsSection({

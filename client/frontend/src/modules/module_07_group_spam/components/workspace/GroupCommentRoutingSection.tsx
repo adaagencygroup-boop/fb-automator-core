@@ -1,7 +1,8 @@
 "use client";
 import React from "react";
 import { Layers } from "lucide-react";
-import { Input } from "../ui";
+import { Input as SharedInput } from "@/components/ui/input";
+const Input = SharedInput as any;
 import { SectionCard } from "../common";
 export const COMMENT_ROUTING_MODES = [
   {

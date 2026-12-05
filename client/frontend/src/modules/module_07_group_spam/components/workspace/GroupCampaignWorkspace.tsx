@@ -10,10 +10,15 @@ import { Plus } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
 import { toast } from "@/lib/toast";
-import { Skeleton } from "../ui";
-import { Button } from "../ui";
+import { Skeleton as SharedSkeleton } from "@/components/ui/skeleton";
+import { Button as SharedButton } from "@/components/ui/button";
+import SharedConfirmDialog from "@/components/ui/confirm-dialog";
+const Skeleton = SharedSkeleton as any;
+const Button = SharedButton as any;
+const ConfirmDialog = SharedConfirmDialog as any;
+
 import { useUnsavedChanges } from "@/components/UnsavedChangesContext";
-import ConfirmDialog from "../ui";
+
 import { getAccounts } from "@/modules/module_02_account_manager/service";
 import { PageHeader, normalizeAccount } from "../common";
 import useSavedApis from "../../queries/useSavedApis";
@@ -21,7 +26,6 @@ import {
   useGroupSettings,
   useInvalidateGroupResults,
   useGenerateGroupPosts,
-  useGenerateGroupComments,
   useRunGroupCampaign,
   useStopGroupCampaign,
   useToggleGroupCampaign,
@@ -32,6 +36,10 @@ import {
   groupCampaignJobQueryOptions,
   scheduledGroupCampaignsQueryOptions,
 } from "../../queries/queries";
+import {
+  useGenerateGroupComments,
+  useRunCommentCampaign,
+} from "../../queries/comment.mutations";
 import CampaignInfoSection from "./CampaignInfoSection";
 import GroupAccountSection from "./GroupAccountSection";
 import GroupSettingsSection from "./GroupSettingsSection";
@@ -110,7 +118,11 @@ export default function GroupCampaignWorkspace({
   const groupSettingsQuery = useGroupSettings();
   const generatePostsMutation = useGenerateGroupPosts();
   const generateCommentsMutation = useGenerateGroupComments();
-  const runCampaignMutation = useRunGroupCampaign();
+  const runPostCampaignMutation = useRunGroupCampaign();
+  const runCommentCampaignMutation = useRunCommentCampaign();
+  const runCampaignMutation = isComment
+    ? runCommentCampaignMutation
+    : runPostCampaignMutation;
   const stopCampaignMutation = useStopGroupCampaign();
   const toggleCampaignMutation = useToggleGroupCampaign();
   const saveSettingsMutation = useSaveGroupSettings();

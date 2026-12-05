@@ -27,7 +27,6 @@ import {
   openGroupHistoryRecord,
   deleteGroupCampaign,
   generateGroupPosts,
-  generateGroupComments,
   runGroupCampaign,
   stopGroupCampaign,
   pauseGroupCampaign,
@@ -190,9 +189,6 @@ export function useUploadGroupMedia() {
 }
 export function useGenerateGroupPosts() {
   return useMutation<GroupAiGenerationResponse, Error, GroupAiGenerationVariables>({ mutationFn: ({ data, signal }) => generateGroupPosts(data, signal) });
-}
-export function useGenerateGroupComments() {
-  return useMutation<GroupAiGenerationResponse, Error, GroupAiGenerationVariables>({ mutationFn: ({ data, signal }) => generateGroupComments(data, signal) });
 }
 export function useParseGroupFileSource() {
   return useMutation({ mutationFn: parseGroupFileSource });

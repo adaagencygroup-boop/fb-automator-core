@@ -16,20 +16,27 @@ import {
   Lock,
   X,
 } from "lucide-react";
-import { Button } from "../ui";
-import { Input } from "../ui";
-import { Checkbox } from "../ui";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "../ui";
+import { Button as SharedButton } from "@/components/ui/button";
+import { Input as SharedInput } from "@/components/ui/input";
+import { Checkbox as SharedCheckbox } from "@/components/ui/checkbox";
+import { Table as SharedTable, TableBody as SharedTableBody, TableCell as SharedTableCell, TableHead as SharedTableHead, TableHeader as SharedTableHeader, TableRow as SharedTableRow } from "@/components/ui/table";
+import SharedCustomSelect from "@/components/ui/custom-select";
+const Button = SharedButton as any;
+const Input = SharedInput as any;
+const Checkbox = SharedCheckbox as any;
+const Table = SharedTable as any;
+const TableBody = SharedTableBody as any;
+const TableCell = SharedTableCell as any;
+const TableHead = SharedTableHead as any;
+const TableHeader = SharedTableHeader as any;
+const TableRow = SharedTableRow as any;
+const CustomSelect = SharedCustomSelect as any;
+
+
+
 import { attachDragSelection } from "./drag-selection";
 import { toast } from "@/lib/toast";
-import CustomSelect from "../ui";
+
 import { SectionCard } from "../common";
 import {
   useParseGroupFileSource,

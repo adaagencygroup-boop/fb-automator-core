@@ -1,8 +1,11 @@
 "use client";
 import React, { useState } from "react";
 import { CalendarDays, Clock3, Plus, X } from "lucide-react";
-import { Input } from "../ui";
-import CustomSelect from "../ui";
+import { Input as SharedInput } from "@/components/ui/input";
+import SharedCustomSelect from "@/components/ui/custom-select";
+const Input = SharedInput as any;
+const CustomSelect = SharedCustomSelect as any;
+
 import { SectionCard, CheckLabel } from "../common";
 const formatIsoDateTimeVi = (isoStr) => {
   if (!isoStr) return "Chưa xác định";

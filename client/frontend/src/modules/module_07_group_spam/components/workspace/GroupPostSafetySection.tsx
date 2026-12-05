@@ -1,6 +1,7 @@
 "use client";
 import React from "react";
-import { Input } from "../ui";
+import { Input as SharedInput } from "@/components/ui/input";
+const Input = SharedInput as any;
 import { CheckLabel, SectionCard } from "../common";
 function NumericSetting({ label, value, onChange, onAfterBlur, min = 0, max, disabled, id, hideLabel = false }: { label: string; value: number | string; onChange: (value: string) => void; onAfterBlur?: (value: string) => void; min?: number; max: number; disabled?: boolean; id: string; hideLabel?: boolean }) {
   return (

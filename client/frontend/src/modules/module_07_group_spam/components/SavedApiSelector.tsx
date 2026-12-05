@@ -1,7 +1,10 @@
 import Link from "next/link";
 import { Field } from "./common";
-import CustomSelect from "./ui";
-import { Button } from "./ui";
+import { Button as SharedButton } from "@/components/ui/button";
+import SharedCustomSelect from "@/components/ui/custom-select";
+const CustomSelect = SharedCustomSelect as any;
+const Button = SharedButton as any;
+
 import { modelLabel } from "../models";
 export default function SavedApiSelector({ source, disabled = false, onChange, showActions = true, required = true }: { source: any; disabled?: boolean; onChange?: () => void; showActions?: boolean; required?: boolean }) {
   const configuredApis = (source.apis || []).filter((item) => item.configured);

@@ -1,5 +1,6 @@
 "use client";
-import { Button } from "./ui";
+import { Button as SharedButton } from "@/components/ui/button";
+const Button = SharedButton as any;
 export default function QueryFeedback({ query, label = "dữ liệu" }) {
   if (query.isError) {
     return (

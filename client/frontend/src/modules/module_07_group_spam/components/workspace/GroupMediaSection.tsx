@@ -8,7 +8,8 @@ import {
   Cloud,
   Info,
 } from "lucide-react";
-import { Input } from "../ui";
+import { Input as SharedInput } from "@/components/ui/input";
+const Input = SharedInput as any;
 import { toast } from "@/lib/toast";
 import { SectionCard, Field } from "../common";
 import { useFetchGroupMediaBlobUrl } from "../../queries/queries";

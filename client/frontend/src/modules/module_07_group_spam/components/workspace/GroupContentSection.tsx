@@ -13,9 +13,14 @@ import {
   ListOrdered,
   Minus,
 } from "lucide-react";
-import { Button } from "../ui";
-import { Input } from "../ui";
-import { Textarea } from "../ui";
+import { Button as SharedButton } from "@/components/ui/button";
+import { Input as SharedInput } from "@/components/ui/input";
+import { Textarea as SharedTextarea } from "@/components/ui/textarea";
+const Button = SharedButton as any;
+const Input = SharedInput as any;
+const Textarea = SharedTextarea as any;
+
+
 import { SectionCard } from "../common";
 import { POST_SEPARATOR, splitPostContent } from "./contentPosts";
 function EditorButton({ label, onClick, children }) {
