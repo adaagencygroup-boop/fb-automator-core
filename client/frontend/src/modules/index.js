@@ -4,7 +4,7 @@ import AccFarmModule from "./module_03_acc_farm";
 import PageCreatorModule from "./module_04_page_creator";
 import PageManagerModule from "./module_05_page_manager";
 import OmnichannelChatModule from "./module_06_omnichannel_chat";
-import GroupSpamModule from "./module_07_group_spam";
+import GroupSpamModule from "@/modules/module_07_group_spam";
 import InteractionSeedingModule from "./module_08_interaction_seeding";
 import UserProfileModule from "./module_09_user_profile";
 import GroupScanModule from "./module_10_group_scan";

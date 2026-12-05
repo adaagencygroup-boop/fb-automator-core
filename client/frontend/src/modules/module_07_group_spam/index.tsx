@@ -1,8 +1,8 @@
 "use client";
-import GroupPostModule from "./post";
-import GroupCommentModule from "./comment";
-import GroupHistoryModule from "./history";
-import GroupCampaignsModule from "./campaigns";
+import GroupPostModule from "./components/post";
+import GroupCommentModule from "./components/comment";
+import GroupHistoryModule from "./components/history";
+import GroupCampaignsModule from "./components/campaigns";
 export { GroupPostModule, GroupCommentModule, GroupHistoryModule, GroupCampaignsModule };
 export default function GroupSpamModule({ subPage = "groups.post" }) {
   if (subPage === "groups.comment") {

@@ -1,4 +1,4 @@
-import CampaignDetailModule from "@/modules/module_07_group_spam/campaigns/detail";
+import CampaignDetailModule from "@/modules/module_07_group_spam/components/campaigns/detail";
 import { pageMetadata } from "@/config/navigation";
 export const metadata = pageMetadata("groups.campaigns");
 export function generateStaticParams() {

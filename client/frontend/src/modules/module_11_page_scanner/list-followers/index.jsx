@@ -18,8 +18,8 @@ import { useActionLock } from "../shared/useActionLock";
 import ExportFileModal from "../shared/ExportFileModal";
 import { runDelete } from "../_shared";
 import useDragRowSelect from "../shared/useDragRowSelect";
-import { initialsOf } from "@/modules/module_07_group_spam/components";
-import { AVATAR_COLORS } from "@/modules/module_07_group_spam/shared/constants";
+import { initialsOf } from "@/modules/module_07_group_spam/components/common";
+import { AVATAR_COLORS } from "@/modules/module_07_group_spam/components/avatar-utils";
 import {
   getPageFollowers,
   getScannedPages,

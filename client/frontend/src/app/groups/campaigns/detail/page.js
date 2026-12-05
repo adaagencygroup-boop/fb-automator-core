@@ -1,5 +1,5 @@
 import { Suspense } from "react";
-import { CampaignDetailQueryPage } from "@/modules/module_07_group_spam/campaigns/detail";
+import { CampaignDetailQueryPage } from "@/modules/module_07_group_spam/components/campaigns/detail";
 import { pageMetadata } from "@/config/navigation";
 export const metadata = pageMetadata("groups.campaigns");
 export default function CampaignDetailPage() {

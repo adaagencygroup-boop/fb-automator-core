@@ -8,7 +8,7 @@ import CustomSelect from "@/components/ui/custom-select";
 import { Checkbox } from "@/components/ui/checkbox";
 import { toast } from "@/lib/toast";
 import { getAccounts } from "@/modules/module_02_account_manager/service";
-import { normalizeAccount } from "@/modules/module_07_group_spam/components";
+import { normalizeAccount } from "@/modules/module_07_group_spam/components/common";
 import { LiveLogConsole, notifyExportResult, nowStamp } from "@/modules/module_11_page_scanner/_shared";
 import { saveBlobFile } from "@/modules/module_11_page_scanner/shared/saveFile.mjs";
 const threadLabel = (n) => (n ? `Thread-${String(n).padStart(2, "0")}` : "Phiên");

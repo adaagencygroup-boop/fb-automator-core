@@ -1,5 +1,15 @@
 import api from "@/services/api";
 import { API_BASE } from "@/config/constants";
+import type {
+  ActiveGroupCampaignsResponse,
+  GroupCampaignDetailsResponse,
+  GroupCampaignFilters,
+  GroupCampaignJob,
+  GroupCampaignListResponse,
+  GroupHistoryFilters,
+  GroupHistoryResponse,
+  GroupSettings,
+} from "../types";
 type GroupApiClient = {
   get<T = any>(url: string, config?: any): Promise<T>;
   post<T = any>(url: string, data?: any, config?: any): Promise<T>;
@@ -27,10 +37,10 @@ export const getAiCredentials = () => request.get("/api/groups/credentials");
 export const addAiCredential = (data) => request.post("/api/groups/credentials", data);
 export const updateAiCredential = (id, data) => request.put(`/api/groups/credentials/${encodeURIComponent(id)}`, data);
 export const deleteAiCredential = (id) => request.delete(`/api/groups/credentials/${encodeURIComponent(id)}`);
-export async function getGroupSettings(signal) {
+export async function getGroupSettings(signal?: AbortSignal): Promise<GroupSettings> {
   for (let attempt = 0; attempt < 3; attempt += 1) {
     try {
-      return await request.get("/api/groups/settings", { signal });
+      return await request.get<GroupSettings>("/api/groups/settings", { signal });
     } catch (error) {
       if (error.status || error.code === "ERR_CANCELED" || signal?.aborted || attempt === 2) throw error;
       await new Promise((resolve) => setTimeout(resolve, 500 * (attempt + 1)));
@@ -52,29 +62,29 @@ export function generateGroupPosts(data, signal) {
 export function generateGroupComments(data, signal) {
   return request.post("/api/groups/ai/generate-comments", data, { timeout: 240000, signal });
 }
-export async function runGroupCampaign(data) {
-  return request.post("/api/groups/campaign", data);
+export async function runGroupCampaign(data: Record<string, unknown>): Promise<GroupCampaignJob> {
+  return request.post<GroupCampaignJob>("/api/groups/campaign", data);
 }
-export function getGroupCampaign(jobId) {
-  return request.get(`/api/groups/campaign/${jobId}`);
+export function getGroupCampaign(jobId: string | number, signal?: AbortSignal): Promise<GroupCampaignJob> {
+  return request.get<GroupCampaignJob>(`/api/groups/campaign/${jobId}`, { signal });
 }
-export function getCurrentGroupCampaign() {
-  return request.get("/api/groups/campaign/current");
+export function getCurrentGroupCampaign(signal?: AbortSignal): Promise<GroupCampaignJob | null> {
+  return request.get<GroupCampaignJob | null>("/api/groups/campaign/current", { signal });
 }
-export function getActiveGroupCampaigns(signal) {
-  return request.get("/api/groups/campaign/active", { signal });
+export function getActiveGroupCampaigns(signal?: AbortSignal): Promise<ActiveGroupCampaignsResponse> {
+  return request.get<ActiveGroupCampaignsResponse>("/api/groups/campaign/active", { signal });
 }
-export function getScheduledGroupCampaigns() {
-  return request.get("/api/groups/campaign/scheduled");
+export function getScheduledGroupCampaigns(signal?: AbortSignal) {
+  return request.get("/api/groups/campaign/scheduled", { signal });
 }
-export function stopGroupCampaign(jobId) {
-  return request.post(`/api/groups/campaign/${jobId}/stop`);
+export function stopGroupCampaign(jobId: string | number): Promise<GroupCampaignJob> {
+  return request.post<GroupCampaignJob>(`/api/groups/campaign/${jobId}/stop`);
 }
-export function pauseGroupCampaign(jobId) {
-  return request.post(`/api/groups/campaign/${jobId}/pause`);
+export function pauseGroupCampaign(jobId: string | number): Promise<GroupCampaignJob> {
+  return request.post<GroupCampaignJob>(`/api/groups/campaign/${jobId}/pause`);
 }
-export function resumeGroupCampaign(jobId) {
-  return request.post(`/api/groups/campaign/${jobId}/resume`);
+export function resumeGroupCampaign(jobId: string | number): Promise<GroupCampaignJob> {
+  return request.post<GroupCampaignJob>(`/api/groups/campaign/${jobId}/resume`);
 }
 export function parseGroupFileSource(data) {
   return request.post("/api/groups/source/parse", data, { timeout: 120000 });
@@ -123,14 +133,14 @@ export function getGroupMediaList(campaignId = null) {
     : "/api/groups/media/list";
   return request.get(url);
 }
-export function getGroupCampaigns(params, signal) {
-  return request.get("/api/groups/campaigns", { params, signal });
+export function getGroupCampaigns(params: GroupCampaignFilters, signal?: AbortSignal): Promise<GroupCampaignListResponse> {
+  return request.get<GroupCampaignListResponse>("/api/groups/campaigns", { params, signal });
 }
 export function saveGroupCampaignDraft(data) {
   return request.post("/api/groups/campaigns/draft", data);
 }
-export function getGroupCampaignDetails(campaignId, signal) {
-  return request.get(`/api/groups/campaigns/${encodeURIComponent(campaignId)}/details`, { signal });
+export function getGroupCampaignDetails(campaignId: string | number, signal?: AbortSignal): Promise<GroupCampaignDetailsResponse> {
+  return request.get<GroupCampaignDetailsResponse>(`/api/groups/campaigns/${encodeURIComponent(campaignId)}/details`, { signal });
 }
 export function getGroupCampaignRerunConfig(campaignId) {
   return request.get(`/api/groups/campaigns/${encodeURIComponent(campaignId)}/rerun`);
@@ -138,11 +148,11 @@ export function getGroupCampaignRerunConfig(campaignId) {
 export function deleteGroupCampaign(campaignId) {
   return request.delete(`/api/groups/campaigns/${encodeURIComponent(campaignId)}`);
 }
-export function getGroupHistoryRecords(params, signal) {
-  return request.get("/api/groups/history", { params, signal });
+export function getGroupHistoryRecords(params: GroupHistoryFilters, signal?: AbortSignal): Promise<GroupHistoryResponse> {
+  return request.get<GroupHistoryResponse>("/api/groups/history", { params, signal });
 }
-export function getGroupHistoryCampaignOptions(signal) {
-  return request.get("/api/groups/history/campaigns", { signal });
+export function getGroupHistoryCampaignOptions(signal?: AbortSignal): Promise<GroupHistoryResponse> {
+  return request.get<GroupHistoryResponse>("/api/groups/history/campaigns", { signal });
 }
 export function openGroupHistoryRecord(logId) {
   return request.post(`/api/groups/history/${encodeURIComponent(logId)}/open`);

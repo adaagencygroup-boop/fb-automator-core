@@ -1,5 +1,5 @@
 "use client";
-import { Button } from "@/components/ui/button";
+import { Button } from "./ui";
 export default function QueryFeedback({ query, label = "dữ liệu" }) {
   if (query.isError) {
     return (

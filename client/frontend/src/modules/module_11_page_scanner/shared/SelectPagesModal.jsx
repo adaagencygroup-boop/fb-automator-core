@@ -32,7 +32,7 @@ import { askConfirm } from "./askConfirm";
 import { getCategories } from "@/modules/module_02_account_manager/service";
 import useDragRowSelect from "./useDragRowSelect";
 import { attachDragSelection } from "@/modules/module_02_account_manager/utils/drag-selection.mjs";
-import { AVATAR_COLORS } from "@/modules/module_07_group_spam/shared/constants";
+import { AVATAR_COLORS } from "@/modules/module_07_group_spam/components/avatar-utils";
 import {
   deletePageFollowers,
   getPageFollowers,
