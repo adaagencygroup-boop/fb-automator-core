@@ -1,18 +1,18 @@
 "use client";
-import React, { useState, useMemo, useEffect, useCallback } from "react";
+import React, { useState, useMemo } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
 import { Download } from "lucide-react";
 import { toast } from "@/lib/toast";
 import { PageHeader } from "../components";
 import {
   getGroupCampaignRerunConfig,
-  getActiveGroupCampaigns,
   runGroupCampaign,
   pauseGroupCampaign,
   resumeGroupCampaign,
   stopGroupCampaign,
 } from "../api";
-import { useDebouncedSearch, useGroupCampaigns, useDeleteGroupCampaign, useInvalidateGroupResults } from "../hooks/queries";
+import { groupQueryKeys, useDebouncedSearch, useGroupCampaigns, useActiveGroupCampaigns, useDeleteGroupCampaign, useInvalidateGroupResults } from "../hooks/queries";
 import QueryFeedback from "../components/QueryFeedback";
 import CampaignStatsSection from "./components/CampaignStatsSection";
 import CampaignFilterSection from "./components/CampaignFilterSection";
@@ -21,7 +21,9 @@ import CampaignDeleteDialog from "./components/CampaignDeleteDialog";
 const ITEMS_PER_PAGE = 10;
 export default function GroupCampaignsModule() {
   const router = useRouter();
-  const [activeJobs, setActiveJobs] = useState([]);
+  const queryClient = useQueryClient();
+  const activeJobsQuery = useActiveGroupCampaigns();
+  const activeJobs = Array.isArray(activeJobsQuery.data?.items) ? activeJobsQuery.data.items : [];
   const [busyCampaignIds, setBusyCampaignIds] = useState(() => new Set());
   const invalidateGroupResults = useInvalidateGroupResults();
   const [searchQuery, setSearchQuery] = useState("");
@@ -50,22 +52,19 @@ export default function GroupCampaignsModule() {
   const campaignQuery = useGroupCampaigns(params, !dateError);
   const campaigns = campaignQuery.data?.campaigns || [];
   const loading = campaignQuery.isLoading;
+  const updateActiveJob = (updated) => {
+    queryClient.setQueryData<any>(groupQueryKeys.activeCampaigns, (current) => ({
+      ...current,
+      items: [
+        ...(current?.items || []).filter((job) => String(job.job_id) !== String(updated.job_id)),
+        updated,
+      ],
+    }));
+  };
   const updateFilter = (setter) => (value) => {
     setter(value);
     setCurrentPage(1);
   };
-  const refreshActiveJobs = useCallback(async () => {
-    try {
-      const response = await getActiveGroupCampaigns();
-      setActiveJobs(Array.isArray(response?.items) ? response.items : []);
-    } catch {
-    }
-  }, []);
-  useEffect(() => {
-    void refreshActiveJobs();
-    const timer = window.setInterval(() => void refreshActiveJobs(), 2000);
-    return () => window.clearInterval(timer);
-  }, [refreshActiveJobs]);
   const stats = useMemo(() => {
     const total = campaigns.length;
     const completed = campaigns.filter((c) => c.status === "COMPLETED").length;
@@ -128,7 +127,11 @@ export default function GroupCampaignsModule() {
   };
   const handleEdit = async (campaign) => {
     try {
-      const rerunData = await getGroupCampaignRerunConfig(campaign.id);
+      const rerunData = await queryClient.fetchQuery({
+        queryKey: groupQueryKeys.rerunConfig(campaign.id),
+        queryFn: () => getGroupCampaignRerunConfig(campaign.id),
+        staleTime: 0,
+      });
       sessionStorage.setItem("fb_rerun_campaign", JSON.stringify(rerunData));
       if (String(campaign.action_type || "").toUpperCase() === "COMMENT") {
         router.push("/groups/comment");
@@ -142,7 +145,11 @@ export default function GroupCampaignsModule() {
   const handleStart = async (campaign) => {
     setBusyCampaignIds((current) => new Set(current).add(String(campaign.id)));
     try {
-      const saved = await getGroupCampaignRerunConfig(campaign.id);
+      const saved = await queryClient.fetchQuery({
+        queryKey: groupQueryKeys.rerunConfig(campaign.id),
+        queryFn: () => getGroupCampaignRerunConfig(campaign.id),
+        staleTime: 0,
+      });
       const config = saved?.config || {};
       const settings = { ...(config.settings || {}), schedule_times: [] };
       delete settings.schedule_at;
@@ -155,9 +162,17 @@ export default function GroupCampaignsModule() {
         action_type: campaign.action_type,
         settings,
       });
-      if (started?.job_id) setActiveJobs((current) => [...current.filter((job) => String(job.campaign_id) !== String(campaign.id)), started]);
+      if (started?.job_id) {
+        queryClient.setQueryData<any>(groupQueryKeys.activeCampaigns, (current) => ({
+          ...current,
+          items: [
+            ...(current?.items || []).filter((job) => String(job.campaign_id) !== String(campaign.id)),
+            started,
+          ],
+        }));
+      }
       toast.success(`Đã bắt đầu chiến dịch "${campaign.name}".`, "CHIẾN DỊCH ĐANG CHẠY");
-      await Promise.all([campaignQuery.refetch(), refreshActiveJobs()]);
+      await Promise.all([campaignQuery.refetch(), activeJobsQuery.refetch()]);
       invalidateGroupResults();
     } catch (err) {
       toast.error(err.message || "Không thể bắt đầu chiến dịch", "LỖI BẮT ĐẦU");
@@ -209,11 +224,11 @@ export default function GroupCampaignsModule() {
       const updated = job.status === "PAUSED"
         ? await resumeGroupCampaign(job.job_id)
         : await pauseGroupCampaign(job.job_id);
-      setActiveJobs((current) => current.map((item) => item.job_id === updated.job_id ? updated : item));
+      updateActiveJob(updated);
       toast.success(updated.status === "PAUSED" ? "Chiến dịch đã tạm dừng." : "Chiến dịch đã tiếp tục chạy.", updated.status === "PAUSED" ? "ĐÃ TẠM DỪNG" : "ĐANG CHẠY");
     } catch (err) {
       toast.error(err.message || "Không thể cập nhật trạng thái chiến dịch", "LỖI CẬP NHẬT");
-      void refreshActiveJobs();
+      void activeJobsQuery.refetch();
     } finally {
       setBusyCampaignIds((current) => { const next = new Set(current); next.delete(String(campaign.id)); return next; });
     }
@@ -222,8 +237,8 @@ export default function GroupCampaignsModule() {
     setBusyCampaignIds((current) => new Set(current).add(String(campaign.id)));
     try {
       const updated = await stopGroupCampaign(job.job_id);
-      setActiveJobs((current) => current.map((item) => item.job_id === updated.job_id ? updated : item));
-      void refreshActiveJobs();
+      updateActiveJob(updated);
+      void activeJobsQuery.refetch();
       toast.info("Đã gửi yêu cầu dừng. Tác vụ hiện tại sẽ kết thúc trước khi chiến dịch dừng hẳn.", "ĐANG DỪNG CHIẾN DỊCH");
     } catch (err) {
       toast.error(err.message || "Không thể dừng chiến dịch", "LỖI DỪNG");

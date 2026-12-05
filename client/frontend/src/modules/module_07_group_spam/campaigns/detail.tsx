@@ -1,5 +1,6 @@
 "use client";
 import React, { useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { useRouter, useParams, useSearchParams } from "next/navigation";
 import { ArrowLeft, Copy, ExternalLink, FileText, Pencil, RotateCcw } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -7,9 +8,9 @@ import { Card } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { toast } from "@/lib/toast";
-import { getGroupCampaignRerunConfig, openGroupHistoryRecord } from "../api";
+import { getGroupCampaignRerunConfig } from "../api";
 import { PageHeader } from "../components";
-import { useGroupCampaignDetails } from "../hooks/queries";
+import { groupQueryKeys, useGroupCampaignDetails, useOpenGroupHistoryRecord } from "../hooks/queries";
 import QueryFeedback from "../components/QueryFeedback";
 const RESULT_STYLES = {
   SUCCESS: { label: "Thành công", className: "bg-emerald-50 text-emerald-700" },
@@ -36,7 +37,9 @@ function resultTarget(item, actionType) {
 }
 function CampaignDetailContent({ campaignId, onBack }) {
   const router = useRouter();
+  const queryClient = useQueryClient();
   const detailQuery = useGroupCampaignDetails(campaignId, Boolean(campaignId));
+  const openRecordMutation = useOpenGroupHistoryRecord();
   const campaign = detailQuery.data?.campaign || null;
   const details = detailQuery.data?.details || [];
   const [editLoading, setEditLoading] = useState(false);
@@ -68,7 +71,7 @@ function CampaignDetailContent({ campaignId, onBack }) {
     if (!item?.id || openingItemId) return;
     setOpeningItemId(item.id);
     try {
-      const response = await openGroupHistoryRecord(item.id);
+      const response = await openRecordMutation.mutateAsync(item.id);
       toast.success(response?.message || `Đang mở kết quả bằng trình duyệt của tài khoản ${item.account_uid}.`, "ĐANG MỞ TRÌNH DUYỆT");
     } catch (error) {
       toast.error(error.message || "Không thể mở kết quả bằng trình duyệt của tài khoản.", "LỖI MỞ KẾT QUẢ");
@@ -80,7 +83,11 @@ function CampaignDetailContent({ campaignId, onBack }) {
     if (!campaign || editLoading) return;
     setEditLoading(true);
     try {
-      const config = await getGroupCampaignRerunConfig(campaign.id);
+      const config = await queryClient.fetchQuery({
+        queryKey: groupQueryKeys.rerunConfig(campaign.id),
+        queryFn: () => getGroupCampaignRerunConfig(campaign.id),
+        staleTime: 0,
+      });
       const savedThreads = config?.config?.settings?.threads;
       if (savedThreads === null || savedThreads === undefined || savedThreads === "" ||
           !Number.isInteger(Number(savedThreads)) || Number(savedThreads) < 1 || Number(savedThreads) > 10 ||

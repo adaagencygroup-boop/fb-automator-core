@@ -19,7 +19,6 @@ import {
   generateGroupComments,
   getCurrentGroupCampaign,
   getGroupCampaign,
-  getGroupSettings,
   getScheduledGroupCampaigns,
   runGroupCampaign,
   pauseGroupCampaign,
@@ -31,7 +30,7 @@ import {
 } from "../api";
 import { PageHeader, normalizeAccount } from "../components";
 import useSavedApis from "../hooks/useSavedApis";
-import { useInvalidateGroupResults } from "../hooks/queries";
+import { useGroupSettings, useInvalidateGroupResults } from "../hooks/queries";
 import CampaignInfoSection from "./components/CampaignInfoSection";
 import GroupAccountSection from "./components/GroupAccountSection";
 import GroupSettingsSection from "./components/GroupSettingsSection";
@@ -104,7 +103,9 @@ export default function GroupCampaignWorkspace({
   const editorRef = useRef(null);
   const draftBaselineRef = useRef(null);
   const draftUserEditedRef = useRef(false);
+  const settingsHydratedRef = useRef(false);
   const { setUnsavedChanges } = useUnsavedChanges();
+  const groupSettingsQuery = useGroupSettings();
   const [campaignId, setCampaignId] = useState(null);
   const [jobId, setJobId] = useState(null);
   const [createAnotherDialogOpen, setCreateAnotherDialogOpen] = useState(false);
@@ -119,7 +120,7 @@ export default function GroupCampaignWorkspace({
   const apiSource = useSavedApis();
   const selectApi = apiSource.select;
   const model = apiSource.selected?.model || "gpt-4o";
-  const [settingsLoading, setSettingsLoading] = useState(true);
+  const settingsLoading = groupSettingsQuery.isLoading;
   const [settingsAction, setSettingsAction] = useState("");
   const [settingsFeedback, setSettingsFeedback] = useState(null);
   const [isSettingsLocked, setIsSettingsLocked] = useState(false);
@@ -665,41 +666,32 @@ export default function GroupCampaignWorkspace({
     }
   }, [accounts, draftReady]);
   useEffect(() => {
-    let cancelled = false;
     Promise.resolve().then(loadAccounts);
-    Promise.resolve()
-      .then(getGroupSettings)
-      .then((data) => {
-        if (cancelled) return;
-        const rerun = JSON.parse(
-          sessionStorage.getItem("fb_rerun_campaign") || "null",
-        );
-        if (
-          String(rerun?.action_type || "").toUpperCase() === actionType ||
-          readGroupPostDraft(draftScope)
-        )
-          return;
+    const data = groupSettingsQuery.data;
+    if (data && !settingsHydratedRef.current) {
+      settingsHydratedRef.current = true;
+      const rerun = JSON.parse(
+        sessionStorage.getItem("fb_rerun_campaign") || "null",
+      );
+      if (
+        String(rerun?.action_type || "").toUpperCase() !== actionType &&
+        !readGroupPostDraft(draftScope)
+      ) {
         setThreads(String(data.threads));
         setBrowserMode(data.headless ? "hidden" : "visible");
         setRestMinutes(String(data.rest_minutes));
         setMaxPosts(String(data.max_posts));
-      })
-      .catch((error) => {
-        if (cancelled) return;
-        if (error.status)
-          setSettingsFeedback({
-            type: "error",
-            title: "Lỗi nạp cấu hình",
-            message: error.message || "Không đọc được cấu hình local",
-          });
-      })
-      .finally(() => {
-        if (!cancelled) setSettingsLoading(false);
+      }
+    }
+    const error = groupSettingsQuery.error as any;
+    if (error?.status) {
+      setSettingsFeedback({
+        type: "error",
+        title: "Lỗi nạp cấu hình",
+        message: error.message || "Không đọc được cấu hình local",
       });
-    return () => {
-      cancelled = true;
-    };
-  }, [actionType, draftScope]);
+    }
+  }, [actionType, draftScope, groupSettingsQuery.data, groupSettingsQuery.error]);
   const loadScheduledJobs = useCallback(async () => {
     try {
       const data = await getScheduledGroupCampaigns();

@@ -2,17 +2,42 @@
 import { useCallback, useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { getSessionUserId } from "@/services/sessionIdentity.mjs";
-import { getGroupCampaigns, getGroupCampaignDetails, getGroupHistoryRecords, getGroupHistoryCampaignOptions, deleteGroupCampaign } from "../api";
+import {
+  getActiveGroupCampaigns,
+  getGroupCampaigns,
+  getGroupCampaignDetails,
+  getGroupHistoryRecords,
+  getGroupHistoryCampaignOptions,
+  getGroupSettings,
+  openGroupHistoryRecord,
+  deleteGroupCampaign,
+} from "../api";
 const scope = () => ["module-07", getSessionUserId() || "anonymous"];
 export const groupQueryKeys = {
   get all() { return scope(); },
   get campaigns() { return [...scope(), "campaigns"]; },
   campaignList: (params) => [...scope(), "campaigns", params],
   details: (id) => [...scope(), "details", String(id ?? "")],
+  rerunConfig: (id) => [...scope(), "rerun-config", String(id ?? "")],
+  get activeCampaigns() { return [...scope(), "active-campaigns"]; },
+  get settings() { return [...scope(), "settings"]; },
   get history() { return [...scope(), "history"]; },
   historyList: (params) => [...scope(), "history", params],
   get historyCampaignOptions() { return [...scope(), "history-campaign-options"]; },
 };
+export function useGroupSettings() {
+  return useQuery({
+    queryKey: groupQueryKeys.settings,
+    queryFn: ({ signal }) => getGroupSettings(signal),
+  });
+}
+export function useActiveGroupCampaigns() {
+  return useQuery({
+    queryKey: groupQueryKeys.activeCampaigns,
+    queryFn: ({ signal }) => getActiveGroupCampaigns(signal),
+    refetchInterval: 2_000,
+  });
+}
 export function useDebouncedSearch(value) {
   const [search, setSearch] = useState(value.trim());
   useEffect(() => {
@@ -56,7 +81,7 @@ export function useDeleteGroupCampaign() {
     onSuccess: async (_, id) => {
       await client.cancelQueries({ queryKey: groupQueryKeys.details(id) });
       client.removeQueries({ queryKey: groupQueryKeys.details(id), exact: true });
-      client.setQueriesData({ queryKey: groupQueryKeys.campaigns }, (data) => data ? {
+      client.setQueriesData<any>({ queryKey: groupQueryKeys.campaigns }, (data) => data ? {
         ...data,
         campaigns: (data.campaigns || []).filter((campaign) => String(campaign.id) !== String(id)),
       } : data);
@@ -66,6 +91,9 @@ export function useDeleteGroupCampaign() {
       ]);
     },
   });
+}
+export function useOpenGroupHistoryRecord() {
+  return useMutation({ mutationFn: openGroupHistoryRecord });
 }
 export function useInvalidateGroupResults() {
   const client = useQueryClient();

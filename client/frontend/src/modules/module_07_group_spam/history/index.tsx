@@ -3,11 +3,11 @@ import React, { useState, useCallback } from "react";
 import { Download } from "lucide-react";
 import { toast } from "@/lib/toast";
 import { PageHeader } from "../components";
-import { openGroupHistoryRecord } from "../api";
 import {
   useDebouncedSearch,
   useGroupHistory,
   useGroupHistoryCampaignOptions,
+  useOpenGroupHistoryRecord,
 } from "../hooks/queries";
 import QueryFeedback from "../components/QueryFeedback";
 import HistoryStatsSection from "./components/HistoryStatsSection";
@@ -32,6 +32,7 @@ export default function GroupHistoryModule() {
   const [pageSize, setPageSize] = useState(10);
   const [detailItem, setDetailItem] = useState(null);
   const [openingRecordId, setOpeningRecordId] = useState(null);
+  const openRecordMutation = useOpenGroupHistoryRecord();
   const resolveDateParams = useCallback(() => {
     const now = new Date();
     if (timeRange === "today") {
@@ -143,7 +144,7 @@ export default function GroupHistoryModule() {
       : "nhóm";
     setOpeningRecordId(item.id);
     try {
-      const response = await openGroupHistoryRecord(item.id);
+      const response = await openRecordMutation.mutateAsync(item.id);
       toast.success(
         response?.message ||
           `Đang mở ${targetLabel} bằng trình duyệt của tài khoản ${item.account_uid}`,
