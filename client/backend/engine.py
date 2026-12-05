@@ -175,14 +175,14 @@ async def _finish_engine_startup(fast_startup: bool):
   print(
     f"[Local Engine] {backend_label} Ready. Loaded {len(loaded)} Backend Modules"
   )
-  if RUN_SERVER_WORKERS:
-    try:
-      from modules.module_06_omnichannel_chat.queue_worker import start_queue_worker
+  try:
+    from modules.module_06_omnichannel_chat.queue_worker import start_queue_worker
+    asyncio.create_task(start_queue_worker())
+    if RUN_SERVER_WORKERS:
       from modules.module_06_omnichannel_chat.services.sync_service import watch_and_sync_webhook_loop
-      asyncio.create_task(start_queue_worker())
       asyncio.create_task(watch_and_sync_webhook_loop())
-    except Exception as qe:
-      print(f"[Local Engine] Queue Worker Note: {qe}")
+  except Exception as qe:
+    print(f"[Local Engine] Queue Worker Note: {qe}")
   if farm_on_startup:
     try:
       with startup_step("Module 03 Farm Runtime"):

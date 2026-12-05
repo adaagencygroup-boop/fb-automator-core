@@ -3,7 +3,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 BASE_DIR = Path(__file__).resolve().parent
 root_env = BASE_DIR.parent.parent / ".env"
-if root_env.exists():
+if root_env.is_file():
   load_dotenv(root_env)
 class Settings:
   FACEBOOK_API_VERSION: str = os.getenv("FACEBOOK_GRAPH_API_VERSION", os.getenv("FACEBOOK_API_VERSION", "v19.0"))

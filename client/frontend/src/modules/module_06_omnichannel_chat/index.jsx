@@ -24,6 +24,7 @@ import {
   reactToMessage,
 } from "./service";
 import { invalidate } from "@/services/api-cache.mjs";
+import { connectChatSocket } from "@/services/chatWs.mjs";
 import PageList from "./components/PageList";
 import PageSwitcher from "./components/PageSwitcher";
 import AccountTokenModal from "./components/AccountTokenModal";
@@ -237,7 +238,6 @@ export default function OmnichannelChatModule() {
       .finally(() => setLoadingMoreNotif(false));
   };
   useEffect(() => {
-    let destroyed = false;
     const handleWsMessage = (event) => {
       try {
         const payload = JSON.parse(event.data);
@@ -496,67 +496,15 @@ export default function OmnichannelChatModule() {
         console.error("[WS Message Error]", err);
       }
     };
-    const createManagedSocket = (url, trackWebhookOpen = false) => {
-      let ws = null;
-      let timer = null;
-      let retryTimeout = null;
-      const connect = () => {
-        if (destroyed) return;
-        try {
-          ws = new WebSocket(url);
-          ws.onopen = () => {
-            if (trackWebhookOpen) wsOpenRef.current = true;
-            timer = setInterval(() => {
-              if (ws && ws.readyState === WebSocket.OPEN) {
-                ws.send(JSON.stringify({ type: "ping" }));
-              }
-            }, 25000);
-          };
-          ws.onmessage = handleWsMessage;
-          ws.onclose = () => {
-            if (trackWebhookOpen) wsOpenRef.current = false;
-            clearInterval(timer);
-            if (!destroyed) {
-              retryTimeout = setTimeout(connect, 3000);
-            }
-          };
-          ws.onerror = () => {
-            if (ws) ws.close();
-          };
-        } catch (e) {
-          console.warn("[WS Connect Error]", url, e);
-        }
-      };
-      connect();
-      return () => {
-        clearInterval(timer);
-        clearTimeout(retryTimeout);
-        if (ws) ws.close();
-      };
-    };
-    const isTauri =
-      typeof window !== "undefined" &&
-      Boolean(window.__TAURI_INTERNALS__ || window.__TAURI__ || window.location?.hostname === "tauri.localhost");
-    const host = isTauri ? "127.0.0.1" : (typeof window !== "undefined" ? window.location.hostname : "127.0.0.1");
-    const proto = isTauri
-      ? "ws:"
-      : (typeof window !== "undefined" && window.location.protocol === "https:" ? "wss:" : "ws:");
-    const localWsUrl = `${proto}//${host}:28129/api/facebook/ws/all`;
-    const publicBase = (process.env.NEXT_PUBLIC_MEDIA_BASE_URL || "https://adagroupservice.com")
-      .trim()
-      .replace(/\/+$/, "");
-    const remoteWsUrl = publicBase
-      ? `${publicBase.replace(/^http/i, "ws")}/api/facebook/ws/all`
-      : "";
-    const hasDistinctRemote = Boolean(remoteWsUrl && remoteWsUrl !== localWsUrl);
-    const closeLocal = createManagedSocket(localWsUrl, !hasDistinctRemote);
-    const closeRemote = hasDistinctRemote ? createManagedSocket(remoteWsUrl, true) : () => {};
-    return () => {
-      destroyed = true;
-      wsOpenRef.current = false;
-      closeLocal();
-      closeRemote();
-    };
+    return connectChatSocket({
+      onMessage: handleWsMessage,
+      onOpenChange: (open) => {
+        wsOpenRef.current = open;
+      },
+      onConnectError: (err, url) => {
+        console.warn("[WS Connect Error]", url, err);
+      },
+    });
   }, []);
   const confirmReset = async () => {
     setResetConfirmOpen(false);

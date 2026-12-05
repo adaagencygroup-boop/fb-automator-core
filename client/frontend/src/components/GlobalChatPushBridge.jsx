@@ -1,7 +1,7 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
-import { isTauriShell } from "@/config/constants";
+import { connectChatSocket } from "@/services/chatWs.mjs";
 import {
   deliverDesktopNotification,
   PUSH_TOGGLE_EVENT,
@@ -32,7 +32,6 @@ export default function GlobalChatPushBridge() {
   }, []);
   useEffect(() => {
     if (isOnChatRoute || !pushEnabled) return undefined;
-    let destroyed = false;
     const markSeen = (key) => {
       if (!key) return false;
       const set = seenKeysRef.current;
@@ -90,60 +89,10 @@ export default function GlobalChatPushBridge() {
       } catch {
       }
     };
-    const connectSocket = (url) => {
-      let ws = null;
-      let pingTimer = null;
-      let retryTimer = null;
-      const open = () => {
-        if (destroyed) return;
-        try {
-          ws = new WebSocket(url);
-          ws.onopen = () => {
-            pingTimer = setInterval(() => {
-              if (ws && ws.readyState === WebSocket.OPEN) {
-                ws.send(JSON.stringify({ type: "ping" }));
-              }
-            }, 25000);
-          };
-          ws.onmessage = handleWsMessage;
-          ws.onclose = () => {
-            clearInterval(pingTimer);
-            if (!destroyed) {
-              retryTimer = setTimeout(open, 4000);
-            }
-          };
-          ws.onerror = () => {
-            if (ws) ws.close();
-          };
-        } catch {
-          if (!destroyed) {
-            retryTimer = setTimeout(open, 5000);
-          }
-        }
-      };
-      open();
-      return () => {
-        clearInterval(pingTimer);
-        clearTimeout(retryTimer);
-        if (ws) ws.close();
-      };
-    };
-    const inTauri = isTauriShell();
-    const host = inTauri ? "127.0.0.1" : window.location.hostname;
-    const proto = inTauri ? "ws:" : window.location.protocol === "https:" ? "wss:" : "ws:";
-    const localWsUrl = `${proto}//${host}:28129/api/facebook/ws/all`;
-    const publicBase = (process.env.NEXT_PUBLIC_MEDIA_BASE_URL || "https://adagroupservice.com")
-      .trim()
-      .replace(/\/+$/, "");
-    const remoteWsUrl = `${publicBase.replace(/^http/, "ws")}/api/facebook/ws/all`;
-    const cleanups = [connectSocket(localWsUrl)];
-    if (remoteWsUrl !== localWsUrl) {
-      cleanups.push(connectSocket(remoteWsUrl));
-    }
-    return () => {
-      destroyed = true;
-      cleanups.forEach((fn) => fn());
-    };
+    return connectChatSocket({
+      onMessage: handleWsMessage,
+      retryDelayMs: 4000,
+    });
   }, [isOnChatRoute, pushEnabled, router]);
   return null;
 }

@@ -27,11 +27,14 @@ YOUTUBE_CONFIG_PATH = DATA_DIR / "youtube_config.json"
 YOUTUBE_CONFIG_INI_PATH = DATA_DIR / "youtube_config.ini"
 _ENV_CANDIDATES = [
   BASE_DIR / ".env",
+  BASE_DIR / ".env.desktop",
   BASE_DIR.parent / ".env",
   BUNDLE_DIR / ".env",
+  BUNDLE_DIR / ".env.desktop",
+  BUNDLE_DIR / ".env" / ".env.desktop",
 ]
-ENV_PATH = next((p for p in _ENV_CANDIDATES if p.exists()), BASE_DIR / ".env")
-if ENV_PATH.exists():
+ENV_PATH = next((p for p in _ENV_CANDIDATES if p.is_file()), BASE_DIR / ".env")
+if ENV_PATH.is_file():
   load_dotenv(ENV_PATH)
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 LOGS_DIR.mkdir(parents=True, exist_ok=True)
@@ -55,7 +58,7 @@ def _parse_database_url(value):
     return value
   return ""
 _file_database_url = _parse_database_url(
-  dotenv_values(ENV_PATH).get("DATABASE_URL") if ENV_PATH.exists() else ""
+  dotenv_values(ENV_PATH).get("DATABASE_URL") if ENV_PATH.is_file() else ""
 )
 _raw_database_url = _parse_database_url(os.environ.get("DATABASE_URL")) or _file_database_url
 if (IS_DESKTOP_BUILD and _RUNTIME_MODE != "server" and not _env_flag("FB_ALLOW_REMOTE_DB", False)) or _RUNTIME_MODE == "local":

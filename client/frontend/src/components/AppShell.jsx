@@ -4,6 +4,7 @@ import { usePathname, useRouter } from "next/navigation";
 import Sidebar from "@/components/Sidebar";
 import Header from "@/components/Header";
 import ConsoleTerminal from "@/components/ConsoleTerminal";
+import WebhookRelayBridge from "@/components/WebhookRelayBridge";
 import AuthGate from "@/components/AuthGate";
 import { SessionContext } from "@/components/SessionContext";
 import api from "@/services/api";
@@ -137,6 +138,7 @@ function Workspace({ session, children }) {
           )}
         </main>
         {SHOW_SYSTEM_LOG && <ConsoleTerminal logs={logs} engineOnline={engineOnline} />}
+        {canAccessNav(user, "chat", licenseNow) && <WebhookRelayBridge adminUrl={session.adminUrl} />}
         <MiniProgress />
       </div>
     </div>

@@ -16,6 +16,7 @@ from config.constants import RUN_SCHEMA_MIGRATIONS
 from core.database.models import init_core_tables
 from core.startup import startup_step
 from modules.module_auth.router import admin_router, auth_router
+from modules.module_webhook.router import webhook_router
 from modules.module_auth.schema import init_auth_tables
 from modules.module_auth.service import ensure_admin
 if hasattr(sys.stdout, "reconfigure"):
@@ -43,6 +44,7 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(title="Facebook Automator Server API", version="2.0.0", lifespan=lifespan)
 app.include_router(auth_router)
 app.include_router(admin_router)
+app.include_router(webhook_router)
 def _cors_extra_origins() -> list[str]:
   raw = os.environ.get("CORS_ORIGINS", "").strip()
   if not raw:

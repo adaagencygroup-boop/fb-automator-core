@@ -69,7 +69,7 @@ jobs:
         run: |
           export SSHPASS="$vpsPassword"
           dir="/root/fb"
-          tar --exclude='.git' --exclude='.github' --exclude='client' --exclude='dev.py' --exclude='server/.env.example' --exclude='server/.env' --exclude='backup' --exclude='devops/nginx/ssl/*.pem' -czf - . | sshpass -e ssh vps "mkdir -p '$dir' && tar -xzf - -C '$dir'"
+          tar --exclude='.git' --exclude='.github' --exclude='client' --exclude='dev.py' --exclude='ReadMe.md' --exclude='server/.env.example' --exclude='server/.env' --exclude='backup' --exclude='devops/nginx/ssl/*.pem' -czf - . | sshpass -e ssh vps "mkdir -p '$dir' && tar -xzf - -C '$dir'"
       - name: Run VPS.sh
         env:
           vpsPassword: ${{ secrets.PASSWORD }}

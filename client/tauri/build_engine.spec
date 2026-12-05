@@ -100,7 +100,7 @@ if sys.platform.startswith("linux"):
   datas = []
 _desktop_env_file = os.path.join(PROJECT_DIR, "client", ".env.desktop")
 if sys.platform == "win32" and os.path.isfile(_desktop_env_file):
-  datas.append((_desktop_env_file, ".env"))
+  datas.append((_desktop_env_file, "."))
 for _mig in _glob.glob(os.path.join(BACKEND_DIR, "modules", "*", "migrations")):
   _rel = os.path.relpath(_mig, BACKEND_DIR)
   datas.append((_mig, _rel))
