@@ -5,33 +5,35 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import CustomSelect from "@/components/ui/custom-select";
-import moduleStyles from "./module7.module.css";
-export const module7SurfaceClassName = moduleStyles.surface;
 export function PageHeader({
   heading,
   desc,
   description,
   button,
   action,
-  uppercase = false,
   className = "",
 }) {
-  const finalDesc = desc ?? description;
+  const finalDescription = desc ?? description;
   const finalAction = action ?? button;
   return (
-    <div className={`flex flex-wrap items-start justify-between gap-4 ${className}`}>
+    <div
+      className={`flex flex-wrap items-start justify-between gap-4 ${className}`}
+    >
       <div className="min-w-0 flex-1">
-        <h1
-          className={`font-heading text-xl font-semibold tracking-tight text-slate-800 sm:text-2xl ${uppercase ? "uppercase" : ""
-            }`}
-        >
+        <h1 className="text-xl font-bold tracking-tight text-slate-800 sm:text-2xl uppercase">
           {heading}
         </h1>
-        {finalDesc && <p className="mt-1 max-w-4xl text-sm leading-6 text-slate-500">{finalDesc}</p>}
+        {finalDescription && (
+          <p className="mt-1 max-w-4xl text-sm leading-6 text-slate-500">
+            {finalDescription}
+          </p>
+        )}
       </div>
       {finalAction && (
         <div className="shrink-0">
-          {typeof finalAction === "object" && "label" in finalAction && !("$$typeof" in finalAction) ? (
+          {typeof finalAction === "object" &&
+          "label" in finalAction &&
+          !("$$typeof" in finalAction) ? (
             <Button
               type={finalAction.type || "button"}
               variant={finalAction.variant || "default"}
@@ -82,13 +84,9 @@ export function StatCard({
   const finalDesc = desc ?? description;
   return (
     <div className={`min-w-0 h-full ${className}`}>
-      <Card
-        className="h-full rounded-xl border-slate-200 bg-white p-4 shadow-xs sm:p-5"
-      >
+      <Card className="h-full rounded-xl border-slate-200 bg-white p-4 shadow-xs sm:p-5">
         <div className="flex items-center justify-between">
-          <p className={`text-sm font-medium ${palette.title}`}>
-            {title}
-          </p>
+          <p className={`text-sm font-medium ${palette.title}`}>{title}</p>
           {icon && (
             <span
               className={`flex size-10 shrink-0 items-center justify-center rounded-lg ${palette.iconBox}`}
@@ -98,10 +96,18 @@ export function StatCard({
           )}
         </div>
         <div className="mt-2 flex items-baseline gap-2">
-          <span className="text-3xl font-semibold tracking-tight text-slate-800">{value}</span>
-          {badge && <span className={`text-sm font-bold ${palette.badge}`}>{badge}</span>}
+          <span className="text-3xl font-semibold tracking-tight text-slate-800">
+            {value}
+          </span>
+          {badge && (
+            <span className={`text-sm font-bold ${palette.badge}`}>
+              {badge}
+            </span>
+          )}
         </div>
-        {finalDesc && <p className="mt-1 text-xs leading-5 text-slate-500">{finalDesc}</p>}
+        {finalDesc && (
+          <p className="mt-1 text-xs leading-5 text-slate-500">{finalDesc}</p>
+        )}
       </Card>
     </div>
   );
@@ -124,7 +130,9 @@ export function SearchFilterCard({
   children,
 }) {
   return (
-    <Card className={`min-w-0 rounded-xl border-slate-200 bg-white p-4 shadow-xs sm:p-5 ${className}`}>
+    <Card
+      className={`min-w-0 rounded-xl border-slate-200 bg-white p-4 shadow-xs sm:p-5 ${className}`}
+    >
       <form
         onSubmit={(e) => {
           e.preventDefault();
@@ -186,14 +194,18 @@ export function SearchFilterCard({
         )}
         {showCustomDate && (
           <div className="flex flex-wrap items-center gap-3 rounded-lg border border-slate-100 bg-slate-50/50 p-3">
-            <span className="text-xs font-semibold text-slate-600">Từ ngày:</span>
+            <span className="text-xs font-semibold text-slate-600">
+              Từ ngày:
+            </span>
             <Input
               type="date"
               value={fromDate}
               onChange={(e) => onFromDateChange?.(e.target.value)}
               className="h-8 w-40 text-xs"
             />
-            <span className="text-xs font-semibold text-slate-600">Đến ngày:</span>
+            <span className="text-xs font-semibold text-slate-600">
+              Đến ngày:
+            </span>
             <Input
               type="date"
               value={toDate}
@@ -207,19 +219,35 @@ export function SearchFilterCard({
     </Card>
   );
 }
-export function SectionCard({ number, title, description, aside, children, className = "", contentClassName = "p-4 sm:p-5" }) {
+export function SectionCard({
+  number,
+  title,
+  description,
+  aside,
+  children,
+  className = "",
+  contentClassName = "p-4 sm:p-5",
+}) {
   return (
-    <Card className={`min-w-0 overflow-hidden rounded-xl border-slate-200 bg-white shadow-xs ${className}`}>
+    <Card
+      className={`min-w-0 overflow-hidden rounded-xl border-slate-200 bg-white shadow-xs ${className}`}
+    >
       <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 p-4 sm:flex-nowrap sm:gap-4 sm:px-5">
-        <div className="flex min-w-0 items-start gap-3">
+        <div className="flex min-w-0 items-center gap-3">
           {number && (
             <span className="flex size-7 shrink-0 items-center justify-center rounded-full bg-primary text-xs font-bold text-white">
               {number}
             </span>
           )}
           <div className="min-w-0">
-            <h3 className="font-heading text-base font-semibold leading-6 text-slate-800">{title}</h3>
-            {description && <p className="mt-1 text-sm leading-5 text-slate-500">{description}</p>}
+            <h3 className="font-heading text-base font-semibold leading-6 text-slate-800">
+              {title}
+            </h3>
+            {description && (
+              <p className="mt-1 text-sm leading-5 text-slate-500">
+                {description}
+              </p>
+            )}
           </div>
         </div>
         {aside && <div className="shrink-0">{aside}</div>}
@@ -228,11 +256,21 @@ export function SectionCard({ number, title, description, aside, children, class
     </Card>
   );
 }
-export function Field({ label, required = false, htmlFor, hint, children, className = "" }) {
+export function Field({
+  label,
+  required = false,
+  htmlFor,
+  hint,
+  children,
+  className = "",
+}) {
   const Label = htmlFor ? "label" : "span";
   return (
     <div className={`block space-y-1.5 ${className}`}>
-      <Label htmlFor={htmlFor} className="block text-sm font-semibold text-slate-600">
+      <Label
+        htmlFor={htmlFor}
+        className="block text-sm font-semibold text-slate-600"
+      >
         {label} {required && <span className="text-slate-400">(bắt buộc)</span>}
       </Label>
       {children}
@@ -240,7 +278,14 @@ export function Field({ label, required = false, htmlFor, hint, children, classN
     </div>
   );
 }
-export function SelectField({ value, onChange, children, className = "", disabled = false, ...props }) {
+export function SelectField({
+  value,
+  onChange,
+  children,
+  className = "",
+  disabled = false,
+  ...props
+}) {
   return (
     <select
       value={value}
@@ -277,9 +322,18 @@ export function normalizeAccount(account, index) {
   const name =
     account.profile_name ||
     account.name ||
-    (account.uid ? `Tài khoản Facebook (${account.uid})` : `Tài khoản ${index + 1}`);
-  const rawStatus = account.status ? String(account.status).toUpperCase() : null;
-  const status = rawStatus === "LIVE" ? "LIVE" : rawStatus === "DIE" ? "DIE" : rawStatus || "UNKNOWN";
+    (account.uid
+      ? `Tài khoản Facebook (${account.uid})`
+      : `Tài khoản ${index + 1}`);
+  const rawStatus = account.status
+    ? String(account.status).toUpperCase()
+    : null;
+  const status =
+    rawStatus === "LIVE"
+      ? "LIVE"
+      : rawStatus === "DIE"
+        ? "DIE"
+        : rawStatus || "UNKNOWN";
   const subtitle = account.email || account.mail || "Chưa có thư điện tử";
   return {
     ...account,

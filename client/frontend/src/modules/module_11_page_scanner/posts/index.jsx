@@ -14,7 +14,7 @@ import Link from "next/link";
 import { toast } from "@/lib/toast";
 import { getAccounts } from "@/modules/module_02_account_manager/service";
 import { AvatarImage } from "@/components/ui/avatar";
-import { normalizeAccount, initialsOf } from "@/modules/module_07_group_spam/shared/components";
+import { normalizeAccount, initialsOf } from "@/modules/module_07_group_spam/components";
 import { AVATAR_COLORS } from "@/modules/module_07_group_spam/shared/constants";
 import {
   createPostScanSession,

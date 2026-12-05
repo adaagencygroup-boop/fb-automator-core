@@ -30,12 +30,12 @@ import {
 import { attachDragSelection } from "../../shared/drag-selection";
 import { toast } from "@/lib/toast";
 import CustomSelect from "@/components/ui/custom-select";
-import { SectionCard } from "../../shared/components";
+import { SectionCard } from "../../components";
 import {
   parseGroupFileSource,
   searchGroupSource,
   downloadGroupTemplate,
-} from "../../service";
+} from "../../api";
 function normalizeCountNumber(rawNum) {
   const cleaned = String(rawNum || "").trim();
   if (!cleaned) return 0;

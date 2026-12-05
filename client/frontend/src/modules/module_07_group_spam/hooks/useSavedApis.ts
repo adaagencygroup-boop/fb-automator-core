@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { getGroupSettings } from "../service";
+import { getGroupSettings } from "../api";
 export default function useSavedApis() {
   const [apis, setApis] = useState([]);
   const [selectedId, setSelectedId] = useState(null);

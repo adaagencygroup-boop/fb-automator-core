@@ -22,7 +22,7 @@ import { toast } from "@/lib/toast";
 import ExportFileModal from "../shared/ExportFileModal";
 import { askConfirm } from "../shared/askConfirm";
 import useDragRowSelect from "../shared/useDragRowSelect";
-import { initialsOf } from "@/modules/module_07_group_spam/shared/components";
+import { initialsOf } from "@/modules/module_07_group_spam/components";
 import { AVATAR_COLORS } from "@/modules/module_07_group_spam/shared/constants";
 import {
   getScannedPages,

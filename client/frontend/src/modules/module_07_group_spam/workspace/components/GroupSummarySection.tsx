@@ -13,7 +13,7 @@ import {
   CalendarDays,
 } from "lucide-react";
 import { Tooltip } from "@/components/ui/tooltip";
-import { SectionCard } from "../../shared/components";
+import { SectionCard } from "../../components";
 import { COMMENT_ROUTING_MODES } from "./GroupCommentRoutingSection";
 export default function GroupSummarySection({
   campaignName,

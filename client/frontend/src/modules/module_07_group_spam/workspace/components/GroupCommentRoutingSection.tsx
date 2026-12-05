@@ -2,7 +2,7 @@
 import React from "react";
 import { Layers } from "lucide-react";
 import { Input } from "@/components/ui/input";
-import { SectionCard } from "../../shared/components";
+import { SectionCard } from "../../components";
 export const COMMENT_ROUTING_MODES = [
   {
     id: "balanced_rotation",

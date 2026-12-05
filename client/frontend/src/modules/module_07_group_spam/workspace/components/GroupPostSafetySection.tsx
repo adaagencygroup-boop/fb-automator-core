@@ -1,7 +1,7 @@
 "use client";
 import React from "react";
 import { Input } from "@/components/ui/input";
-import { CheckLabel, SectionCard } from "../../shared/components";
+import { CheckLabel, SectionCard } from "../../components";
 function NumericSetting({ label, value, onChange, onAfterBlur, min = 0, max, disabled, id, hideLabel = false }) {
   return (
     <label htmlFor={id} className="block min-w-0 text-sm font-semibold text-slate-600">

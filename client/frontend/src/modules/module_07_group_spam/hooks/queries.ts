@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { getSessionUserId } from "@/services/sessionIdentity.mjs";
-import { getGroupCampaigns, getGroupCampaignDetails, getGroupHistoryRecords, getGroupHistoryCampaignOptions, deleteGroupCampaign } from "../service";
+import { getGroupCampaigns, getGroupCampaignDetails, getGroupHistoryRecords, getGroupHistoryCampaignOptions, deleteGroupCampaign } from "../api";
 const scope = () => ["module-07", getSessionUserId() || "anonymous"];
 export const groupQueryKeys = {
   get all() { return scope(); },

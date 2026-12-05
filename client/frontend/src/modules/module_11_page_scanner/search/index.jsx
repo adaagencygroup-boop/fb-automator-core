@@ -22,7 +22,7 @@ import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { toast } from "@/lib/toast";
 import { WS_BASE } from "@/config/constants";
 import { getAccounts } from "@/modules/module_02_account_manager/service";
-import { normalizeAccount, initialsOf } from "@/modules/module_07_group_spam/shared/components";
+import { normalizeAccount, initialsOf } from "@/modules/module_07_group_spam/components";
 import { AVATAR_COLORS } from "@/modules/module_07_group_spam/shared/constants";
 import { SelectAccountsModal, isAccountUsable } from "../shared/SelectPagesModal";
 import SavePageListModal from "../shared/SavePageListModal";

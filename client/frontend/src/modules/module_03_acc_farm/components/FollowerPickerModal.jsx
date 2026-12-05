@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
-import { initialsOf } from "@/modules/module_07_group_spam/shared/components";
+import { initialsOf } from "@/modules/module_07_group_spam/components";
 import { AVATAR_COLORS } from "@/modules/module_07_group_spam/shared/constants";
 import {
   Checkbox,

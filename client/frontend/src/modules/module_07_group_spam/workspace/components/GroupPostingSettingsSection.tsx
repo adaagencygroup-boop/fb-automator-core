@@ -3,7 +3,7 @@ import React, { useState } from "react";
 import { CalendarDays, Clock3, Plus, X } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import CustomSelect from "@/components/ui/custom-select";
-import { SectionCard, CheckLabel } from "../../shared/components";
+import { SectionCard, CheckLabel } from "../../components";
 const formatIsoDateTimeVi = (isoStr) => {
   if (!isoStr) return "Chưa xác định";
   const parsed = new Date(isoStr);

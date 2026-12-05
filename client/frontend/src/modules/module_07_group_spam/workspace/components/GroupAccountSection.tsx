@@ -13,8 +13,7 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
-import { SectionCard, initialsOf } from "../../shared/components";
-import { AVATAR_COLORS } from "../../shared/constants";
+import { SectionCard, initialsOf } from "../../components";
 import { attachDragSelection } from "../../shared/drag-selection";
 export default function GroupAccountSection({
   accounts = [],
@@ -165,7 +164,7 @@ export default function GroupAccountSection({
                           {(account.avatar_url || account.avatar) && (
                             <AvatarImage src={account.avatar_url || account.avatar} alt={account.name || "Facebook"} />
                           )}
-                          <AvatarFallback className={AVATAR_COLORS[index % AVATAR_COLORS.length]}>
+                          <AvatarFallback className="bg-blue-100 text-blue-700">
                             {initialsOf(account.name)}
                           </AvatarFallback>
                         </Avatar>

@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { Eye, EyeOff, Plus, Pencil, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { addAiCredential, updateAiCredential, deleteAiCredential, getAiCredentials, getGeminiModels, testGroupAiConnection } from "../module_07_group_spam/service";
+import { addAiCredential, updateAiCredential, deleteAiCredential, getAiCredentials, getGeminiModels, testGroupAiConnection } from "../module_07_group_spam/api";
 import { MODEL_GROUPS, modelLabel } from "../module_07_group_spam/shared/aiModels";
 const emptyForm = { id: "", model: "gpt-4o", api_key: "" };
 export default function AiCredentialsSection() {

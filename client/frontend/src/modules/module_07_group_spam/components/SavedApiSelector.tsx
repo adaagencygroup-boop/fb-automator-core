@@ -1,8 +1,8 @@
 import Link from "next/link";
-import { Field } from "./components";
+import { Field } from "./index";
 import CustomSelect from "@/components/ui/custom-select";
 import { Button } from "@/components/ui/button";
-import { modelLabel } from "./aiModels";
+import { modelLabel } from "../shared/aiModels";
 export default function SavedApiSelector({ source, disabled = false, onChange, showActions = true, required = true }) {
   const configuredApis = (source.apis || []).filter((item) => item.configured);
   const options = configuredApis.map((item) => ({

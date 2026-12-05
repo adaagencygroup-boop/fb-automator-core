@@ -3,7 +3,7 @@ import React from "react";
 import { RefreshCw } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
-import { SectionCard, Field } from "../../shared/components";
+import { SectionCard, Field } from "../../components";
 export default function CampaignInfoSection({
   campaignName,
   setCampaignName,

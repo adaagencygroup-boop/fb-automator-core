@@ -3,7 +3,7 @@ import React, { useState, useMemo, useEffect, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import { Download } from "lucide-react";
 import { toast } from "@/lib/toast";
-import { PageHeader, module7SurfaceClassName } from "../shared/components";
+import { PageHeader } from "../components";
 import {
   getGroupCampaignRerunConfig,
   getActiveGroupCampaigns,
@@ -11,9 +11,9 @@ import {
   pauseGroupCampaign,
   resumeGroupCampaign,
   stopGroupCampaign,
-} from "../service";
-import { useDebouncedSearch, useGroupCampaigns, useDeleteGroupCampaign, useInvalidateGroupResults } from "../shared/queries";
-import QueryFeedback from "../shared/QueryFeedback";
+} from "../api";
+import { useDebouncedSearch, useGroupCampaigns, useDeleteGroupCampaign, useInvalidateGroupResults } from "../hooks/queries";
+import QueryFeedback from "../components/QueryFeedback";
 import CampaignStatsSection from "./components/CampaignStatsSection";
 import CampaignFilterSection from "./components/CampaignFilterSection";
 import CampaignTableSection from "./components/CampaignTableSection";
@@ -249,7 +249,7 @@ export default function GroupCampaignsModule() {
     router.push(`/groups/campaigns/detail/?id=${encodeURIComponent(campaign.id)}`);
   };
   return (
-    <div className={`${module7SurfaceClassName} space-y-3`}>
+    <div className="space-y-3">
       <PageHeader
         heading="Quản lý chiến dịch nhóm Facebook"
         desc="Theo dõi chiến dịch đang chạy, bắt đầu lại, tạm dừng, dừng hẳn hoặc chỉnh sửa cấu hình cho lượt chạy tiếp theo."

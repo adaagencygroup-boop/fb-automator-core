@@ -1,6 +1,6 @@
 "use client";
 import React, { useState } from "react";
-import { initialsOf } from "@/modules/module_07_group_spam/shared/components";
+import { initialsOf } from "@/modules/module_07_group_spam/components";
 export default function ProfileAvatar({ src, name, className = "size-8 rounded-full", tint = "bg-[#2563EB] text-white", children }) {
   const [broken, setBroken] = useState(null);
   if (src && broken !== src) {

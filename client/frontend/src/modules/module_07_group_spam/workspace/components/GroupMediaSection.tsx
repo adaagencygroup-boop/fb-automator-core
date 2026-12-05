@@ -10,8 +10,8 @@ import {
 } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { toast } from "@/lib/toast";
-import { fetchGroupMediaBlobUrl } from "../../service";
-import { SectionCard, Field } from "../../shared/components";
+import { fetchGroupMediaBlobUrl } from "../../api";
+import { SectionCard, Field } from "../../components";
 const MAX_MEDIA_FILES = 20;
 function LocalMediaPreviewItem({ file, index, onRemove, isLocked }) {
   const [objectUrl, setObjectUrl] = useState("");

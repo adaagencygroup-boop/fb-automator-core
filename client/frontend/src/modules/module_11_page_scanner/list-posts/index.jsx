@@ -26,7 +26,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { toast } from "@/lib/toast";
 import { useActionLock } from "../shared/useActionLock";
 import { saveCsvContent } from "../shared/saveFile.mjs";
-import { initialsOf } from "@/modules/module_07_group_spam/shared/components";
+import { initialsOf } from "@/modules/module_07_group_spam/components";
 import { getPagesWithPosts, getScannedPosts, deleteScannedPosts } from "../service";
 import { runDelete, notifyExportResult } from "../_shared";
 const PAGE_SIZE = 5;

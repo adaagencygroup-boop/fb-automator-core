@@ -1,6 +1,6 @@
 "use client";
 import React, { useEffect, useRef, useState } from "react";
-import { SectionCard } from "../../shared/components";
+import { SectionCard } from "../../components";
 import { CheckCircle2, XCircle, ExternalLink, Maximize2, Minimize2 } from "lucide-react";
 function renderLogContent(message, colorClass) {
   if (!message) return null;

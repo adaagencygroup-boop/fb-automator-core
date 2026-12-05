@@ -11,6 +11,7 @@ from ..schemas.request import CampaignInput
 from ..schemas.response import ActiveCampaignsResponse, CampaignStartedResponse, CampaignStatusResponse, ScheduledCampaignsResponse
 from .settings import _resolved_key
 router = APIRouter(prefix="/campaign", tags=["Module 07: Campaign"])
+
 @router.post("", response_model=CampaignStartedResponse)
 def start_group_campaign(item: CampaignInput, owner: str | None = Depends(scoped_owner)):
   if not item.groups:
@@ -24,27 +25,33 @@ def start_group_campaign(item: CampaignInput, owner: str | None = Depends(scoped
     return {**job, "success_count": job.get("success", 0), "success": True}
   except (MediaStorageError, RuntimeError, ValueError) as exc:
     raise HTTPException(409, str(exc)) from exc
+  
 @router.get("/current", response_model=CampaignStatusResponse, response_model_exclude_unset=True)
 def get_current_group_campaign(owner: str | None = Depends(scoped_owner)):
   return campaign_manager.current(owner) or {"status": "IDLE"}
+
 @router.get("/active", response_model=ActiveCampaignsResponse)
 def list_active_group_campaigns(owner: str | None = Depends(scoped_owner)):
   return {"items": campaign_manager.active(owner)}
+
 @router.get("/scheduled", response_model=ScheduledCampaignsResponse)
 def list_scheduled_group_campaigns(owner: str | None = Depends(scoped_owner)):
   return {"items": campaign_manager.list_scheduled(owner)}
+
 @router.get("/{job_id}", response_model=CampaignStatusResponse)
 def get_group_campaign(job_id: str, owner: str | None = Depends(scoped_owner)):
   job = campaign_manager.get(job_id, owner)
   if not job:
     raise HTTPException(404, "Không tìm thấy chiến dịch")
   return job
+
 @router.post("/{job_id}/stop", response_model=CampaignStatusResponse)
 def stop_group_campaign(job_id: str, owner: str | None = Depends(scoped_owner)):
   job = campaign_manager.stop(job_id, owner)
   if not job:
     raise HTTPException(404, "Không tìm thấy chiến dịch")
   return job
+
 @router.post("/{job_id}/pause", response_model=CampaignStatusResponse)
 def pause_group_campaign(job_id: str, owner: str | None = Depends(scoped_owner)):
   job = campaign_manager.pause(job_id, owner)
@@ -53,6 +60,7 @@ def pause_group_campaign(job_id: str, owner: str | None = Depends(scoped_owner))
   if job.get("status") != "PAUSED":
     raise HTTPException(409, "Chiến dịch không ở trạng thái có thể tạm dừng")
   return job
+
 @router.post("/{job_id}/resume", response_model=CampaignStatusResponse)
 def resume_group_campaign(job_id: str, owner: str | None = Depends(scoped_owner)):
   job = campaign_manager.resume(job_id, owner)

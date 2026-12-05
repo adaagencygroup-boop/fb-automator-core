@@ -7,10 +7,10 @@ import { Card } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { toast } from "@/lib/toast";
-import { getGroupCampaignRerunConfig, openGroupHistoryRecord } from "../service";
-import { PageHeader, module7SurfaceClassName } from "../shared/components";
-import { useGroupCampaignDetails } from "../shared/queries";
-import QueryFeedback from "../shared/QueryFeedback";
+import { getGroupCampaignRerunConfig, openGroupHistoryRecord } from "../api";
+import { PageHeader } from "../components";
+import { useGroupCampaignDetails } from "../hooks/queries";
+import QueryFeedback from "../components/QueryFeedback";
 const RESULT_STYLES = {
   SUCCESS: { label: "Thành công", className: "bg-emerald-50 text-emerald-700" },
   PENDING_APPROVAL: { label: "Chờ duyệt", className: "bg-amber-50 text-amber-700" },
@@ -96,7 +96,7 @@ function CampaignDetailContent({ campaignId, onBack }) {
     }
   };
   return (
-    <div className={`${module7SurfaceClassName} space-y-3`}>
+    <div className="space-y-3">
       <PageHeader
         heading={campaign?.name || "Chi tiết chiến dịch"}
         desc={campaign?.description || "Xem kết quả thực hiện theo từng tài khoản và nhóm Facebook."}

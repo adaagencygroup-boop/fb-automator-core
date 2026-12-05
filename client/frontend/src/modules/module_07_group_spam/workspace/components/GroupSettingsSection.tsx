@@ -2,8 +2,8 @@
 import React from "react";
 import { Sparkles, Layers, Eye, EyeOff } from "lucide-react";
 import { Input } from "@/components/ui/input";
-import { SectionCard, Field } from "../../shared/components";
-import SavedApiSelector from "../../shared/SavedApiSelector";
+import { SectionCard, Field } from "../../components";
+import SavedApiSelector from "../../components/SavedApiSelector";
 export default function GroupSettingsSection({
   apiSource,
   threads,

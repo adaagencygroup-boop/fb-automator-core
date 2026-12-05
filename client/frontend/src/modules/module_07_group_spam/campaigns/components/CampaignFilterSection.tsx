@@ -1,6 +1,6 @@
 "use client";
 import React from "react";
-import { SearchFilterCard } from "../../shared/components";
+import { SearchFilterCard } from "../../components";
 export default function CampaignFilterSection({
   searchQuery,
   setSearchQuery,

@@ -23,7 +23,7 @@ import { refreshMiniProgress } from "@/components/MiniProgress";
 import CustomSelect from "@/components/ui/custom-select";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { toast } from "@/lib/toast";
-import { initialsOf } from "@/modules/module_07_group_spam/shared/components";
+import { initialsOf } from "@/modules/module_07_group_spam/components";
 import { AVATAR_COLORS } from "@/modules/module_07_group_spam/shared/constants";
 import { LiveLogConsole, Pager, notifyExportResult } from "../_shared";
 import { askConfirm } from "../shared/askConfirm";

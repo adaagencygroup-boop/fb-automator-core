@@ -1,7 +1,7 @@
 "use client";
 import React from "react";
 import { CheckCircle2, Megaphone, TrendingUp } from "lucide-react";
-import { StatCard } from "../../shared/components";
+import { StatCard } from "../../components";
 export default function CampaignStatsSection({ stats }) {
   return (
     <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
